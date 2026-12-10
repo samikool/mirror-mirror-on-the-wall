@@ -125,9 +125,16 @@ def _install_here(tar: Path, log) -> None:
         raise ValueError("this mmw wasn't installed by mmw's installer — update it the way it was installed")
     log(f"updating mmw here ({prefix})…")
     with tempfile.TemporaryDirectory() as tmp:
-        with tarfile.open(tar) as t:
-            t.extractall(tmp, filter="data")
-        script = next(Path(tmp).glob("mmw-*/install.sh"))
+        try:
+            with tarfile.open(tar) as t:
+                t.extractall(tmp, filter="data")
+        except tarfile.TarError as e:
+            raise ValueError(f"{tar.name} can't be read ({e}) — copy it again; still on "
+                             f"{U.current_version()}") from None
+        script = next(Path(tmp).glob("mmw-*/install.sh"), None)
+        if script is None:
+            raise ValueError(f"{tar.name} holds no install.sh — not an mmw installer; still on "
+                             f"{U.current_version()}")
         r = subprocess.run(["sh", str(script), "--prefix", str(prefix)], capture_output=True, text=True)
         for line in (r.stdout + r.stderr).splitlines():
             if line.strip():

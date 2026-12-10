@@ -1083,6 +1083,16 @@ def cmd_site_local_update(root: Path = _ROOT):
     raise typer.Exit(local_update(root))
 
 
+@site_app.command("update")
+def cmd_site_update(src: str = typer.Argument(..., help="A bundle (.tar or stage folder) the new mmw came "
+                                                         "with, or its installer (mmw-VERSION-ARCH.tar)"),
+                    root: Path = _ROOT, yes: bool = _YES):
+    """Update mmw — here and on every ssh root of the mirror, or none — from
+    the installer next to a bundle (mmw site apply offers the same)."""
+    from mmw.commands.site import update_mmw
+    raise typer.Exit(update_mmw(src, root, yes))
+
+
 @site_app.command("serve")
 def cmd_site_serve(repo: str = _REPO, version: str = typer.Argument(..., help=_VERSION_HELP),
                    track: str = _TRACK, root: Path = _ROOT, yes: bool = _YES, break_lock: bool = _BREAK_LOCK):

@@ -1492,3 +1492,76 @@ def local_update(root: Path | None = None, *, mset=None, say=print, err=eprint) 
             for line in r.lines:
                 say(line)
     return 1 if any(r.error for r in results) else 0
+
+
+# ── updating mmw itself (`mmw site update`; the TUI's Settings → Update mmw…) ──
+
+def no_far_update(src: str) -> str:
+    """Nothing newer to update from: said the same by the CLI and the TUI."""
+    from mmw.core import update as U
+    return (f"no newer mmw next to {src} — this is mmw {U.current_version()}, and a newer one travels as "
+            "mmw-VERSION-ARCH.tar beside a bundle; nothing was changed")
+
+
+def far_update_failed(e: Exception, current: str) -> str:
+    """An update that didn't happen, said the same by the CLI and the TUI."""
+    text = str(e)
+    return f"the update failed: {text}" + ("" if "still on" in text or "nothing was updated" in text
+                                           else f" — still on {current}")
+
+
+def far_update_offer(src: str, mset):
+    """The newer mmw next to `src` (a bundle .tar, a stage folder, or the
+    installer itself) for every machine of the mirror, or None.
+    FileNotFoundError when `src` isn't there."""
+    from mmw.site.update import far_offer
+    if not _exists(Path(src)):
+        raise FileNotFoundError(f"{src} doesn't exist on this machine")
+    try:
+        far = far_offer(src, mset)
+    except OSError:
+        return None
+    return far if far is not None and far.offer is not None else None
+
+
+def install_far_update(far, log) -> None:
+    """Every ssh root of the mirror, then this machine — or none, said why."""
+    from mmw.site.update import apply_far_update
+    apply_far_update(far, log)
+
+
+def update_mmw(src: str, root: Path | None = None, yes: bool = False, *, say=print, err=eprint) -> int:
+    """Update mmw here and on every ssh root of the mirror, from the installer
+    next to `src` — as `mmw site apply` offers to. Nothing newer there: said,
+    and nothing changes."""
+    try:
+        mset = _set(root, convert=False)
+    except LookupError as e:                        # NoMirror among them
+        if root is not None:
+            return _fail(e)
+        mset = None                                 # no mirror yet: only this machine
+    except _ERRORS as e:                            # never just this machine when a mirror is there
+        return _fail(e)
+    try:
+        far = far_update_offer(src, mset)
+    except FileNotFoundError as e:
+        return err(str(e)) or 1
+    if far is None:
+        say(no_far_update(src))
+        return 0
+    offer = far.offer
+    if not yes:
+        if not _interactive_far():
+            err(f"mmw {offer.newest} is next to {src} (you have {offer.current}) — pass --yes to update "
+                "(no terminal to ask on)")
+            return 1
+        from mmw.commands.update import ask
+        if not ask(offer):
+            return 0
+    try:
+        install_far_update(far, say)
+    except (ValueError, OSError, _ssh_error()) as e:
+        err(far_update_failed(e, offer.current))
+        return 1
+    say(f"mmw updated to {offer.newest}")
+    return 0

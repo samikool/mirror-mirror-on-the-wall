@@ -828,7 +828,9 @@ class SettingsSection(SiteSection):
             "applies it; with Clean after each apply on, every apply does. What each would free reads every\n"
             "kept point's files — it can take a moment on a big mirror. Lag: each suite serves its\n"
             "newest point at least that old — a test network none, production 7d. A suite's own keep and\n"
-            "lag: Suite settings (e) in Repositories.")
+            "lag: Suite settings (e) in Repositories.\n"
+            "Update mmw…: from the installer next to a bundle (mmw-VERSION-ARCH.tar) — here and on every\n"
+            "ssh root, or none (mmw site update); it runs in Activity, then mmw starts again.")
     _BUTTONS = {"btn-set-save": "save", "btn-set-costs": "costs"}
 
     def __init__(self):
@@ -845,6 +847,43 @@ class SettingsSection(SiteSection):
     def compose_actions(self) -> ComposeResult:
         yield Button("What each would free", id="btn-set-costs", compact=True)
         yield Button("Save", id="btn-set-save", variant="primary", compact=True)
+        yield Button("Update mmw…", id="btn-set-update", compact=True)
+
+    def on_button_pressed(self, event) -> None:
+        if event.button.id == "btn-set-update":     # with no mirror too: not one of _BUTTONS
+            event.stop()
+            self.action_update_mmw()
+            return
+        super().on_button_pressed(event)
+
+    def action_update_mmw(self) -> None:
+        """`mmw site update`: pick the bundle the new mmw came with (or its installer)."""
+        from mmw.tui.path_pick import PathPickPage
+        from mmw.tui.site.apply_flow import recent_paths
+        recent = recent_paths()
+        self.app.push_screen(
+            PathPickPage("Update mmw", "a bundle the new mmw came with, or its installer (mmw-VERSION-ARCH.tar)",
+                         recent[0] if recent else "", dirs_only=False, suffixes=(".tar",)),
+            lambda path: path and self.update_from(path))
+
+    @work(thread=True, exclusive=True, group="site-update", exit_on_error=False)
+    def update_from(self, src: str) -> None:
+        from mmw.commands.site import far_update_offer
+        try:
+            far = far_update_offer(src, self.app.mset)
+        except FileNotFoundError as e:                # the CLI's words, too
+            self.app.call_from_thread(self.set_status, str(e), "error")
+            return
+        self.app.call_from_thread(self._update_offered, src, far)
+
+    def _update_offered(self, src: str, far) -> None:
+        from mmw.commands.site import no_far_update
+        from mmw.tui.site.update_run import UpdateRun
+        from mmw.tui.update_flow import UpdateDialog
+        if far is None:
+            self.set_status(no_far_update(src), "warning")
+            return
+        self.app.push_screen(UpdateDialog(far.offer), lambda yes: yes and self.app.start_job(UpdateRun(far)))
 
     def reload(self) -> None:
         from mmw.core.runtime import mmw_version

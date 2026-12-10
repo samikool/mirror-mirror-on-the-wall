@@ -179,6 +179,18 @@ restarts, and carries on applying the same bundle with the new mmw. If any
 root can't take it (no installer for its architecture next to the bundle,
 or it can't be reached), nothing is updated and the message says which.
 
+Without applying anything, update from the installer next to a bundle (or
+from the installer itself) — the same every-machine-or-none update:
+
+```bash
+mmw site update /media/drive/oak-20261031T101500Z.tar     # or …/mmw-1.6.0-x86_64.tar; --yes to skip asking
+```
+
+With nothing newer there it says so (*no newer mmw next to … — this is mmw
+1.5.9, …; nothing was changed*) and changes nothing. In the TUI: Settings →
+**Update mmw…** picks the bundle or installer, asks, and runs the update in
+Activity; mmw then starts again.
+
 - A new major version (1.x → 2.x) warns that it may change how mmw works
   and defaults to No.
 - No is asked again next time.
@@ -723,15 +735,16 @@ network, no bundle ever applied) and with one a bundle made.
   instances it serves (a job in Activity).
 - **5 Activity** — the long jobs: applying, adopting, verifying and
   repairing, moving, tidying, cleaning up, deleting, combining, serving as
-  of a bundle, sending history, updating local instances, installing mmw
-  over ssh. Starting one
+  of a bundle, sending history, updating local instances, updating mmw,
+  installing mmw over ssh. Starting one
   switches here. You can switch to another section while it runs — the
   sidebar's Activity link shows how far it has got — and come back to it.
   One runs at a time: a second is refused while one runs. Stop asks first
   and says what it keeps. Close shows the jobs done this session.
 - **6 Settings** (also **s**) — what the mirror keeps (and what each choice
   would free), the lag, Clean up after each apply, dated URLs; and which
-  mmw this is.
+  mmw this is, with **Update mmw…** (`mmw site update`: from the installer
+  next to a bundle, as a job in Activity).
 
 Applying from the TUI: in Bundles, pick the bundle (a `.tar` or a stage
 directory; the last five are remembered), review it — every repository it

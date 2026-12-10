@@ -6,6 +6,69 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.10]
+
+The far side now stands on its own. It can adopt the mirror you already
+have, in place, with no bundle first. `mmw site manage` is laid out like
+`mmw manage`.
+
+### Added
+
+- **Adopt the mirror you have, in place.** `mmw site adopt` on a machine
+  with no mirror yet makes the mirror folder you have (apt-mirror, debmirror,
+  rsync…) an mmw mirror where it is: its files stay served where they are,
+  nothing is moved or copied, its nginx is written, and no bundle is needed.
+  The first bundle applied there claims it for its network. In
+  `mmw site manage`, Repositories → **Adopt a mirror you have…** does the
+  same. Before, adopt stopped at "no mirror opened on this machine yet".
+- **Update mmw on the far side without applying anything.**
+  `mmw site update FROM` updates mmw from the installer next to a bundle
+  (or the installer itself), here and on every ssh root, or on none. In
+  `mmw site manage`, Settings → **Update mmw…** does the same.
+- **Local instances in the TUI.** Mirror → **Local instances…** lists the
+  other mmw instances the site serves (as `mmw site local list` does), adds
+  one, removes one (what it brought stays served) and updates them.
+- **HTTPS state per root.** `mmw site roots` and Serving say each root's
+  HTTPS is signed (by which CA, until when), expiring (within 30 days),
+  expired (with `mmw site certs` to fix it), or off.
+
+### Changed
+
+- **`mmw site manage` is laid out like `mmw manage`:** Repositories,
+  Bundles, Mirror, Serving, Activity and Settings, in a sidebar. Long jobs
+  (apply, adopt, verify, move, tidy, clean up, update) run in Activity, and
+  you can switch sections while one runs. A second job waits its turn, and
+  Stop and quit ask first. With no mirror yet it opens on the ways in, with
+  adopting the mirror you have first. It no longer opens straight onto
+  applying a bundle.
+- **`mmw site roots` says how each root serves:** its hostnames, when its
+  nginx setup last changed, and its HTTPS.
+
+### Fixed
+
+- **Stop and Ctrl-C during an apply say truly what they keep.** Every
+  repository already switched stays switched, and the rest keep serving
+  what they did, held until you forward them. Ctrl-C in `mmw site apply`
+  is Stop, as in the TUI (exit 130), and a second Ctrl-C stops at once and
+  says what that keeps. Before, Ctrl-C stopped wherever it was, without a
+  word, and the docs said Stop came before any repository switched.
+- **Updating mmw names a root it can't reach.** An update to mmw on the
+  far side (an apply's offer, `mmw site update`, or Settings) names an ssh
+  root it can't reach and asks first, instead of quietly leaving that root
+  on an older mmw.
+- **A missing root is explained everywhere.** In `mmw site manage`, a root
+  that is unplugged or out of reach is named as MISSING in every section,
+  with why and how to bring it back, in place of raw errors ("list index
+  out of range", "unable to open database file"). With no root left,
+  Repositories offers the ways in again. `mmw site roots` says why a root's
+  serving can't be read, instead of "no hostnames yet".
+- **Smaller far-side TUI fixes:**
+  - A job that fails to start no longer blocks every later one.
+  - Move waits for the repository list and moves the one you picked.
+  - The Bundles banner goes once its review is over.
+  - Installing mmw over ssh says what really happens.
+  - Pickers focus their default choice, so Enter on Verify verifies.
+
 ## [1.5.9]
 
 ### Fixed

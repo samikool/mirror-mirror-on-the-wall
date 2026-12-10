@@ -195,3 +195,82 @@ def test_settings_a_path_that_isnt_there_is_said(adopted, tmp_path, installs):  
         page.update_from(str(tmp_path / "typo.tar"))
         await until(pilot, lambda: "doesn't exist" in _status(app))
     _run(adopted, check)
+
+
+# ── a root over ssh out of reach: warned, and you choose ─────────────────────
+
+def _gone(mset, why="can't reach farhost (ssh: connect refused)"):
+    mset.missing.append("far")
+    mset.missing_reason["far"] = why
+    return mset
+
+
+def test_left_behind_names_only_unreachable_ssh_roots():
+    from types import SimpleNamespace
+
+    from mmw.commands.site import far_update_left_behind
+    from mmw.site.mset import NOT_OPENED
+    mset = SimpleNamespace(roots=[], missing=["far", "usb"],
+                           missing_reason={"far": "can't reach farhost", "usb": NOT_OPENED})
+    said = far_update_left_behind(mset)
+    assert "far" in said and "can't reach farhost" in said and "usb" not in said   # an unmounted folder: no mmw of its own
+    assert far_update_left_behind(SimpleNamespace(roots=[], missing=["usb"], missing_reason={"usb": NOT_OPENED})) is None
+    assert far_update_left_behind(None) is None
+
+
+def test_cli_warns_then_updates_with_yes(tmp_path, installs, adopted, monkeypatch):  # noqa: F811
+    from mmw.commands import site as S
+    real = S._set
+    monkeypatch.setattr(S, "_set", lambda *a, **k: _gone(real(*a, **k)))
+    b = _beside(tmp_path, f"mmw-1.3.0-{ARCH}.tar")
+    r = site_update(str(b), "--yes")
+    assert r.exit_code == 0, r.output
+    assert "far" in r.output and "can't reach farhost" in r.output and installs == [f"mmw-1.3.0-{ARCH}.tar"]
+
+
+def test_cli_apply_offer_warns_too(tmp_path, adopted, monkeypatch):  # noqa: F811
+    from mmw.commands import site as S
+    monkeypatch.delenv("MMW_NO_UPDATE_CHECK", raising=False)
+    monkeypatch.setattr(S, "_interactive_far", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+    b = _beside(tmp_path, f"mmw-1.3.0-{ARCH}.tar")
+    import io
+    import sys
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", err)
+    assert S._offer_far_update(str(b), _gone(adopted)) is False
+    assert "can't reach farhost" in err.getvalue()
+
+
+@pytest.mark.parametrize("how", ["settings", "apply-offer"])
+def test_tui_warns_first_and_you_choose(adopted, tmp_path, installs, how, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("MMW_NO_UPDATE_CHECK", raising=False)
+    b = _beside(tmp_path, f"mmw-1.3.0-{ARCH}.tar")
+
+    async def check(app, pilot):
+        from mmw.tui.ui.dialog import ConfirmDialog
+        from mmw.tui.update_flow import UpdateDialog
+        page = await _settings(app, pilot)
+        await until(pilot, lambda: page.query("#set-keep"))          # its read is done
+        _gone(app.mset)
+        carried = []
+        if how == "settings":
+            page.update_from(str(b))
+        else:
+            app.offer_far_update(str(b), lambda: carried.append(1))
+        def said() -> str:
+            return " ".join(str(s.render()) for s in app.screen.query(Static))
+        await until(pilot, lambda: isinstance(app.screen, ConfirmDialog) and not isinstance(app.screen, UpdateDialog)
+                    and "can't reach farhost" in said())
+        app.screen.dismiss(False)                                     # not now: nothing changes
+        await until(pilot, lambda: not isinstance(app.screen, ConfirmDialog))
+        if how == "apply-offer":
+            await until(pilot, lambda: carried == [1])                # the apply carries on, as with No
+        if how == "settings":
+            page.update_from(str(b))                                  # again — and this time, yes
+            await until(pilot, lambda: isinstance(app.screen, ConfirmDialog))
+            app.screen.dismiss(True)
+            await until(pilot, lambda: isinstance(app.screen, UpdateDialog))
+            app.screen.dismiss(False)
+    _run(adopted, check)
+    assert installs == []

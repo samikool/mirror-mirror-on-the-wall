@@ -213,6 +213,9 @@ def _offer_far_update(src: str, mset) -> bool:
         eprint(f"mmw {offer.newest} is next to this bundle (you have {offer.current}) — "
                "run mmw site apply in a terminal to update first")
         return False
+    behind = far_update_left_behind(mset)
+    if behind:
+        eprint(f"! {behind}")
     from mmw.commands.update import ask
     if not ask(offer):
         return False
@@ -1583,6 +1586,23 @@ def far_update_offer(src: str, mset):
     return far if far is not None and far.offer is not None else None
 
 
+def far_update_left_behind(mset) -> str | None:
+    """A warning naming the mirror's roots over ssh that can't be reached now,
+    or None. Updating goes on without them only if you say so: such a root
+    keeps its older mmw, which this one won't use until it's updated too. A
+    root merely not opened here (an unmounted folder) runs no mmw of its own."""
+    from mmw.site.mset import NOT_OPENED
+    gone = [(n, (mset.missing_reason or {}).get(n, "")) for n in (mset.missing if mset is not None else [])]
+    gone = [(n, why) for n, why in gone if why and why != NOT_OPENED]
+    if not gone:
+        return None
+    names = ", ".join(n for n, _why in gone)
+    return ("; ".join(f"root {n} can't be reached ({why})" for n, why in gone)
+            + f" — updating now leaves {names} on its older mmw, which this mmw won't use until it's updated "
+            "too (the same installer, once it's back: mmw site open HOST:/PATH --install INSTALLER, or the "
+            "TUI's offer)")
+
+
 def install_far_update(far, log) -> None:
     """Every ssh root of the mirror, then this machine — or none, said why."""
     from mmw.site.update import apply_far_update
@@ -1609,6 +1629,9 @@ def update_mmw(src: str, root: Path | None = None, yes: bool = False, *, say=pri
         say(no_far_update(src))
         return 0
     offer = far.offer
+    behind = far_update_left_behind(mset)
+    if behind:
+        err(f"! {behind}")
     if not yes:
         if not _interactive_far():
             err(f"mmw {offer.newest} is next to {src} (you have {offer.current}) — pass --yes to update "

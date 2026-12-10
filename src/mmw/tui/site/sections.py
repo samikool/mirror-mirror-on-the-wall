@@ -884,7 +884,11 @@ class SettingsSection(SiteSection):
         if far is None:
             self.set_status(no_far_update(src), "warning")
             return
-        self.app.push_screen(UpdateDialog(far.offer), lambda yes: yes and self.app.start_job(UpdateRun(far)))
+
+        def offer() -> None:
+            self.app.push_screen(UpdateDialog(far.offer), lambda yes: yes and self.app.start_job(UpdateRun(far)))
+        from mmw.tui.site.update_run import warn_left_behind
+        warn_left_behind(self.app, offer)
 
     def reload(self) -> None:
         from mmw.core.runtime import mmw_version

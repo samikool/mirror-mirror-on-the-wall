@@ -187,7 +187,8 @@ class UpdateOffers:
                 return True, ""
             except Exception as e:  # noqa: BLE001 — said on the page
                 return False, str(e)
-        self.offer_update(far.offer, run=run, then=then, resume=src)
+        from mmw.tui.site.update_run import warn_left_behind
+        warn_left_behind(self, lambda: self.offer_update(far.offer, run=run, then=then, resume=src), then)
 
     def _update_busy(self) -> str | None:
         if any(getattr(job, "running", False) for job in getattr(self, "jobs", {}).values()):

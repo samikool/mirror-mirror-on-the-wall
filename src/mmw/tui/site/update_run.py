@@ -42,3 +42,23 @@ class UpdateRun(RunView):
         # (`relaunch_if_updated`), as the update offer does.
         self.app.relaunch_after = (offer.current, None)
         self.app.exit()
+
+
+def warn_left_behind(app, then, otherwise=None) -> None:
+    """Updating mmw with a root over ssh out of reach: said first, and you
+    choose (`mmw site update` prints the same, then asks)."""
+    from mmw.commands.site import far_update_left_behind
+    behind = far_update_left_behind(app.mset)
+    if not behind:
+        then()
+        return
+    from mmw.tui.ui.dialog import ConfirmDialog
+
+    def answered(yes) -> None:
+        if yes:
+            then()
+        elif otherwise is not None:
+            otherwise()
+    app.push_screen(ConfirmDialog("Update without every root?", behind, confirm_label="Update anyway",
+                                  cancel_label="Not now", confirm_variant="warning", cancel_variant="primary"),
+                    answered)

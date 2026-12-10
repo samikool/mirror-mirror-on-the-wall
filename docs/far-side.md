@@ -198,6 +198,12 @@ With nothing newer there it says so (*no newer mmw next to … — this is mmw
 **Update mmw…** picks the bundle or installer, asks, and runs the update in
 Activity; mmw then starts again.
 
+- A root over ssh that can't be reached is named first, with why: updating
+  without it leaves it on its older mmw, which this one won't use until it
+  is updated too (`mmw site open HOST:/PATH --install …`, or the TUI's
+  offer, once it's back). You choose — "Update anyway" in the TUI; the
+  usual question (or `--yes`) on the command line. A root that is only an
+  unmounted folder here doesn't count: it runs no mmw of its own.
 - A new major version (1.x → 2.x) warns that it may change how mmw works
   and defaults to No.
 - No is asked again next time.

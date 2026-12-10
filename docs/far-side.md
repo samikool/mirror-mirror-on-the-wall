@@ -561,8 +561,16 @@ to it:
 
 ```bash
 mmw site local add /srv/our-repos -n local
+mmw site local list                                   # the instances this site serves
 mmw site local update                                 # after each sync there; `u` in the TUI
+mmw site local remove local                           # stop bringing it in: what it brought stays served
 ```
+
+In the TUI, Mirror → **Local instances…** (**i**) lists them and adds one (its
+directory, holding its `mmw.toml`; a folder that isn't one is refused, as the
+command does), removes one (it asks first) or updates them all, as a job in
+Activity. Each root keeps its own list: with more than one root on this
+machine it asks whose first, as `--root` says on the command line.
 
 The instance's pool is read SQLite-immutable (no locks: fine on a network
 share) and skipped while its `-wal` is not empty — its sync still running, or
@@ -703,18 +711,20 @@ network, no bundle ever applied) and with one a bundle made.
   adopts trees mmw didn't make, **r** adds a root (an empty folder or
   `host:/path` becomes a new root of this mirror), **m** moves a repository
   to another root, **v** verifies every served file (and offers to repair
-  what is wrong); under More…, **o** the trees adopted from (and removes
-  one), **t** tidies, **g** checks the signatures of points adopted without
-  a key.
+  what is wrong), **Local instances…** (**i**) the other mmw instances it
+  serves — list, add, remove, update; under More…, **o** the trees adopted
+  from (and removes one), **t** tidies, **g** checks the signatures of points
+  adopted without a key.
 - **4 Serving** — per root, what `mmw site roots` says: its hostnames, when
   its `nginx/` setup last changed (mmw can't see the container: recreate
   nginx if it hasn't been since) and whether HTTPS is on; then the CA.
   **c** signs certificates (setting up a CA first if there is none), **K**
   a root's signing keys; under More…, **u** brings in the local mmw
-  instances it serves.
+  instances it serves (a job in Activity).
 - **5 Activity** — the long jobs: applying, adopting, verifying and
   repairing, moving, tidying, cleaning up, deleting, combining, serving as
-  of a bundle, sending history, installing mmw over ssh. Starting one
+  of a bundle, sending history, updating local instances, installing mmw
+  over ssh. Starting one
   switches here. You can switch to another section while it runs — the
   sidebar's Activity link shows how far it has got — and come back to it.
   One runs at a time: a second is refused while one runs. Stop asks first

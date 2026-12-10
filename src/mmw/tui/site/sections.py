@@ -286,7 +286,8 @@ class MirrorSection(SiteSection):
             "Under it, what the kept points take (mmw site space).\n"
             "A: adopt trees mmw didn't make (mmw site adopt); r: add a root (mmw site open);\n"
             "m: move a repository to another root (mmw site move); v: verify served files, and repair;\n"
-            "o: trees adopted from; t: tidy moved repositories' old copies; g: check adopted signatures.")
+            "o: trees adopted from; t: tidy moved repositories' old copies; g: check adopted signatures;\n"
+            "i: local instances — other mmw instances this site serves (mmw site local).")
     BINDINGS = [
         Binding("A", "adopt", "Adopt"),
         Binding("r", "add_root", "Add root"),
@@ -295,6 +296,7 @@ class MirrorSection(SiteSection):
         Binding("o", "adopted", "Adopted trees", show=False),
         Binding("t", "tidy", "Tidy", show=False),
         Binding("g", "check_signatures", "Check signatures", show=False),
+        Binding("i", "local_instances", "Local instances", show=False),
     ]
     MORE = ("adopted", "tidy", "check_signatures")
 
@@ -313,9 +315,10 @@ class MirrorSection(SiteSection):
         yield Button("Add root…", id="btn-mirror-add-root", compact=True)
         yield Button("Move…", id="btn-mirror-move", compact=True)
         yield Button("Verify…", id="btn-mirror-verify", compact=True)
+        yield Button("Local instances…", id="btn-mirror-local", compact=True)
 
     _BUTTONS = {"btn-mirror-adopt": "adopt", "btn-mirror-add-root": "add_root", "btn-mirror-move": "move",
-                "btn-mirror-verify": "verify"}
+                "btn-mirror-verify": "verify", "btn-mirror-local": "local_instances"}
 
     def first_load(self) -> None:
         self.query_one("#mirror-roots", DataTable).add_columns("Root", "Location", "Hostnames", "Free", "State")
@@ -326,7 +329,7 @@ class MirrorSection(SiteSection):
         self.query_one(WaysIn).display = none or self.no_roots()
         self.query_one("#mirror-roots").display = not none
         self.query_one("#mirror-space").display = not none
-        for b in ("#btn-mirror-add-root", "#btn-mirror-move", "#btn-mirror-verify"):
+        for b in ("#btn-mirror-add-root", "#btn-mirror-move", "#btn-mirror-verify", "#btn-mirror-local"):
             self.query_one(b).display = not none
         if none:
             self._no_read()
@@ -544,6 +547,16 @@ class MirrorSection(SiteSection):
             self.app.call_from_thread(self.set_status, str(e), "error")
             return
         self.app.call_from_thread(then, p)
+
+    def action_local_instances(self) -> None:
+        """Other mmw instances this site serves: list, add, remove, update."""
+        if self.app.mset is None:
+            self.set_status(self.NO_MIRROR, "error")
+            return
+        if self._rootless():
+            return
+        from mmw.tui.site.local_flow import LocalInstancesPage, pick_local_root
+        pick_local_root(self, lambda root: self.app.push_screen(LocalInstancesPage(root)))
 
     def action_tidy(self) -> None:
         if self.app.mset is None:
@@ -801,26 +814,8 @@ class ServingSection(SiteSection):
             return
         if self._rootless():
             return
-        root = self._local_root()
-        if root is not None:
-            self._local_update(root)
-
-    @work(thread=True, exclusive=True, group="site-local", exit_on_error=False)
-    def _local_update(self, root) -> None:
-        self.app.call_from_thread(self.set_status, "Reading the local instances…")
-        try:
-            results = root.local_update()
-        except Exception as e:  # noqa: BLE001
-            self.app.call_from_thread(self.set_status, str(e), "error")
-            return
-        if not results:
-            text, kind = "No local instances — add one with: mmw site local add PATH -n NETWORK", "warning"
-        else:
-            text = "  ".join(f"{r.network}: " + (r.error or (f"{len(r.updated)} updated" if r.updated
-                                                           else "unchanged")) for r in results)
-            kind = "error" if any(r.error for r in results) else "ok"
-        self.app.call_from_thread(self.set_status, text, kind)
-        self.app.call_from_thread(self.reload)
+        from mmw.tui.site.local_flow import pick_local_root, start_local_update
+        pick_local_root(self, lambda root: start_local_update(self, root))
 
 
 class SettingsSection(SiteSection):

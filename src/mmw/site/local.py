@@ -39,17 +39,25 @@ def entries(home: Path) -> dict[str, str]:
         return {k[len(_META):]: v for k, v in db.metas(_META).items() if v}
 
 
-def add(home: Path, path: Path, network: str) -> None:
+def instance_networks(path: Path) -> list[str]:
+    """The networks of the mmw instance at `path` (its directory, holding
+    its mmw.toml). ValueError when it isn't one."""
     from mmw.core import config
-    from mmw.site.db import SiteDB
     path = Path(path).resolve()
     try:
         cfg = config.load(path)
     except (FileNotFoundError, ValueError) as e:
         raise ValueError(f"no mmw instance at {path} ({e})") from None
-    if not any(n.name == network for n in cfg.networks):
+    return [n.name for n in cfg.networks]
+
+
+def add(home: Path, path: Path, network: str) -> None:
+    from mmw.site.db import SiteDB
+    path = Path(path).resolve()
+    networks = instance_networks(path)
+    if network not in networks:
         raise ValueError(f"the instance at {path} has no network {network!r} — it has: "
-                         + ", ".join(n.name for n in cfg.networks))
+                         + ", ".join(networks))
     with SiteDB(home) as db:
         db.set_meta(f"{_META}{network}", str(path))
 

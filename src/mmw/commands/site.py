@@ -1417,3 +1417,78 @@ def adopted(root: Path | None = None, remove: Path | None = None, yes: bool = Fa
 def check_points(mset):
     """One command door for local and SSH roots, shared with the site TUI."""
     return [p for root in mset.roots for p in root.verify_points()]
+
+
+# ── local instances (`mmw site local …`; the TUI's Mirror → Local instances…) ──
+
+NO_LOCAL = "No local instances."
+NO_LOCAL_UPDATE = "No local instances — add one with: mmw site local add PATH -n NETWORK"
+LOCAL_REMOVE_KEEPS = "what it brought stays served"
+
+
+def _local_home(root: Path | None, mset=None) -> Path:
+    """The home of the local root whose list of instances this is: `--root`'s,
+    else the first root on this machine. `mset`: the mirror already open (the
+    TUI's)."""
+    from mmw.commands.signing_key import _the_local_root
+    local = _the_local_root(mset if mset is not None else _set(root), root)
+    if local is None:
+        raise FileNotFoundError("no root of this mirror is on this machine — run it where one is")
+    return local.home
+
+
+def local_instances(root: Path | None = None, *, mset=None) -> list[tuple[str, str]]:
+    """(network, instance directory) for each local instance, by network."""
+    from mmw.site import local
+    return sorted(local.entries(_local_home(root, mset)).items())
+
+
+def local_list(root: Path | None = None, *, mset=None, say=print, err=eprint) -> int:
+    try:
+        found = local_instances(root, mset=mset)
+    except (FileNotFoundError, ValueError, LookupError) as e:
+        return err(str(e)) or 1
+    if not found:
+        say(NO_LOCAL)
+    for network, path in found:
+        say(f"{network}  {path}")
+    return 0
+
+
+def local_add(path: Path, network: str, root: Path | None = None, *, mset=None, say=print, err=eprint) -> int:
+    from mmw.site import local
+    try:
+        local.add(_local_home(root, mset), path, network)
+    except (FileNotFoundError, ValueError, LookupError) as e:
+        return err(str(e)) or 1
+    say(f"added {network} from {path} — bring it in with: mmw site local update")
+    return 0
+
+
+def local_remove(network: str, root: Path | None = None, *, mset=None, say=print, err=eprint) -> int:
+    from mmw.site import local
+    try:
+        local.remove(_local_home(root, mset), network)
+    except (FileNotFoundError, ValueError, LookupError) as e:
+        return err(str(e)) or 1
+    say(f"removed {network} — {LOCAL_REMOVE_KEEPS}")
+    return 0
+
+
+def local_update(root: Path | None = None, *, mset=None, say=print, err=eprint) -> int:
+    """Bring every local instance in. 1 when any of them failed."""
+    from mmw.site import local
+    try:
+        results = local.update(_local_home(root, mset))
+    except (FileNotFoundError, ValueError, LookupError) as e:
+        return err(str(e)) or 1
+    if not results:
+        say(NO_LOCAL_UPDATE)
+    for r in results:
+        if r.error:
+            err(f"{r.network}: {r.error}")
+        else:
+            say(f"{r.network}: " + (f"{len(r.updated)} updated" if r.updated else "unchanged"))
+            for line in r.lines:
+                say(line)
+    return 1 if any(r.error for r in results) else 0

@@ -644,6 +644,16 @@ class SyncView(Vertical):
         """(mirrors done, mirrors total)."""
         return sum(1 for c in self._cards.values() if c._done), len(self._cards)
 
+    # ── as the app's job in the Sync section ────────────────────────────────
+
+    def nav_suffix(self) -> str:
+        done, total = self.progress()
+        return f" ▸ {done}/{total}"
+
+    def quit_warning(self) -> str:
+        return ("A sync is still running: downloads stop, files already in the pool "
+                "are kept, and the next sync picks up where this one left off.")
+
     def compose(self) -> ComposeResult:
         with ScrollableContainer(id="cards"):
             for mirror in self._mirrors:

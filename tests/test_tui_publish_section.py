@@ -366,8 +366,8 @@ def test_stop_after_publish_now_publishes_nothing(two_mirrors, monkeypatch):  # 
 def test_quit_dialog_is_honest_about_a_bundle_writing_its_archive():
     import inspect
 
-    from mmw.tui.ui import base
-    assert "archive" in inspect.getsource(base.ThemedApp.action_quit)
+    from mmw.tui.transfer import TransferView
+    assert "archive" in inspect.getsource(TransferView.quit_warning)
 
 
 def test_a_long_check_shows_its_step_beside_the_count(two_mirrors, monkeypatch):  # noqa: F811

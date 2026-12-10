@@ -4,7 +4,6 @@ import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from textual.app import ScreenStackError
 from textual.binding import Binding
 from textual.signal import Signal
 from textual.theme import Theme
@@ -17,12 +16,13 @@ from mmw.tui.sections.repositories import RepositoriesPage
 from mmw.tui.sections.settings import SettingsPage
 from mmw.tui.sections.setup import SetupPage
 from mmw.tui.sections.sync import SyncSection
-from mmw.tui.ui.base import ThemedApp
-from mmw.tui.update_flow import UpdateOffers
+from mmw.tui.ui.sectioned import SectionedApp
 
 
-class MmwApp(UpdateOffers, ThemedApp):
+class MmwApp(SectionedApp):
     TITLE = "mmw"
+    SECTIONS = SECTIONS
+    BUSY_NOTE = "a sync or transfer is running — update once it's done"
     MODES = {
         "repositories": RepositoriesPage,
         "networks": NetworksPage,
@@ -33,9 +33,6 @@ class MmwApp(UpdateOffers, ThemedApp):
     }
     BINDINGS = [
         Binding("u", "update", "Update mmw", show=False),
-        *(Binding(s.key, f"section('{s.mode}')", s.label, show=False) for s in SECTIONS),
-        Binding("q", "quit", "Quit", show=False),
-        Binding("question_mark", "help", "Help"),
     ]
 
     def __init__(self, cfg: "config.Config | None", cfg_dir: Path, *,
@@ -97,7 +94,6 @@ class MmwApp(UpdateOffers, ThemedApp):
         # Subscribed only now: the theme applied in __init__ — including a
         # fallback — is not a choice the user made, so it is never saved.
         self.theme_changed_signal.subscribe(self, self._theme_changed)
-        self.set_interval(0.5, self._sync_label)
         # A newer mmw on PyPI: offered now, in front of everything.
         from mmw.core import update as U
         self._start_update_offers(None if U.checks_disabled(self.cfg) else U.Checker().start())
@@ -183,22 +179,8 @@ class MmwApp(UpdateOffers, ThemedApp):
             return c.model_copy(update={"settings": settings.model_copy(update=changes)})
         await self._write_config(change)
 
-    async def action_section(self, mode: str) -> None:
-        if self.cfg is None:
-            return              # nothing to show until Setup has written a config
-        await self.switch_mode(mode)
-
-    def action_help(self) -> None:
-        from mmw.tui.ui.dialog import HelpDialog
-
-        screen = self.screen
-        keys: dict[str, str] = {}
-        for active in screen.active_bindings.values():
-            binding = active.binding
-            if binding.description and active.enabled and binding.action != "help":
-                keys.setdefault(self.get_key_display(binding), binding.description)
-        title = getattr(screen, "TITLE", None) or "mmw"
-        self.push_screen(HelpDialog(title, list(keys.items()), getattr(screen, "HELP", "")))
+    def can_switch(self) -> bool:
+        return self.cfg is not None     # nothing to show until Setup has written a config
 
     # ── setup / re-initialise ───────────────────────────────────────────────
 
@@ -381,23 +363,3 @@ class MmwApp(UpdateOffers, ThemedApp):
             return
         await self.switch_mode("sync")
         await self.screen.start(self.cfg, mirrors, past=run)
-
-    def _sync_label(self) -> None:
-        """The sidebar's Sync and Publish links carry progress while they run."""
-        labels = {s.mode: f"{s.key} {s.label}" for s in SECTIONS}
-        sync = self.active_sync
-        if sync is not None and sync.running:
-            done, total = sync.progress()
-            labels["sync"] += f" ▸ {done}/{total}"
-        transfer = self.active_transfer
-        if transfer is not None and transfer.running:
-            pct = transfer.progress()
-            labels["publish"] += (" ▸ ?" if transfer.awaiting_decision else
-                                  f" ▸ {pct}%" if pct is not None else " ▸ …")
-        try:
-            screen = self.screen
-        except ScreenStackError:
-            return      # mid switch_mode: the new mode's stack is not populated yet
-        for mode in ("sync", "publish"):
-            for link in screen.query(f"#nav-{mode}"):
-                link.update(labels[mode])

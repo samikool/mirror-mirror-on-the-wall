@@ -4,8 +4,6 @@ from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Static
 
-from mmw.tui.navigation import SECTIONS
-
 
 class SectionLink(Static):
     def __init__(self, mode: str, label: str, key: str):
@@ -19,7 +17,7 @@ class SectionLink(Static):
 
 class Sidebar(Vertical):
     def compose(self) -> ComposeResult:
-        for s in SECTIONS:
+        for s in getattr(self.app, "SECTIONS", ()):
             yield SectionLink(s.mode, s.label, s.key)
 
     def show_active(self, mode: str) -> None:

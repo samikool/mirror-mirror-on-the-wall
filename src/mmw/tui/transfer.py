@@ -391,6 +391,22 @@ class TransferView(Vertical):
     def awaiting_decision(self) -> bool:
         return self._decision is not None and not self._decision.done()
 
+    # ── as the app's job in the Publish section ─────────────────────────────
+
+    def nav_suffix(self) -> str:
+        if self.awaiting_decision:
+            return " ▸ ?"
+        pct = self.progress()
+        return f" ▸ {pct}%" if pct is not None else " ▸ …"
+
+    def quit_warning(self) -> str:
+        if self.awaiting_decision:
+            return (f"The dry run of {self.network_name} is waiting for Publish now "
+                    "or Discard — quitting discards it; nothing is published.")
+        return ("A publish or transfer is still running: it stops after the current "
+                "file, and what is already written stays — but a bundle already "
+                "writing its archive finishes the archive first.")
+
     # ── transferring ────────────────────────────────────────────────────────
 
     def begin(self, total: int = 0, per_mirror_counts: dict[str, int] | None = None) -> None:

@@ -16,10 +16,9 @@ STYLESHEET = Path(__file__).resolve().parent.parent / "mmw.tcss"
 
 class ThemedApp(App):
     CSS_PATH = str(STYLESHEET)
-    HAS_SECTIONS = False    # MmwApp: pages show the section sidebar
-    # The running SyncView, if any (it registers itself). Quitting asks first
-    # while one runs, then stops it so workers finish before the pool closes.
-    # The running TransferView (publish / bundle), likewise.
+    HAS_SECTIONS = False    # a SectionedApp: pages show the section sidebar
+    # A bare host of a SyncView / TransferView (a component test) finds the
+    # view here; a SectionedApp keeps them in its `jobs` instead.
     active_transfer = None
     active_sync = None
 
@@ -49,31 +48,3 @@ class ThemedApp(App):
             notes.append(f"Theme {wanted!r} not found — showing {DEFAULT_THEME!r}. "
                          "mmw.toml is unchanged.")
         return notes
-
-    async def action_quit(self) -> None:
-        running = [job for job in (self.active_sync, self.active_transfer)
-                   if job is not None and job.running]
-        if not running:
-            self.exit()
-            return
-        from mmw.tui.ui.dialog import ConfirmDialog
-
-        def answer(yes: bool | None) -> None:
-            if yes:
-                for job in running:
-                    job.stop()
-                self.exit()
-        what = []
-        if self.active_sync in running:
-            what.append("A sync is still running: downloads stop, files already in the pool "
-                        "are kept, and the next sync picks up where this one left off.")
-        transfer = self.active_transfer
-        if transfer in running and getattr(transfer, "awaiting_decision", False):
-            what.append(f"The dry run of {transfer.network_name} is waiting for Publish now "
-                        "or Discard — quitting discards it; nothing is published.")
-        elif transfer in running:
-            what.append("A publish or transfer is still running: it stops after the current "
-                        "file, and what is already written stays — but a bundle already "
-                        "writing its archive finishes the archive first.")
-        self.push_screen(ConfirmDialog("Quit now?", "\n".join(what), "Quit", "Keep going"),
-                         answer)

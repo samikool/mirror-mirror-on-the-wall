@@ -119,6 +119,7 @@ class UpdateOffers:
     and toast after a relaunch. The app gives `_update_mirror_dir()` (for the
     busy check) and calls `_start_update_offers(checker)` from on_mount."""
 
+    BUSY_NOTE = "a job is running — update once it's done"     # each app says which
     _update_offer: "U.Offer | None" = None
     _update_run = None                                  # a far-side update, when there is one
 
@@ -189,9 +190,8 @@ class UpdateOffers:
         self.offer_update(far.offer, run=run, then=then, resume=src)
 
     def _update_busy(self) -> str | None:
-        for job in (getattr(self, "active_sync", None), getattr(self, "active_transfer", None)):
-            if job is not None and getattr(job, "running", False):
-                return "a sync or transfer is running — update once it's done"
+        if any(getattr(job, "running", False) for job in getattr(self, "jobs", {}).values()):
+            return self.BUSY_NOTE
         return U.busy_elsewhere(self._update_mirror_dir())
 
     def _update_mirror_dir(self):

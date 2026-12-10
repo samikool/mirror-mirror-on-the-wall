@@ -102,13 +102,14 @@ applied 20261031T101500Z
   manifest **before anything served changes**: a damaged, truncated or
   incomplete bundle leaves every root as it was — copy it again.
 - A hostname switches whole: all its repositories together, then the
-  next. Stopping part-way keeps every repository already switched; the
-  rest keep serving what they did. Stop in the TUI is taken before the
-  next hostname and holds the rest, their new points stored, until you
-  forward them (`mmw site forward`, or **f**). Ctrl-C in `mmw site apply`
-  holds nothing — what arrived is stored, and applying the bundle again
-  finishes; a switch it cut short is finished by the next change to the
-  mirror. Stopped before any switch, nothing served has changed.
+  next. Stop — in the TUI, or the first Ctrl-C in `mmw site apply` — is
+  taken before the next hostname: every repository already switched stays
+  switched, and the rest keep serving what they did, their new points
+  stored and held until you forward them (`mmw site forward`, or **f**).
+  Stopped before any switch, nothing served has changed. A second Ctrl-C
+  stops at once and holds nothing: what arrived is stored, applying the
+  bundle again finishes, and a switch it cut short is finished by the next
+  change to the mirror.
 - A root that isn't mounted holds back only its own hostnames, by name;
   the rest apply.
 - A point whose files aren't all here (the root missed an earlier bundle)

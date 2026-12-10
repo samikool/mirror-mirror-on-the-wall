@@ -1,5 +1,6 @@
 """`mmw site …` — mmw on the far side of the airgap. A mirror is a set of
 roots; this machine remembers where it has seen them (`mmw site open`)."""
+import contextlib
 import re
 from pathlib import Path
 
@@ -82,8 +83,9 @@ def _place(specs: list[str]) -> dict[str, str]:
 
 
 # What stopping an apply part-way keeps. A hostname switches whole, and Stop
-# (the TUI) is looked at before each: the rest are stored and held. Ctrl-C
-# (`mmw site apply`) holds nothing: the rest just keep serving what they did.
+# — the TUI's, or the first Ctrl-C in `mmw site apply` — is looked at before
+# each: the rest are stored and held. A second Ctrl-C stops at once and holds
+# nothing: the rest just keep serving what they did.
 APPLY_KEEPS = "every repository already switched stays switched"
 APPLY_STOP_NOTE = (f"stopping finishes the hostname switching now — {APPLY_KEEPS}; the rest keep serving what "
                    "they did, their new points stored and held until you forward them (stopped before any "
@@ -105,12 +107,47 @@ def apply(src: str, root: list[str] | None = None, forward: list[str] | None = N
         return INTERRUPTED
 
 
+@contextlib.contextmanager
+def _ctrl_c_is_stop(stop):
+    """While an apply runs: the first Ctrl-C is Stop (`stop` is set, as the
+    TUI's Stop sets it), said; a second one interrupts at once."""
+    import signal
+    import threading
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    before = signal.getsignal(signal.SIGINT)
+
+    def first(_signum, _frame) -> None:
+        stop.set()
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        eprint(f"\nCtrl-C: {APPLY_STOP_NOTE} — Ctrl-C again stops at once")
+    signal.signal(signal.SIGINT, first)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
 def _apply(src: str, root: list[str] | None, forward: list[str] | None, forward_all: bool, dry_run: bool,
            break_lock: bool, yes: bool, deploy: list[str] | None, applying: list[bool]) -> int:
     import sys
+    import threading
+
+    from mmw.commands.common import INTERRUPTED
     from mmw.site.apply import ApplyError, MaybeUnmounted, apply_to_set
     from mmw.site.lock import LockHeld
     from mmw.site.mset import root_at
+    stop = threading.Event()
+
+    def applied(**kw):
+        if dry_run:
+            return apply_to_set(mset, src, place=place, forward=keys, forward_all=forward_all, dry_run=True,
+                                deploy=set(deploy or ()), **kw)
+        applying[0] = True
+        with _ctrl_c_is_stop(stop):
+            return apply_to_set(mset, src, place=place, forward=keys, forward_all=forward_all, dry_run=False,
+                                deploy=set(deploy or ()), stop_event=stop, **kw)
     try:
         place = _place(root or [])
         at = next((loc for loc in place.values() if root_at(loc) is not None), None)
@@ -125,10 +162,7 @@ def _apply(src: str, root: list[str] | None, forward: list[str] | None, forward_
             from mmw.site import ops
             keys = {ops.on_repo(mset, ref)[1] for ref in forward}
         try:
-            applying[0] = not dry_run
-            r = apply_to_set(mset, src, place=place, forward=keys, forward_all=forward_all, dry_run=dry_run,
-                             deploy=set(deploy or ()),
-                             apply_anyway=set(place.values()) if yes else None)
+            r = applied(apply_anyway=set(place.values()) if yes else None)
         except MaybeUnmounted as e:
             applying[0] = False                     # refused before anything: asking, not applying
             eprint(str(e))
@@ -137,13 +171,10 @@ def _apply(src: str, root: list[str] | None, forward: list[str] | None, forward_
                 return e.code
             if input("Apply anyway? [y/N] ").strip().lower() not in ("y", "yes"):
                 return e.code
-            applying[0] = not dry_run
-            r = apply_to_set(mset, src, place=place, forward=keys, forward_all=forward_all, dry_run=dry_run,
-                             deploy=set(deploy or ()),
-                             apply_anyway=set(e.locations))
+            r = applied(apply_anyway=set(e.locations))
     except ApplyError as e:
         eprint(str(e))
-        return e.code
+        return INTERRUPTED if stop.is_set() else e.code
     except (LockHeld, *_ERRORS) as e:
         return _fail(e)
     from mmw.site.apply import nginx_steps
@@ -156,6 +187,8 @@ def _apply(src: str, root: list[str] | None, forward: list[str] | None, forward_
         print(f"! {verb} nginx in {name}:")
         for cmd in cmds:
             print(f"    {cmd}")
+    if stop.is_set():
+        return INTERRUPTED                          # stopped part-way (Ctrl-C): scripts hear it
     # A refused suite is damage somewhere (the bundle or this mirror): scripts hear it.
     return 3 if any(x.refused or x.refused_suites for x in r.per_root.values()) else 0
 

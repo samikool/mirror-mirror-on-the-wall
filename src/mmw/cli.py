@@ -865,7 +865,9 @@ def cmd_site_apply(src: str = typer.Argument(..., help="A bundle .tar, a stage d
     """Apply a bundle: each hostname goes to its root, everything is checked
     before anything served changes, and held repositories keep serving what
     they serve. The first apply makes the roots it names. Another network's
-    bundle merges its repositories' history; its network files stay out."""
+    bundle merges its repositories' history; its network files stay out.
+    Ctrl-C stops before the next hostname, holding the rest (as the TUI's
+    Stop); Ctrl-C again stops at once."""
     from mmw.commands.site import apply
     raise typer.Exit(apply(src, root, forward, forward_all, dry_run, break_lock, yes, deploy=deploy))
 

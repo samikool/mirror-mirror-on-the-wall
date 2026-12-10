@@ -18,6 +18,8 @@ from test_dry_run_totals import two_mirrors  # noqa: F401
 from test_site_apply import _bundle
 from test_site_set_apply import HOST_A, HOST_B, _state, hosts  # noqa: F401
 from test_snapshot_repo_versions import _change_a
+import os
+import signal
 
 quiet = lambda *a: None  # noqa: E731
 
@@ -96,8 +98,9 @@ def test_stop_before_any_switch_changes_nothing_served(hosts, tmp_path):  # noqa
     assert _serving(tmp_path / "r1") == before                               # nothing switched, nothing held
 
 
-def test_ctrl_c_part_way_in_the_cli_says_what_it_kept(hosts, tmp_path, monkeypatch):  # noqa: F811
-    """`mmw site apply` has no Stop: Ctrl-C between two repositories' switches."""
+def test_a_second_ctrl_c_stops_at_once(hosts, tmp_path, monkeypatch):  # noqa: F811
+    """Ctrl-C pressed again (a KeyboardInterrupt) between two repositories'
+    switches: it stops there, holding nothing, and says so."""
     from mmw.site import apply as A
     second = _two_bundles(hosts, tmp_path, {"*": str(tmp_path / "r1")})
     before = _serving(tmp_path / "r1")
@@ -184,3 +187,34 @@ def test_ctrl_c_in_a_dry_run_says_only_interrupted(hosts, tmp_path, monkeypatch)
     monkeypatch.setattr(A, "apply_to_set", boom)
     r = CliRunner().invoke(cli.app, ["site", "apply", second, "--dry-run"])
     assert r.exit_code == 130 and "Interrupted." in r.output and S.APPLY_INTERRUPTED not in r.output
+
+
+def test_ctrl_c_in_the_cli_is_stop(hosts, tmp_path, monkeypatch):  # noqa: F811
+    """The first Ctrl-C as the first hostname switches: as the TUI's Stop, it
+    finishes that hostname, then holds the rest — and says what it kept."""
+    from mmw.commands.site import APPLY_STOP_NOTE
+    from mmw.site import apply as A
+    second = _two_bundles(hosts, tmp_path, {"*": str(tmp_path / "r1")})
+    before = _serving(tmp_path / "r1")
+    real, calls = A.switch_in, []
+    handler = signal.getsignal(signal.SIGINT)
+
+    def switch_in(*a, **k):
+        calls.append(1)
+        done = real(*a, **k)
+        if len(calls) == 1:
+            os.kill(os.getpid(), signal.SIGINT)                # Ctrl-C, once
+        return done
+    monkeypatch.setattr(A, "switch_in", switch_in)
+    r = CliRunner().invoke(cli.app, ["site", "apply", second])
+    assert r.exit_code == 130, r.output
+    assert APPLY_STOP_NOTE in r.output and "not switched (stopped) — stored, held" in r.output, r.output
+    assert len(calls) == 1                                                   # nothing switched after it
+    after = _serving(tmp_path / "r1")
+    changed = [k for k in after if after[k][0] != before[k][0]]
+    assert len(changed) == 1
+    [other] = {"a", "b"} - set(changed)
+    assert after[other] == (before[other][0], True)                          # held, as Stop holds it
+    assert _pending(tmp_path / "r1") == []
+    assert CliRunner().invoke(cli.app, ["site", "verify"]).exit_code == 0
+    assert signal.getsignal(signal.SIGINT) is handler                        # Ctrl-C is itself again

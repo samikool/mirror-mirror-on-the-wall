@@ -13,6 +13,7 @@ from test_snapshot_repo_versions import _change_a, _key
 from test_bundle_mmw import _change_b
 from test_dry_run_totals import two_mirrors  # noqa: F401
 from waiting import until
+from site_jobs import close_job, job_named, job_view, stop_job  # noqa: F401
 
 quiet = lambda *a: None  # noqa: E731
 
@@ -24,7 +25,7 @@ def test_ticking_a_held_repo_serves_it(env, tmp_path):  # noqa: F811
         await _choose(app, pilot, bundle)
         app.screen.query_one("#review-repos", SelectionList).select(_key(cfg, "a"))
         app.screen.query_one("#btn-review-go").press()
-        await until(pilot, lambda: type(app.screen).__name__ == "ApplyRunPage" and app.screen.finished)
+        await until(pilot, lambda: job_named(app, "ApplyRun") and job_view(app).finished)
     _run(home, check)
     with SiteDB(home) as db:
         st = db.repo_state(_key(cfg, "a"))
@@ -91,9 +92,9 @@ def test_stop_never_half_switches_a_hostname(env, tmp_path):  # noqa: F811
 
 
 def test_receive_progress_is_throttled(env, tmp_path):  # noqa: F811
-    from mmw.tui.site.apply_flow import ApplyChoice, ApplyRunPage
+    from mmw.tui.site.apply_flow import ApplyChoice, ApplyRun
 
-    class Quiet(ApplyRunPage):
+    class Quiet(ApplyRun):
         def _run(self):
             pass
 
@@ -102,11 +103,11 @@ def test_receive_progress_is_throttled(env, tmp_path):  # noqa: F811
 
         class Host(ThemedApp):
             def on_mount(self):
-                self.push_screen(Quiet(ApplyChoice("/x.tar", frozenset(), 10_000, ())))
+                self.mount(Quiet(ApplyChoice("/x.tar", frozenset(), 10_000, ())))
         app = Host()
         async with app.run_test() as pilot:
-            await until(pilot, lambda: type(app.screen).__name__ == "Quiet")
-            page = app.screen
+            await until(pilot, lambda: app.screen.query(Quiet) and app.screen.query_one(Quiet).is_mounted)
+            page = app.screen.query_one(Quiet)
             calls = []
             real = app.call_from_thread
             app.call_from_thread = lambda fn, *a, **kw: calls.append(fn)

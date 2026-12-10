@@ -13,6 +13,7 @@ from test_site_ops import _three
 from test_dry_run_totals import two_mirrors  # noqa: F401
 from site_run import run_done
 from waiting import until
+from site_jobs import close_job, job_named, job_view, stop_job, to_section  # noqa: F401
 
 
 def _rows(app, table_id):
@@ -90,17 +91,17 @@ def test_serve_from_history_confirms_then_switches(env, tmp_path):  # noqa: F811
         assert "now serving files" in details and "nothing to copy" in details and "indexes switch last" in details
         assert "stays pinned" in details
         app.screen.query_one("#confirm").press()
-        await _ran(app, pilot, "SwitchRunPage")
+        await _ran(app, pilot, "SwitchRun")
         await until(pilot, lambda: any(r[0] == "a" and "pinned" in r[1] for r in _rows(app, "site-repos")))
     _run(home, check)
     assert _tree(root) == trees[0]
 
 
 async def _ran(app, pilot, page):
-    """`page` (a progress page) ran to its end: closed, back home."""
-    await until(pilot, lambda: type(app.screen).__name__ == page and app.screen.query("#btn-run-close")
-                and not app.screen.query_one("#btn-run-close").disabled)
-    app.screen.query_one("#btn-run-close").press()
+    """The job `page` ran to its end in Activity: closed, back home."""
+    await until(pilot, lambda: job_named(app, page) and job_view(app).query("#btn-run-close")
+                and not job_view(app).query_one("#btn-run-close").disabled)
+    await close_job(pilot, app)
     await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage")
 
 
@@ -112,7 +113,7 @@ def test_forward_and_hold_keys(env, tmp_path):  # noqa: F811
         await _pick(app, pilot, "a")
         app.screen.query_one("#site-repos", DataTable).focus()
         await pilot.press("f")
-        await _ran(app, pilot, "SwitchRunPage")
+        await _ran(app, pilot, "SwitchRun")
         await until(pilot, lambda: any(r[0] == "a" and r[1].endswith("current") for r in _rows(app, "site-repos")))
         app.screen.query_one("#site-repos", DataTable).focus()
         await pilot.press("h")
@@ -130,17 +131,17 @@ def test_delete_refusal_is_a_status(env, tmp_path):  # noqa: F811
         await pilot.press("d")
         await until(pilot, lambda: type(app.screen).__name__ == "ConfirmDialog" and app.screen.query("#confirm"))
         app.screen.query_one("#confirm").press()
-        await until(pilot, lambda: type(app.screen).__name__ == "ActionRunPage"
+        await until(pilot, lambda: job_named(app, "ActionRun")
                     and "served before" in run_done(app))
-        app.screen.query_one("#btn-run-close").press()
+        await close_job(pilot, app)
         await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage")
         await _pick(app, pilot, "a", p1)
         await pilot.press("d")
         await until(pilot, lambda: type(app.screen).__name__ == "ConfirmDialog" and app.screen.query("#confirm"))
         app.screen.query_one("#confirm").press()
-        await until(pilot, lambda: type(app.screen).__name__ == "ActionRunPage"
+        await until(pilot, lambda: job_named(app, "ActionRun")
                     and "freed" in run_done(app))
-        app.screen.query_one("#btn-run-close").press()
+        await close_job(pilot, app)
         await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage"
                     and any("stub" in r[3] for r in _rows(app, "site-history")))
     _run(home, check)
@@ -162,6 +163,8 @@ def test_lock_held_is_a_status(env, tmp_path):  # noqa: F811
 
 async def _choose(app, pilot, path):
     from textual.widgets import Input
+    await pilot.press("2")                                   # Bundles
+    await until(pilot, lambda: app.current_mode == "bundles" and app.screen.is_mounted)
     await pilot.press("a")
     await until(pilot, lambda: type(app.screen).__name__ == "PathPickPage" and app.screen.query("#path-input"))
     app.screen.query_one("#path-input", Input).value = str(path)
@@ -219,11 +222,13 @@ def test_review_of_a_non_bundle_is_a_status(env, tmp_path):  # noqa: F811
     junk.write_text("not a tar")
 
     async def check(app, pilot):
+        await pilot.press("2")
+        await until(pilot, lambda: app.current_mode == "bundles" and app.screen.is_mounted)
         await pilot.press("a")
         await until(pilot, lambda: type(app.screen).__name__ == "PathPickPage" and app.screen.query("#path-input"))
         app.screen.query_one("#path-input", Input).value = str(junk)
         app.screen.query_one("#btn-use").press()
-        await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage"
+        await until(pilot, lambda: type(app.screen).__name__ == "BundlesSection"
                     and "not a bundle" in str(app.screen.query_one("#page-status").render()))
     _run(home, check)
 
@@ -231,7 +236,7 @@ def test_review_of_a_non_bundle_is_a_status(env, tmp_path):  # noqa: F811
 async def _review_and_go(app, pilot, bundle):
     await _choose(app, pilot, bundle)
     app.screen.query_one("#btn-review-go").press()
-    await until(pilot, lambda: type(app.screen).__name__ == "ApplyRunPage" and app.screen.query("#btn-run-stop"))
+    await until(pilot, lambda: job_named(app, "ApplyRun") and job_view(app).query("#btn-run-stop"))
 
 
 def test_apply_flow_end_to_end(env, tmp_path):  # noqa: F811
@@ -239,10 +244,10 @@ def test_apply_flow_end_to_end(env, tmp_path):  # noqa: F811
 
     async def check(app, pilot):
         await _review_and_go(app, pilot, bundle)
-        await until(pilot, lambda: app.screen.finished)
+        await until(pilot, lambda: job_view(app).finished)
         done = run_done(app)
         assert "a  files " in done and "b  files " in done and " → " in done
-        app.screen.query_one("#btn-run-close").press()
+        await close_job(pilot, app)
         await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage"
                     and all(r[1].endswith("current") for r in _rows(app, "site-repos")))
     _run(home, check)
@@ -256,7 +261,7 @@ def test_apply_flow_shows_a_failed_check(env, tmp_path):  # noqa: F811
 
     async def check(app, pilot):
         await _review_and_go(app, pilot, bad)
-        await until(pilot, lambda: app.screen.finished)
+        await until(pilot, lambda: job_view(app).finished)
         done = run_done(app)
         assert "damaged" in done and "the mirror is unchanged" in done
     _run(home, check)
@@ -281,10 +286,10 @@ def test_apply_flow_stop_before_switch(env, tmp_path, monkeypatch):  # noqa: F81
         await _choose(app, pilot, bundle)
         monkeypatch.setattr(apply_mod, "members_of", slow)   # the apply's read, not the review's
         app.screen.query_one("#btn-review-go").press()
-        await until(pilot, lambda: type(app.screen).__name__ == "ApplyRunPage"
-                    and app.screen.query("#btn-run-stop"))
-        page = app.screen
-        page.query_one("#btn-run-stop").press()
+        await until(pilot, lambda: job_named(app, "ApplyRun")
+                    and job_view(app).query("#btn-run-stop"))
+        page = job_view(app)
+        await stop_job(pilot, app)
         await until(pilot, lambda: page._stop.is_set())
         gate.set()
         await until(pilot, lambda: page.finished)
@@ -304,6 +309,7 @@ def test_tui_c_signs(env, tmp_path):  # noqa: F811
 
     async def check(app, pilot):
         await until(pilot, lambda: len(_rows(app, "site-repos")) == 2)
+        await to_section(pilot, app, "serving")                    # certificates are in Serving
         await pilot.press("c")
         await until(pilot, lambda: "signed" in str(app.screen.query_one("#page-status").render()))
     _run(home, check)
@@ -340,11 +346,13 @@ def test_buttons_reach_the_actions(env, tmp_path):  # noqa: F811
 
     async def check(app, pilot):
         await until(pilot, lambda: len(_rows(app, "site-repos")) == 2)
-        for b in ("apply", "add-root", "serve", "forward", "hold", "delete", "move", "tidy", "page-more"):
+        for b in ("serve", "forward", "hold", "delete", "changes", "page-more"):
             assert app.screen.query(f"#btn-{'site-' if b != 'page-more' else ''}{b}"), b
-        assert "certs" in type(app.screen).MORE                    # under More…
-        assert app.screen.query_one("#btn-site-apply").variant == "primary"
-        app.screen.query_one("#btn-site-apply").press()
+        assert "clean_up" in type(app.screen).MORE                 # under More…
+        await pilot.press("2")                                     # applying is in Bundles
+        await until(pilot, lambda: app.current_mode == "bundles" and app.screen.query("#btn-bundles-apply"))
+        assert app.screen.query_one("#btn-bundles-apply").variant == "primary"
+        app.screen.query_one("#btn-bundles-apply").press()
         await until(pilot, lambda: type(app.screen).__name__ == "PathPickPage")
     _run(home, check)
 
@@ -436,15 +444,15 @@ def test_actions_wait_while_one_is_running(env, tmp_path, monkeypatch):  # noqa:
 
     async def check(app, pilot):
         await until(pilot, lambda: len(_rows(app, "site-repos")) == 2)
-        page = app.screen
+        page = await to_section(pilot, app, "mirror")
         page.add_root_path("lnxp005:/data")
         await until(pilot, lambda: "Adding root" in str(page.query_one("#page-status").render()))
-        await until(pilot, lambda: page.query_one("#btn-site-tidy", Button).disabled)
-        assert not page.check_action("tidy", ())
-        page.query_one("#btn-site-add-root", Button).press()
+        await until(pilot, lambda: page.query_one("#btn-mirror-move", Button).disabled)
+        assert not page.check_action("move", ())
+        page.query_one("#btn-mirror-add-root", Button).press()
         await pilot.pause()
         go.set()
-        await until(pilot, lambda: not page.query_one("#btn-site-tidy", Button).disabled)
+        await until(pilot, lambda: not page.query_one("#btn-mirror-move", Button).disabled)
         assert calls == ["lnxp005:/data"]
     _run(home, check)
 
@@ -459,6 +467,8 @@ def test_serve_bundle_from_the_home(env, tmp_path, monkeypatch):  # noqa: F811
 
     async def check(app, pilot):
         await until(pilot, lambda: len(_rows(app, "site-repos")) == 2)
+        await pilot.press("2")
+        await until(pilot, lambda: app.current_mode == "bundles" and app.screen.is_mounted)
         await pilot.press("b")
         await until(pilot, lambda: type(app.screen).__name__ == "ServeBundlePage" and app.screen.query("#bundle-pick"))
         pick = app.screen.query_one("#bundle-pick", Select)
@@ -470,9 +480,9 @@ def test_serve_bundle_from_the_home(env, tmp_path, monkeypatch):  # noqa: F811
         details = str(app.screen.query_one("#confirm-details Label").render())
         assert "files 2026-10-03 → 2026-10-01" in details and "already as it was then" in details
         app.screen.query_one("#confirm").press()
-        await until(pilot, lambda: type(app.screen).__name__ == "SwitchRunPage")
-        assert "As of the 01 Oct" in app.screen.TITLE
-        await _ran(app, pilot, "SwitchRunPage")
+        await until(pilot, lambda: job_named(app, "SwitchRun"))
+        assert "As of the 01 Oct" in job_view(app).TITLE
+        await _ran(app, pilot, "SwitchRun")
         await until(pilot, lambda: any(r[0] == "a" and r[1].startswith("▶ 01 Oct") for r in _rows(app, "site-repos")))
     _run(home, check)
 
@@ -488,7 +498,7 @@ def test_page_buttons_fit_the_action_bar_at_80(env, tmp_path):  # noqa: F811
             buttons = [b.region for b in app.screen.query("#page-actions Button")]
             return buttons and all(b.width > 0 and b.right <= bar.right for b in buttons)
         await until(pilot, fits)
-        assert app.screen.query_one("#btn-site-serve-bundle")
+        assert app.screen.query_one("#btn-site-delete")
         assert app.screen.query_one("#page-status").region.width >= len("2 repositories")
     _run(home, check, size=(80, 24))
 
@@ -553,14 +563,14 @@ def test_add_root_offers_to_install_mmw_there(env, tmp_path, monkeypatch):  # no
 
     async def check(app, pilot):
         await until(pilot, lambda: len(_rows(app, "site-repos")) == 2)
-        page = app.screen
+        page = await to_section(pilot, app, "mirror")
         page.add_root_path("nas:/data")
         await until(pilot, lambda: type(app.screen).__name__ == "ConfirmDialog"
                     and app.screen.query("#confirm-details Label"))
         assert str(app.screen.query_one("#confirm-title").render()) == "Install mmw on nas?"
         assert tar.name in str(app.screen.query_one("#confirm-details Label").render())
         app.screen.query_one("#confirm").press()
-        await _ran(app, pilot, "InstallRunPage")
+        await _ran(app, pilot, "InstallRun")
         await until(pilot, lambda: "new root data" in str(page.query_one("#page-status").render()))
         assert installs == [("nas", tar)] and calls == ["nas:/data", "nas:/data"]
     _run(home, check)
@@ -572,7 +582,7 @@ def test_without_an_installer_beside_a_bundle_it_asks_for_one(env, tmp_path, mon
 
     async def check(app, pilot):
         await until(pilot, lambda: len(_rows(app, "site-repos")) == 2)
-        page = app.screen
+        page = await to_section(pilot, app, "mirror")
         page.add_root_path("nas:/data")
         await until(pilot, lambda: type(app.screen).__name__ == "PathPickPage" and app.screen.query("#path-tree"))
         assert "nas" in app.screen.TITLE

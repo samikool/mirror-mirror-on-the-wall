@@ -11,6 +11,7 @@ from mmw.tui.site.app import SiteApp
 from test_dry_run_totals import two_mirrors  # noqa: F401
 from test_site_export_write import one_root  # noqa: F401
 from waiting import until
+from site_jobs import close_job, job_named, job_view, stop_job  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -38,6 +39,8 @@ def _would(app) -> str:
 async def _open(app, pilot):
     await until(pilot, lambda: app.screen.query("#site-repos") and
                 app.screen.query_one("#site-repos").row_count == 2)
+    await pilot.press("2")
+    await until(pilot, lambda: app.current_mode == "bundles" and app.screen.is_mounted)
     await pilot.press("x")
     await until(pilot, lambda: _name(app) == "ExportPage" and app.screen.query("#export-repos"))
 
@@ -53,8 +56,8 @@ def test_export_from_the_tui(one_root, tmp_path):  # noqa: F811
         await until(pilot, lambda: "first export to 'elm'" in _would(app) and "2 point(s)" in _would(app))
         app.screen.query_one("#export-out", Input).value = str(out)
         app.screen.query_one("#btn-export-go").press()
-        await until(pilot, lambda: _name(app) == "ExportRunPage" and app.screen.finished, timeout=30)
-        assert "wrote" in str(app.screen.query_one("#run-done").render())
+        await until(pilot, lambda: job_named(app, "ExportRun") and job_view(app).finished, timeout=30)
+        assert "wrote" in str(job_view(app).query_one("#run-done").render())
     _run(check)
     assert out.exists()
 

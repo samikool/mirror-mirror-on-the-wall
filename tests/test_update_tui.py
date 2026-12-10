@@ -137,7 +137,7 @@ def test_a_failed_far_update_still_applies(tmp_path):
     async def go():
         app = SiteApp(None)
         async with app.run_test(size=(120, 40)) as pilot:
-            await until(pilot, lambda: _name(app) == "StartPage")
+            await until(pilot, lambda: _name(app) == "SiteHomePage" and app.screen.query("#ways-in"))
             offer = U.Offer("1.2.0", "1.3.0", False)
             app.offer_update(offer, run=lambda log: (False, "disk full"), then=lambda: carried.append(1))
             await until(pilot, lambda: _name(app) == "UpdateDialog" and app.screen.query("#confirm"))

@@ -96,9 +96,10 @@ an mmw root where it stands (every file checked against its
 `.mmw/manifest.jsonl`; nothing served changes), and the network's next
 bundle names its repositories. See [far-side.md](far-side.md#a-far-side-applypy-manages).
 
-In the far-side TUI's first screen, choose **Adopt a mirror you have…**, select
-the existing folder, then **Look** and **Adopt**. This uses the same in-place
-conversion as the CLI. Close the result to open the converted mirror and its
+In the far-side TUI (`mmw site manage`), Repositories with no mirror yet offers
+**Adopt a mirror you have…**: select the existing folder, then **Look** and
+**Adopt**. This uses the same in-place conversion as the CLI. It runs in
+Activity; when it is done every section shows the converted mirror and its
 points; no replacement transfer is needed.
 
 Stop the old mirror/apply jobs before starting. **Look** is read-only and checks

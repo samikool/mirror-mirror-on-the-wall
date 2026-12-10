@@ -9,6 +9,7 @@ from test_site_apply_timeline import _apply, _bundle, env, set_a  # noqa: F401
 from test_snapshot_repo_versions import _key
 from site_run import run_done
 from waiting import until
+from site_jobs import close_job, job_named, job_view, stop_job  # noqa: F401
 
 
 def test_clean_up_from_the_tui(env, tmp_path, monkeypatch):  # noqa: F811
@@ -30,10 +31,10 @@ def test_clean_up_from_the_tui(env, tmp_path, monkeypatch):  # noqa: F811
             await until(pilot, lambda: type(app.screen).__name__ == "ConfirmDialog")
             assert "2026-11-01" in str(app.screen.query_one("#confirm-message").render())
             app.screen.query_one("#confirm").press()
-            await until(pilot, lambda: type(app.screen).__name__ == "ActionRunPage"
+            await until(pilot, lambda: job_named(app, "ActionRun")
                         and "cleaned up 2 point(s)" in run_done(app))
             assert "freed" in run_done(app)
-            app.screen.query_one("#btn-run-close").press()
+            await close_job(pilot, app)
             await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage")
     asyncio.run(go())
     with SiteDB(home) as db:

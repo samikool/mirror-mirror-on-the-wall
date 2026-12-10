@@ -314,6 +314,13 @@ class SshRoot:
     def tls_notes(self) -> list[str]:
         return self._call("tls-notes")
 
+    def serving(self):
+        """Built on the far host (its files), named as this machine reaches it."""
+        from mmw.site.ops import ServingFacts
+        got = self._call("serving")
+        got.update(root=self.info.name, location=self.info.location)
+        return ServingFacts(**got)
+
     def move_out_info(self, key: str) -> dict:
         return self._call("move-out-info", key)
 

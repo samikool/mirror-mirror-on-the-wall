@@ -9,10 +9,18 @@ from mmw.core import config
 from mmw.tui.sections.networks import NetworksPage
 from mmw.tui.sections.repositories import RepositoriesPage
 from mmw.tui.site.home import SiteHomePage
+from mmw.tui.site.sections import MirrorSection, ServingSection
 from mmw.tui.ui.page import Page
 from waiting import settle, until
 
-PAGES = (RepositoriesPage, NetworksPage, SiteHomePage)
+PAGES = (RepositoriesPage, NetworksPage, SiteHomePage, MirrorSection, ServingSection)
+
+
+def test_the_far_sides_more_entries():
+    assert SiteHomePage.MORE == ("clean_up", "combine", "merge_into", "packages", "suite_settings", "label",
+                                 "find", "refresh")
+    assert MirrorSection.MORE == ("adopted", "tidy", "check_signatures")
+    assert ServingSection.MORE == ("local_update",)
 
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: p.__name__)

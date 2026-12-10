@@ -213,9 +213,16 @@ def roots(root: Path | None = None) -> int:
         return _fail(e)
     from mmw.site.mset import network_name
     print(f"{network_name(mset.network)}:")
-    for r in mset.roots:
-        hosts = ", ".join(sorted(r.hostnames())) or "no hostnames yet"
+    from mmw.site.ops import serving_facts
+    for r, f in zip(mset.roots, serving_facts(mset)):
+        hosts = ", ".join(f.hostnames) or "no hostnames yet"
         print(f"  {r.info.name:<12} {r.info.location}  {hosts}")
+        if f.https:                                  # "": out of reach, its note says why
+            print(f"    nginx: changed {f.nginx_changed} UTC — recreate nginx if it hasn't been since"
+                  if f.nginx_changed is not None else "    nginx: none")
+            print(f"    https: {f.https}")
+        for note in f.notes:
+            print(f"    {note}")
     for name in mset.missing:
         why = mset.missing_reason.get(name, "")
         hint = why if why and why != "not opened on this machine" else "mount it, then: mmw site open PATH"

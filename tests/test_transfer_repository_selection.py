@@ -159,12 +159,13 @@ def test_x_to_z_applies_from_y_when_x_file_was_removed_then_reintroduced(synced,
     if history and not stage:
         from test_site_tui import _run, _review_and_go
         from mmw.site import recents
+        from site_jobs import job_view
         from site_run import run_done
         from waiting import until
 
         async def apply_in_tui(app, pilot):
             await _review_and_go(app, pilot, result.out_path)
-            await until(pilot, lambda: app.screen.finished)
+            await until(pilot, lambda: job_view(app).finished)
             assert '2026-11-03' in run_done(app)
             assert 'incomplete' not in run_done(app)
 

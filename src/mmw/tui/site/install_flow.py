@@ -8,7 +8,7 @@ from typing import Callable
 
 from textual.widgets import Static
 
-from mmw.tui.site.run_page import RunPage, escape_markup
+from mmw.tui.site.run_view import RunView, escape_markup
 
 
 def offer_install(page, location: str, problem, then: Callable[[], None],
@@ -64,7 +64,7 @@ def offer_install(page, location: str, problem, then: Callable[[], None],
 
     def install(tar: Path) -> None:
         say("", "info")
-        page.app.push_screen(InstallRunPage(host, tar), lambda ok: ok and done())
+        page.app.start_job(InstallRun(host, tar), lambda ok: ok and done())
 
     def done() -> None:
         say(f"mmw installed on {host}", "ok")
@@ -73,7 +73,7 @@ def offer_install(page, location: str, problem, then: Callable[[], None],
     page.run_worker(find, thread=True, group="site-install", exit_on_error=False)
 
 
-class InstallRunPage(RunPage):
+class InstallRun(RunView):
     """The installer going over ssh, then its install.sh running there."""
 
     TITLE = "Installing mmw"
@@ -87,8 +87,7 @@ class InstallRunPage(RunPage):
         self.subtitle = f"{tar.name} → {host}"
         self.ok = False
 
-    def on_mount(self) -> None:
-        super().on_mount()
+    def started(self) -> None:
         self.query_one("#btn-run-stop").disabled = True     # an install half-run helps nobody
 
     def updated_note(self) -> str:

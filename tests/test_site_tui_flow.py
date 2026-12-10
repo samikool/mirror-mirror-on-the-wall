@@ -12,6 +12,7 @@ from test_dry_run_totals import two_mirrors  # noqa: F401 — the shared pool fi
 from test_site_apply import _bundle
 from test_site_set_apply import HOST_A, HOST_B, hosts  # noqa: F401
 from waiting import shows, until
+from site_jobs import close_job, job_named, job_view, stop_job, to_section  # noqa: F401
 
 quiet = lambda *a: None  # noqa: E731
 
@@ -28,9 +29,24 @@ def _name(app):
     return type(app.screen).__name__
 
 
+def _ways_in(app) -> bool:
+    """Repositories with no mirror open: the ways in, in place of the list."""
+    return (_name(app) == "SiteHomePage" and bool(app.screen.query("#ways-in"))
+            and app.screen.query_one("#ways-in").display)
+
+
+def _ways(app):
+    return app.screen.query_one("#ways-in")
+
+
+def _opened(app) -> bool:
+    """Repositories, showing the mirror just opened."""
+    return _name(app) == "SiteHomePage" and app.mset is not None and not _ways_in(app)
+
+
 def test_start_page_with_nothing_opened(tmp_path):
     async def check(app, pilot):
-        await until(pilot, lambda: _name(app) == "StartPage")
+        await until(pilot, lambda: _ways_in(app))
         assert app.screen.query("#start-apply") and app.screen.query("#start-open")
     _run(None, check)
 
@@ -42,12 +58,12 @@ def test_open_a_mirror_from_the_start_page(hosts, tmp_path):  # noqa: F811
     recents.forget(str(r1))
 
     async def check(app, pilot):
-        await until(pilot, lambda: _name(app) == "StartPage")
-        app.screen.open_path(str(tmp_path))                        # no mirror there: offered as a root
+        await until(pilot, lambda: _ways_in(app))
+        _ways(app).open_path(str(tmp_path))                        # no mirror there: offered as a root
         await until(pilot, lambda: "holds no mirror yet" in str(app.screen.query_one("#start-note").render()))
-        app.screen.open_path(str(r1))
-        await until(pilot, lambda: _name(app) == "SiteHomePage")
-        assert app.mset is not None and str(r1) in recents.known()
+        _ways(app).open_path(str(r1))
+        await until(pilot, lambda: _opened(app))
+        assert str(r1) in recents.known()
     _run(None, check)
 
 
@@ -57,8 +73,8 @@ def test_first_apply_places_hosts_from_the_tui(hosts, tmp_path):  # noqa: F811
     r1 = tmp_path / "r1"
 
     async def check(app, pilot):
-        await until(pilot, lambda: _name(app) == "StartPage")
-        app.screen.apply_path(b)
+        await until(pilot, lambda: _ways_in(app))
+        _ways(app).apply_path(b)
         await until(pilot, lambda: _name(app) == "PlacePage" and app.screen.query("#btn-place-go"))
         page = app.screen
         await until(pilot, lambda: "choose a root" in page.hosts_text())
@@ -68,8 +84,8 @@ def test_first_apply_places_hosts_from_the_tui(hosts, tmp_path):  # noqa: F811
             page.choose_root(h, str(r1))
         await until(pilot, lambda: not page.query_one("#btn-place-go").disabled)
         page.query_one("#btn-place-go").press()
-        await until(pilot, lambda: _name(app) == "ApplyRunPage" and app.screen.finished, timeout=30)
-        done = str(app.screen.query_one("#run-done").render())
+        await until(pilot, lambda: job_named(app, "ApplyRun") and job_view(app).finished, timeout=30)
+        done = str(job_view(app).query_one("#run-done").render())
         assert "start nginx in r1" in done and "docker compose up -d" in done
     _run(None, check)
     assert read_root(str(r1)) is not None and str(r1) in recents.known()
@@ -90,7 +106,7 @@ def _place_page(mset, src, check):
         from mmw.tui.site.place import PlacePage
         app = SiteApp(mset)
         async with app.run_test(size=(120, 40)) as pilot:
-            await until(pilot, lambda: _name(app) in ("SiteHomePage", "StartPage"))
+            await until(pilot, lambda: _name(app) == "SiteHomePage")
             app.push_screen(PlacePage(plan_set_apply(mset, src), src, mset))
             await until(pilot, lambda: _name(app) == "PlacePage" and app.screen.query("#btn-place-go"))
             await check(app, pilot, app.screen)
@@ -153,10 +169,10 @@ def test_adding_another_mirrors_root_is_refused(hosts, tmp_path):  # noqa: F811
 # ── the apply screen, one repository at a time ───────────────────────────────
 
 def test_rows_move_one_repository_at_a_time(tmp_path):
-    from mmw.tui.site.apply_flow import ApplyChoice, ApplyRunPage
+    from mmw.tui.site.apply_flow import ApplyChoice, ApplyRun
     from mmw.tui.ui.base import ThemedApp
 
-    class Quiet(ApplyRunPage):
+    class Quiet(ApplyRun):
         def _run(self):
             pass
     choice = ApplyChoice("b.tar", frozenset({"ka", "kb"}), 300, (("ka", "a"), ("kb", "b")),
@@ -166,7 +182,7 @@ def test_rows_move_one_repository_at_a_time(tmp_path):
         app = ThemedApp()
         async with app.run_test(size=(120, 40)) as pilot:
             page = Quiet(choice)
-            app.push_screen(page)
+            await app.screen.mount(page)
             await until(pilot, lambda: page.query("#run-repos"))
             text = lambda: str(page.query_one("#run-repos").render())  # noqa: E731
             assert text().count("waiting") == 2
@@ -204,12 +220,12 @@ def test_stop_before_switch_changes_nothing(hosts, tmp_path, monkeypatch):  # no
     monkeypatch.setattr(apply_mod, "members_of", slow)
 
     async def check(app, pilot):
-        from mmw.tui.site.apply_flow import ApplyChoice, ApplyRunPage
+        from mmw.tui.site.apply_flow import ApplyChoice, ApplyRun
         await until(pilot, lambda: _name(app) == "SiteHomePage")
-        page = ApplyRunPage(ApplyChoice(b, frozenset(), 1, ()))
-        app.push_screen(page)
-        await until(pilot, lambda: page.query("#btn-run-stop"))
-        page.query_one("#btn-run-stop").press()
+        page = ApplyRun(ApplyChoice(b, frozenset(), 1, ()))
+        app.start_job(page)
+        await until(pilot, lambda: page.is_mounted and page.query("#btn-run-stop"))
+        await stop_job(pilot, app)
         await until(pilot, lambda: page._stop.is_set())
         gate.set()
         await until(pilot, lambda: page.finished, timeout=20)
@@ -298,10 +314,10 @@ def test_needs_check_each_store_once(hosts, tmp_path, monkeypatch):  # noqa: F81
 
 def test_unchanged_rows_end_unchanged(tmp_path):
     from mmw.site.apply import ApplyResult
-    from mmw.tui.site.apply_flow import ApplyChoice, ApplyRunPage
+    from mmw.tui.site.apply_flow import ApplyChoice, ApplyRun
     from mmw.tui.ui.base import ThemedApp
 
-    class Quiet(ApplyRunPage):
+    class Quiet(ApplyRun):
         def _run(self):
             pass
 
@@ -309,7 +325,7 @@ def test_unchanged_rows_end_unchanged(tmp_path):
         app = ThemedApp()
         async with app.run_test(size=(120, 40)) as pilot:
             page = Quiet(ApplyChoice("b.tar", frozenset(), 1, (("ka", "a"), ("kb", "b"))))
-            app.push_screen(page)
+            await app.screen.mount(page)
             await until(pilot, lambda: page.query("#run-repos"))
             page._done(ApplyResult(updated=["ka"]))
             assert "waiting" not in str(page.query_one("#run-repos").render())
@@ -325,11 +341,11 @@ def test_an_empty_folder_from_open_becomes_the_suggested_root(hosts, tmp_path): 
     where.mkdir()
 
     async def check(app, pilot):
-        await until(pilot, lambda: _name(app) == "StartPage")
-        app.screen.open_path(str(where))
+        await until(pilot, lambda: _ways_in(app))
+        _ways(app).open_path(str(where))
         note = lambda: str(app.screen.query_one("#start-note").render())  # noqa: E731
         await until(pilot, lambda: "no mirror yet" in note() and "Apply a bundle" in note())
-        app.screen.apply_path(b)
+        _ways(app).apply_path(b)
         await until(pilot, lambda: _name(app) == "PlacePage" and app.screen.query("#place-hosts")
                     and "mirror-here" in app.screen.hosts_text())
         assert app.screen.targets == {HOST_A: str(where), HOST_B: str(where)}
@@ -346,8 +362,8 @@ def test_reading_a_bundle_is_said_plainly(hosts, tmp_path, monkeypatch):  # noqa
     monkeypatch.setattr(A, "plan_set_apply", lambda *a, **k: gate.wait(10) and real(*a, **k))
 
     async def check(app, pilot):
-        await until(pilot, lambda: _name(app) == "StartPage")
-        app.screen.apply_path(b)
+        await until(pilot, lambda: _ways_in(app))
+        _ways(app).apply_path(b)
         busy = lambda: str(app.screen.query_one("#start-note").render())  # noqa: E731
         await until(pilot, lambda: "Reading" in busy() and "1" in busy())
         assert app.screen.query_one("#start-apply").disabled
@@ -372,10 +388,10 @@ def test_q_quits_and_escape_never_blanks_the_screen(tmp_path):
     async def go():
         app = SiteApp(None)
         async with app.run_test(size=(120, 40)) as pilot:
-            await until(pilot, lambda: _name(app) == "StartPage")
+            await until(pilot, lambda: _ways_in(app))
             await pilot.press("escape")
             await pilot.pause()
-            assert _name(app) == "StartPage"                         # the first page has nothing behind it
+            assert _ways_in(app)                                     # a section root: nothing behind it
             await pilot.press("q")
             await until(pilot, lambda: app.return_code is not None or not app.is_running)
     asyncio.run(go())
@@ -386,9 +402,9 @@ def test_escape_on_home_after_opening_stays_home(hosts, tmp_path):  # noqa: F811
     recents.forget(str(r1))
 
     async def check(app, pilot):
-        await until(pilot, lambda: _name(app) == "StartPage")
-        app.screen.open_path(str(r1))
-        await until(pilot, lambda: _name(app) == "SiteHomePage")
+        await until(pilot, lambda: _ways_in(app))
+        _ways(app).open_path(str(r1))
+        await until(pilot, lambda: _opened(app))
         await pilot.press("escape")
         await pilot.pause()
         assert _name(app) == "SiteHomePage"
@@ -400,13 +416,13 @@ def test_every_far_side_root_picker_takes_an_ssh_location(hosts, tmp_path):  # n
     b = str(_bundle(cfg, net, md, tmp_path / "1", from_ref=None))
 
     async def check(app, pilot):
-        await until(pilot, lambda: _name(app) == "StartPage" and app.screen.query("#start-open"))
+        await until(pilot, lambda: _ways_in(app) and app.screen.query("#start-open"))
         app.screen.query_one("#start-open").press()
         await until(pilot, lambda: _name(app) == "PathPickPage")
         assert app.screen._remote and not app.screen._new          # opening: only what's already a root
         app.screen.dismiss(None)
-        await until(pilot, lambda: _name(app) == "StartPage")
-        app.screen.apply_path(b)
+        await until(pilot, lambda: _ways_in(app))
+        _ways(app).apply_path(b)
         await until(pilot, lambda: _name(app) == "PlacePage" and app.screen.query("#btn-place-add"))
         app.screen.query_one("#btn-place-add").press()
         await until(pilot, lambda: _name(app) == "PathPickPage")
@@ -432,11 +448,11 @@ def test_open_a_mirror_over_ssh_from_the_start_page(hosts, tmp_path, monkeypatch
     monkeypatch.setattr(_mset, "root_at", over_ssh)
 
     async def check(app, pilot):
-        await until(pilot, lambda: _name(app) == "StartPage")
-        app.screen.open_path("down:/data")
+        await until(pilot, lambda: _ways_in(app))
+        _ways(app).open_path("down:/data")
         await until(pilot, lambda: "Permission denied" in str(app.screen.query_one("#start-note").render()))
-        app.screen.open_path("nas:/data")
-        await until(pilot, lambda: _name(app) == "SiteHomePage")
+        _ways(app).open_path("nas:/data")
+        await until(pilot, lambda: _opened(app))
         assert "nas:/data" in recents.known()
     _run(None, check)
 
@@ -457,8 +473,8 @@ def test_open_a_mirror_offers_to_install_mmw_there(tmp_path, monkeypatch):
     monkeypatch.setattr(apply_flow, "recent_paths", lambda: [str(bundle)])
 
     async def check(app, pilot):
-        await until(pilot, lambda: _name(app) == "StartPage")
-        app.screen.open_path("nas:/data")
+        await until(pilot, lambda: _ways_in(app))
+        _ways(app).open_path("nas:/data")
         await until(pilot, lambda: _name(app) == "ConfirmDialog" and app.screen.query("#confirm"))
     _run(None, check)
 
@@ -473,7 +489,9 @@ def test_move_explains_the_whole_host_and_shows_progress(two_mirrors, tmp_path):
         home = app.screen
         t = home.query_one("#site-repos", DataTable)
         await until(pilot, lambda: t.row_count == 2)
-        home.action_move()
+        mirror = await to_section(pilot, app, "mirror")            # moving is in Mirror
+        await until(pilot, lambda: len(mirror._states) == 2)
+        mirror._move(mirror._states[0].repo)
         await until(pilot, lambda: _name(app) == "MoveRootPage" and app.screen.query("#move-root"))
         app.screen.query_one("#move-root", Select).value = "r2"
         app.screen.query_one("#btn-move-go").press()
@@ -483,10 +501,10 @@ def test_move_explains_the_whole_host_and_shows_progress(two_mirrors, tmp_path):
         assert "whole host" in title.lower() or "whole host" in message
         assert "a and b" in message and "served from one root" in message and "tidy" in message.lower()
         app.screen.query_one("#confirm").press()
-        await until(pilot, lambda: _name(app) == "MoveRunPage" and app.screen.query("#run-done"))
-        page = app.screen
+        await until(pilot, lambda: job_named(app, "MoveRun") and job_view(app).query("#run-done"))
+        page = job_view(app)
         await shows(pilot, lambda: page.query_one("#run-done").render(), "moved a and b", "recreate nginx")
-        page.query_one("#btn-run-close").press()
+        await close_job(pilot, app)
         await until(pilot, lambda: _name(app) == "SiteHomePage")
         await until(pilot, lambda: {r for r in home._root_of.values()} == {"r2"})
     _run(open_set(), check)
@@ -503,11 +521,11 @@ def test_opening_a_mirror_over_ssh_never_holds_the_screen(hosts, tmp_path, monke
     monkeypatch.setattr(_mset, "root_at", lambda loc: (gate.wait(20), real(str(r1) if loc == "nas:/d" else loc))[1])
 
     async def check(app, pilot):
-        await until(pilot, lambda: _name(app) == "StartPage")
-        app.screen.open_path("nas:/d")                          # returns at once
+        await until(pilot, lambda: _ways_in(app))
+        _ways(app).open_path("nas:/d")                          # returns at once
         await until(pilot, lambda: "opening nas:/d" in str(app.screen.query_one("#start-note").render()))
         gate.set()
-        await until(pilot, lambda: _name(app) == "SiteHomePage")
+        await until(pilot, lambda: _opened(app))
     _run(None, check)
 
 
@@ -520,8 +538,8 @@ def test_placing_on_an_ssh_root_never_holds_the_screen(hosts, tmp_path, monkeypa
     monkeypatch.setattr(_mset, "root_at", lambda loc: (gate.wait(20), None)[1])
 
     async def check(app, pilot):
-        await until(pilot, lambda: _name(app) == "StartPage")
-        app.screen.apply_path(b)
+        await until(pilot, lambda: _ways_in(app))
+        _ways(app).apply_path(b)
         await until(pilot, lambda: _name(app) == "PlacePage" and app.screen.query("#btn-place-go"))
         page = app.screen
         page.add_root("nas:/d")                                 # returns at once
@@ -558,15 +576,15 @@ def test_installing_mmw_over_ssh_shows_it_going(tmp_path, monkeypatch):
     monkeypatch.setattr(ssh, "install_remote", install)
 
     async def check(app, pilot):
-        await until(pilot, lambda: _name(app) == "StartPage")
-        app.screen.open_path("nas:/data")
+        await until(pilot, lambda: _ways_in(app))
+        _ways(app).open_path("nas:/data")
         await until(pilot, lambda: _name(app) == "ConfirmDialog" and app.screen.query("#confirm"))
         app.screen.query_one("#confirm").press()
-        await until(pilot, lambda: _name(app) == "InstallRunPage" and app.screen.query("#run-done")
-                    and "installed" in str(app.screen.query_one("#run-done").render()))
-        assert "3.0 MB" in str(app.screen.query_one("#run-rate").render())
-        app.screen.query_one("#btn-run-close").press()
-        await until(pilot, lambda: _name(app) == "StartPage"
+        await until(pilot, lambda: job_named(app, "InstallRun") and job_view(app).query("#run-done")
+                    and "installed" in str(job_view(app).query_one("#run-done").render()))
+        assert "3.0 MB" in str(job_view(app).query_one("#run-rate").render())
+        await close_job(pilot, app)
+        await until(pilot, lambda: _ways_in(app)
                     and "holds no mirror yet" in str(app.screen.query_one("#start-note").render()))
     _run(None, check)
 
@@ -586,7 +604,7 @@ def test_another_networks_new_repository_is_offered_unticked(two_mirrors, tmp_pa
 
     async def check(app, pilot):
         await until(pilot, lambda: _name(app) == "SiteHomePage")
-        app.screen.resume_bundle(b)
+        await app.resume_bundle(b)
         await until(pilot, lambda: _name(app) == "DeployPage" and app.screen.query("#deploy-repos"))
         sel = app.screen.query_one("#deploy-repos")
         assert sel.selected == [] and "c" in str(sel.get_option_at_index(0).prompt)

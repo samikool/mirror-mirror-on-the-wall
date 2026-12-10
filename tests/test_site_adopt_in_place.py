@@ -15,6 +15,7 @@ from mmw import cli
 from mmw.site.db import SiteDB
 from mmw.site.mset import open_set, root_at
 from waiting import until
+from site_jobs import close_job, job_named, job_view, stop_job  # noqa: F401
 
 
 @pytest.fixture
@@ -94,7 +95,6 @@ def test_the_first_bundle_claims_the_adopted_mirror(fresh, tmp_path):
 
 
 def test_the_tui_start_screen_adopts_the_mirror_you_have(fresh):
-    from mmw.tui.site.adopt_flow import AdoptRunPage
     from mmw.tui.site.app import SiteApp
     before = files(fresh)
 
@@ -111,9 +111,9 @@ def test_the_tui_start_screen_adopts_the_mirror_you_have(fresh):
             await until(pilot, lambda: "in place" in str(app.screen.query_one("#adopt-report").render()))
             assert not (fresh / ".mmw").exists()
             app.screen.query_one("#btn-adopt-go").press()
-            await until(pilot, lambda: isinstance(app.screen, AdoptRunPage) and app.screen.finished)
-            assert app.screen.succeeded, str(app.screen.query_one("#adopt-out").render())
-            app.screen.query_one("#btn-adopt-close").press()
+            await until(pilot, lambda: job_named(app, "AdoptRun") and job_view(app).finished)
+            assert job_view(app).succeeded, str(job_view(app).query_one("#run-done").render())
+            await close_job(pilot, app)
             await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage"
                         and app.screen.query("#site-repos") and app.screen.query_one("#site-repos").row_count)
     asyncio.run(go())

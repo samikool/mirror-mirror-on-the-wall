@@ -21,6 +21,7 @@ mmw should stay usable at.
 """
 from mmw.core import config
 from waiting import settle, until
+from site_jobs import close_job, job_named, job_view, stop_job  # noqa: F401
 
 # One representative size per screen rather than the geometry file's three.
 # Snapshots are for catching visual drift, and three baselines per screen
@@ -528,11 +529,11 @@ def test_snapshot_site_apply_review(snap_compare):
                         terminal_size=SNAP_SIZE)
 
 
-def test_snapshot_site_apply_done(snap_compare):
+def test_snapshot_site_apply_done(snap_compare, tmp_path, monkeypatch):
     from mmw.site.apply import ApplyResult
-    from mmw.tui.site.apply_flow import ApplyChoice, ApplyRunPage
+    from mmw.tui.site.apply_flow import ApplyChoice, ApplyRun
 
-    class Shown(ApplyRunPage):
+    class Shown(ApplyRun):
         def _run(self):                 # no worker: the render shows a finished apply
             pass
     labels = (("u", "archive.ubuntu.com/ubuntu"), ("d", "deb.debian.org/debian"), ("v", "VS Code"))
@@ -547,13 +548,20 @@ def test_snapshot_site_apply_done(snap_compare):
                                 "  VS Code  2026-10-17 → 2026-10-24"])
 
     async def done(pilot):
-        await until(pilot, lambda: type(pilot.app.screen).__name__ == "Shown")
+        # The far-side app, the apply finished in Activity.
+        await until(pilot, lambda: type(pilot.app.screen).__name__ == "SiteHomePage")
+        pilot.app.start_job(Shown(choice))
+        await until(pilot, lambda: job_named(pilot.app, "Shown") and job_view(pilot.app).is_mounted)
         import time
-        page = pilot.app.screen
+        page = job_view(pilot.app)
         page.query_one("#run-bar").update(progress=28_900_000_000)
         page._read, page._started = 28_900_000_000, time.monotonic() - 754.5   # a fixed "done in"
         page._done(result)
-    assert snap_compare(_app(lambda: Shown(choice)), terminal_size=SNAP_SIZE, run_before=done)
+    from mmw.tui.site import activity
+    from mmw.tui.site.app import SiteApp
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))     # no recents: the same ways in for all
+    monkeypatch.setattr(activity, "_now", lambda: "10:15")
+    assert snap_compare(SiteApp(None), terminal_size=SNAP_SIZE, run_before=done)
 
 
 def test_snapshot_site_place(snap_compare, tmp_path, monkeypatch):
@@ -575,7 +583,8 @@ def test_snapshot_site_place(snap_compare, tmp_path, monkeypatch):
 
     async def ready(pilot):
         # Once the app's own first page is up — pushed before it, this one ends up underneath.
-        await until(pilot, lambda: type(pilot.app.screen).__name__ == "StartPage")
+        await until(pilot, lambda: type(pilot.app.screen).__name__ == "SiteHomePage"
+                    and pilot.app.screen.query("#ways-in"))
         pilot.app.push_screen(PlacePage(plan_set_apply(None, src), src, None))
         await until(pilot, lambda: type(pilot.app.screen).__name__ == "PlacePage"
                     and pilot.app.screen.query("#place-hosts")

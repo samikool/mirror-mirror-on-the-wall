@@ -1,0 +1,959 @@
+"""The far side's sections beside Repositories: Bundles, Mirror, Serving and
+Settings. Each is a mode root of `SiteApp`, re-reads whenever it is switched
+to (or the mirror changes), and works with no mirror, an adopted one (no
+network, no bundle ever) and one a bundle made."""
+from pathlib import Path
+
+from textual import work
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Vertical
+from textual.markup import escape
+from textual.widgets import DataTable, Static
+
+from mmw.core.format import fmt_size
+from mmw.site import ops
+from mmw.site.home import keep_words, lag_words
+from mmw.tui.site.home import (ActionRun, CaSetupPage, MoveRootPage, MoveRun, PassphrasePage, TidyRun, _recheck,
+                               _rechecked, _verified, _verify, and_list, where)
+from mmw.tui.site.section import SiteSection
+from mmw.tui.site.start import WaysIn
+from mmw.tui.ui.form import Form, TextField, ToggleField
+from mmw.tui.ui.widgets import Button
+
+
+def arrived_bundles(mset) -> list[tuple[str, str | None, int]]:
+    """**Blocking.** The bundles applied here, newest first: (stamp, label,
+    how many repositories it changed). Only what the mirror recorded as an
+    applied bundle — an adopted mirror's own points are none."""
+    bundles: dict[str, tuple[str | None, set]] = {}
+    roots = {r.info.name: r for r in mset.roots}
+    for r in mset.roots:
+        try:
+            d = r.details()
+        except Exception:  # noqa: BLE001 — an older mmw over ssh: it just isn't counted
+            continue
+        for stamp in d.get("applied", ()):
+            bundles.setdefault(stamp, (None, set()))
+    for name, st in ops.set_status(mset):
+        for _t, rows in roots[name].history(st.repo):
+            for p, _total, _f, mark in rows:
+                if mark != "stub" and p.stamp in bundles:
+                    label, repos = bundles[p.stamp]
+                    bundles[p.stamp] = (label or p.snap_label, repos | {st.repo})
+    return sorted(((stamp, label, len(repos)) for stamp, (label, repos) in bundles.items()), reverse=True)
+
+
+class BundlesSection(SiteSection):
+    """The bundles that arrived; apply one, serve the mirror as of one, or
+    send this mirror's history on to another network."""
+
+    TITLE = "Bundles"
+    SCROLLS = False
+    HELP = ("Each bundle applied here: when it arrived, its label, and how many repositories it changed.\n"
+            "Apply (a): pick the .tar (or stage folder), review, place new hostnames, then it runs in Activity.\n"
+            "As of (b): serve every repository as it was after a bundle — each stays pinned there until\n"
+            "you forward it (mmw site serve-bundle). Send history (x): a bundle of this mirror's points\n"
+            "for another network (mmw site export).")
+    BINDINGS = [
+        Binding("a", "apply", "Apply"),
+        Binding("b", "serve_bundle", "As of"),
+        Binding("x", "export", "Send history"),
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self._states = []
+        self._bundles: list[tuple[str, str | None, int]] = []
+        self._reading = False
+        self._then = None                       # an action pressed while reading: run once it's read
+        self._gen = 0                           # each read's number: only the newest is shown
+
+    def compose_body(self) -> ComposeResult:
+        yield Static("", id="bundles-banner")
+        yield Static("", id="bundles-none")
+        yield DataTable(cursor_type="row", zebra_stripes=True, id="bundles-arrived")
+
+    def compose_actions(self) -> ComposeResult:
+        yield Button("Apply bundle…", id="btn-bundles-apply", variant="primary", compact=True)
+        yield Button("As of…", id="btn-bundles-as-of", compact=True)
+        yield Button("Send history…", id="btn-bundles-send", compact=True)
+
+    _BUTTONS = {"btn-bundles-apply": "apply", "btn-bundles-as-of": "serve_bundle", "btn-bundles-send": "export"}
+
+    def first_load(self) -> None:
+        t = self.query_one("#bundles-arrived", DataTable)
+        t.add_columns("Arrived", "Label", "Repositories changed")
+        self.query_one("#bundles-banner").display = False
+        self.reload()
+
+    def reload(self) -> None:
+        none = self.app.mset is None
+        for b in ("#btn-bundles-as-of", "#btn-bundles-send"):
+            self.query_one(b).display = not none
+        self.query_one("#bundles-arrived").display = not none
+        if none:
+            self._states, self._bundles = [], []
+            self.query_one("#bundles-none", Static).update(
+                "No mirror yet — applying a bundle makes one (or adopt the mirror you have in Repositories).")
+            return
+        self._reading = True
+        self._gen += 1
+        self._read(self._gen)
+
+    def _when_read(self, action) -> None:
+        """Run `action` now, or once the read in flight is back (it needs
+        what the read finds)."""
+        if self._reading:
+            self._then = action
+        else:
+            action()
+
+    @work(thread=True, group="bundles-read", exit_on_error=False)
+    def _read(self, gen: int) -> None:
+        self._reread_set()
+        mset = self.app.mset
+        try:
+            states = [st for _name, st in ops.set_status(mset)]
+            bundles = arrived_bundles(mset)
+        except Exception as e:  # noqa: BLE001 — an ssh root down: said on the page
+            self.app.call_from_thread(self._read_failed, gen, str(e))
+            return
+        self.app.call_from_thread(self._show, gen, states, bundles)
+
+    def _read_failed(self, gen: int, message: str) -> None:
+        if gen != self._gen:
+            return
+        self._reading, self._then = False, None
+        self.set_status(message, "error")
+
+    def _show(self, gen: int, states, bundles) -> None:
+        if gen != self._gen:
+            return              # an older read, landing after a newer one: never shown over it
+        self._reading = False
+        then, self._then = self._then, None
+        if not self.is_attached:
+            return
+        from mmw.tui.site.home import _bundle_when
+        self._states, self._bundles = states, bundles
+        t = self.query_one("#bundles-arrived", DataTable)
+        t.clear()
+        stamps = [b[0] for b in bundles]
+        for stamp, label, changed in bundles:
+            t.add_row(_bundle_when(stamp, stamps), label or "", str(changed), key=stamp)
+        self.query_one("#bundles-none", Static).update("" if bundles else "No bundle has arrived yet.")
+        if then is not None:
+            then()
+
+    async def _first_apply(self) -> None:
+        await self.app.run_action("section('repositories')")
+        self.app.section("repositories").query_one("#ways-in").pick_bundle()
+
+    def resume_bundle(self, path: str) -> None:
+        self._plan(path)                           # just updated: carry on with the same bundle
+
+    def action_export(self) -> None:
+        self._when_read(self._export)
+
+    def _export(self) -> None:
+        """Write a bundle of this mirror's history for another network."""
+        if self.app.mset is None or not self._states:
+            self.set_status("Nothing to send yet — this mirror serves no repository.", "error")
+            return
+        self._export_targets()
+
+    @work(thread=True, exclusive=True, group="site-export", exit_on_error=False)
+    def _export_targets(self) -> None:
+        targets: list[str] = []
+        try:                                     # over ssh, a round trip: never on the screen's thread
+            for root in self.app.mset.roots:
+                targets += [t for t in root.export_targets() if t not in targets]
+        except Exception as e:  # noqa: BLE001
+            self.app.call_from_thread(self.set_status, str(e), "error")
+            return
+        self.app.call_from_thread(self._export_page, targets)
+
+    def _export_page(self, targets: list[str]) -> None:
+        from mmw.tui.site.export_flow import ExportPage, ExportRun
+        page = ExportPage(self.app.mset.network, targets, [(s.repo, s.label) for s in self._states])
+        self.app.push_screen(page, lambda c: c and self.app.start_job(ExportRun(c), lambda _: self.reload()))
+
+    def action_serve_bundle(self) -> None:
+        self._when_read(self._serve_bundle)
+
+    def _serve_bundle(self) -> None:
+        if not self._bundles:
+            self.set_status("No bundle has arrived yet — As of serves the mirror as it was after one.", "error")
+            return
+        from mmw.tui.site.home import ServeBundlePage
+        self.app.push_screen(ServeBundlePage(self._bundles), lambda stamp: stamp and self._bundle_plan(stamp))
+
+    @work(thread=True, exclusive=True, group="site-bundle-plan", exit_on_error=False)
+    def _bundle_plan(self, stamp: str) -> None:
+        self.app.call_from_thread(self.set_status, "reading every repository's points…")
+        try:
+            steps = ops.bundle_plan(self.app.mset, stamp)
+        except Exception as e:  # noqa: BLE001 — an ssh root down: said on the page
+            self.app.call_from_thread(self.set_status, str(e), "error")
+            return
+        self.app.call_from_thread(self._confirm_bundle, stamp, steps)
+
+    def _confirm_bundle(self, stamp: str, steps) -> None:
+        from mmw.tui.ui.dialog import ConfirmDialog
+        from mmw.tui.site.home import _bundle_when
+        when = _bundle_when(stamp, [b[0] for b in self._bundles])
+        if not any(s.changes for s in steps):
+            self.set_status(f"Every repository already serves what it had after the {when} bundle.", "ok")
+            return
+        self.set_status("")
+        self.app.push_screen(
+            ConfirmDialog(f"Serve the mirror as of the {when} bundle?",
+                          "Each suite serves its newest point from then; repositories that came later stay "
+                          "as they are. Each stays pinned there until you forward it.",
+                          confirm_label="Serve", confirm_variant="primary", cancel_variant="default",
+                          details="\n".join(s.line() for s in steps)),
+            lambda ok: ok and self._switch(steps, f"As of the {when} bundle"))
+
+    def action_apply(self) -> None:
+        from mmw.tui.path_pick import PathPickPage
+        from mmw.tui.site.apply_flow import recent_paths
+        if self.app.mset is None:
+            # The first apply makes the mirror: it names its roots, in Repositories' ways in.
+            self.run_worker(self._first_apply(), exit_on_error=False)
+            return
+        recent = recent_paths()
+        self.app.push_screen(
+            PathPickPage("Apply a bundle", "a bundle .tar, or a stage directory",
+                         recent[0] if recent else "", dirs_only=False, suffixes=(".tar",)),
+            lambda path: path and self.app.offer_far_update(path, lambda: self._plan(path)))
+
+    @work(thread=True, exclusive=True, group="site-plan", exit_on_error=False)
+    def _plan(self, path: str, deploy: frozenset | None = None) -> None:
+        from dataclasses import replace
+
+        from mmw.site.apply import plan_apply, plan_set_apply
+        self.app.call_from_thread(self.set_status, f"reading {path}…")
+        try:
+            plan = plan_apply(self.app.mset, path)
+            placing = plan_set_apply(self.app.mset, path, deploy=set(deploy or ()))
+        except Exception as e:  # noqa: BLE001 — not a bundle, and the like
+            self.app.call_from_thread(self.set_status, str(e), "error")
+            return
+        if placing.foreign:
+            if deploy is None and placing.not_here:
+                self.app.call_from_thread(self._ask_deploy, path, placing)
+                return
+            kept = {r for repos in placing.hosts.values() for r in repos}
+            plan = replace(plan, rows=[r for r in plan.rows if r.repo in kept])
+        self.app.call_from_thread(self._review, plan, path, placing, deploy or frozenset())
+
+    def _ask_deploy(self, path: str, placing) -> None:
+        from mmw.tui.site.apply_flow import DeployPage
+        self.set_status("")
+        self.app.push_screen(DeployPage(placing.network, placing.not_here),
+                             lambda chosen: chosen is not None and self._plan(path, chosen))
+
+    def _review(self, plan, path: str, placing=None, deploy: frozenset = frozenset()) -> None:
+        from mmw.tui.site.apply_flow import ApplyReviewPage, remember
+        remember(path)
+        self._deploy = deploy
+        here = placing.locations if placing is not None else {}
+        if placing is not None and any(o not in here for o in placing.owner.values()):
+            # A new hostname needs a root, or a root is missing: place first.
+            from mmw.tui.site.place import PlacePage
+            self.set_status("")
+            self.app.push_screen(PlacePage(placing, path, self.app.mset),
+                                 lambda c: c and self.app.push_screen(
+                                     ApplyReviewPage(plan, path), lambda r: self._chosen(r, c.place)))
+            return
+        banner = self.query_one("#bundles-banner", Static)
+        banner.update(f"▶ {Path(path).name}: {plan.network} → {plan.created} · "
+                      f"{sum(1 for r in plan.rows if not r.unchanged)} repositories change")
+        banner.display = True
+        self.set_status("")
+        self.app.push_screen(ApplyReviewPage(plan, path), self._chosen)
+
+    def _chosen(self, choice, place=None) -> None:
+        if choice is None:
+            return
+        from dataclasses import replace
+        if place is not None:
+            choice = replace(choice, place=place)
+        if getattr(self, "_deploy", None):
+            choice = replace(choice, deploy=self._deploy)
+        from mmw.tui.site.apply_flow import ApplyRun
+        self.app.start_job(ApplyRun(choice), lambda _r: self.reload())
+
+
+class MirrorSection(SiteSection):
+    """The mirror itself: its roots (where each is, what it serves, its free
+    space, or why it's missing), what each kept point takes, and the work
+    on it — adopt, add a root, move, verify, tidy, check signatures."""
+
+    TITLE = "Mirror"
+    HELP = ("Each root: where it is, the hostnames it serves, its free space — or MISSING, and why.\n"
+            "Under it, what the kept points take (mmw site space).\n"
+            "A: adopt trees mmw didn't make (mmw site adopt); r: add a root (mmw site open);\n"
+            "m: move a repository to another root (mmw site move); v: verify served files, and repair;\n"
+            "o: trees adopted from; t: tidy moved repositories' old copies; g: check adopted signatures.")
+    BINDINGS = [
+        Binding("A", "adopt", "Adopt"),
+        Binding("r", "add_root", "Add root"),
+        Binding("m", "move", "Move"),
+        Binding("v", "verify", "Verify"),
+        Binding("o", "adopted", "Adopted trees", show=False),
+        Binding("t", "tidy", "Tidy", show=False),
+        Binding("g", "check_signatures", "Check signatures", show=False),
+    ]
+    MORE = ("adopted", "tidy", "check_signatures")
+
+    def __init__(self):
+        super().__init__()
+        self._states = []
+        self._root_of: dict[str, str] = {}
+        self._gen = 0
+
+    def compose_body(self) -> ComposeResult:
+        yield WaysIn(apply=False)
+        yield DataTable(cursor_type="row", zebra_stripes=True, id="mirror-roots")
+        yield Static("", id="mirror-space", markup=False)
+
+    def compose_actions(self) -> ComposeResult:
+        yield Button("Adopt…", id="btn-mirror-adopt", variant="primary", compact=True)
+        yield Button("Add root…", id="btn-mirror-add-root", compact=True)
+        yield Button("Move…", id="btn-mirror-move", compact=True)
+        yield Button("Verify…", id="btn-mirror-verify", compact=True)
+
+    _BUTTONS = {"btn-mirror-adopt": "adopt", "btn-mirror-add-root": "add_root", "btn-mirror-move": "move",
+                "btn-mirror-verify": "verify"}
+
+    def first_load(self) -> None:
+        self.query_one("#mirror-roots", DataTable).add_columns("Root", "Location", "Hostnames", "Free", "State")
+        self.reload()
+
+    def reload(self) -> None:
+        none = self.app.mset is None
+        self.query_one(WaysIn).display = none
+        self.query_one("#mirror-roots").display = not none
+        self.query_one("#mirror-space").display = not none
+        for b in ("#btn-mirror-add-root", "#btn-mirror-move", "#btn-mirror-verify"):
+            self.query_one(b).display = not none
+        if none:
+            return
+        self._gen += 1
+        self._read(self._gen)
+
+    @work(thread=True, group="mirror-read", exit_on_error=False)
+    def _read(self, gen: int) -> None:
+        """Each root on its own: one out of reach says why, the rest still show."""
+        from mmw.core.format import fmt_size
+        self._reread_set()
+        mset = self.app.mset
+        rows, space, notes = [], [], []
+        for r in mset.roots:
+            try:
+                hosts = ", ".join(sorted(r.hostnames())) or "none yet"
+            except Exception as e:  # noqa: BLE001 — an ssh root gone quiet: said in its row
+                rows.append((r.info.name, r.info.location, "", "", f"unreachable — {e}"))
+                continue
+            try:
+                rep = r.space()
+                used, free = rep.roots.get(r.info.name, (rep.used, rep.free))
+                space.append(f"root {r.info.name}: {fmt_size(used)} used, {fmt_size(free)} free · "
+                             f"older points hold {fmt_size(rep.history_bytes)}")
+                free_text = fmt_size(free)
+            except Exception as e:  # noqa: BLE001 — an older mmw over ssh: the rest still shows
+                free_text = ""
+                notes.append(f"{r.info.name}: space not known — {e}")
+            rows.append((r.info.name, r.info.location, hosts, free_text, "here"))
+        for name in mset.missing:
+            why = mset.missing_reason.get(name, "")
+            hint = why if why and why != "not opened on this machine" else "mount it, then open it (r)"
+            rows.append((name, "", "", "", f"MISSING — {hint}"))
+        try:
+            states = ops.set_status(mset)
+        except Exception as e:  # noqa: BLE001 — said on the page
+            states = []
+            notes.append(str(e))
+        self.app.call_from_thread(self._show, gen, rows, "\n".join(space + notes), states)
+
+    def _show(self, gen: int, rows, space: str, states) -> None:
+        if gen != self._gen or not self.is_attached:
+            return
+        self._states = [st for _name, st in states]
+        self._root_of = {st.repo: name for name, st in states}
+        t = self.query_one("#mirror-roots", DataTable)
+        t.clear()
+        for row in rows:
+            t.add_row(*row, key=row[0])
+        self.query_one("#mirror-space", Static).update(space)
+
+    def action_add_root(self) -> None:
+        if self.app.mset is None:
+            self.set_status("No mirror opened yet — the first apply makes its roots.", "error")
+            return
+        from mmw.site.ssh import parse_location
+        from mmw.tui.path_pick import PathPickPage
+        local = [r.info.location for r in self.app.mset.roots if parse_location(r.info.location)[0] == "local"]
+        start = str(Path(local[0]).parent) if local else ""          # beside the roots, not wherever mmw ran
+        self.app.push_screen(PathPickPage("Add a root", "a folder (an empty or new one becomes a new root), "
+                                          "or type host:/path for one over ssh", start, remote=True, new=True),
+                             lambda path: path and self.add_root_path(path))
+
+    def add_root_path(self, path: str) -> None:
+        self.set_status(f"Adding root {path}…")
+        self._act_root(path)
+
+    @work(thread=True, exclusive=True, group="site-act", exit_on_error=False)
+    def _act_root(self, path: str) -> None:
+        from mmw.site.ssh import RemoteMmw
+        try:
+            msg = ops.add_root(self.app.mset, path)
+        except RemoteMmw as e:
+            if e.installable:              # no mmw there, or an older one: offer to install it, then add again
+                from mmw.tui.site.install_flow import offer_install
+                self.app.call_from_thread(offer_install, self, path, e, lambda: self.add_root_path(path),
+                                          self.set_status)
+            else:
+                self.app.call_from_thread(self.set_status, str(e), "error")
+            return
+        except Exception as e:  # noqa: BLE001 — another mirror's root, ssh refused: said on the page
+            self.app.call_from_thread(self.set_status, str(e), "error")
+            return
+        self.app.call_from_thread(self.after, msg)
+
+    def action_adopt(self) -> None:
+        """Take over APT trees mmw didn't make (or a tree apply.py manages)."""
+        from mmw.tui.site.adopt_flow import AdoptPage, AdoptRun
+        if self.app.mset is None:
+            self.query_one(WaysIn).adopt()                     # no mirror yet: the folder you have becomes it
+            return
+        every = list(self.app.mset.roots)
+        roots = [r for r in every if r.is_local] or every      # one over ssh adopts there, over ssh
+        if not roots:
+            self.set_status("Adopt into a mirror — open or apply one first "
+                            "(or convert an apply.py tree in place: mmw site adopt PATH).", "error")
+            return
+        root = str(roots[0].info.location)
+        self.app.push_screen(AdoptPage(root), lambda c: c and self.app.start_job(
+            AdoptRun(root, c), lambda _: self.reload()))
+
+    def action_adopted(self) -> None:
+        roots = [r for r in (self.app.mset.roots if self.app.mset else []) if r.is_local]
+        if not roots:
+            self.set_status("Adopted trees are listed where the files are: mmw site adopted there.", "warning")
+            return
+        self._adopted_read(roots)
+
+    @work(thread=True, exclusive=True, group="site-adopted", exit_on_error=False)
+    def _adopted_read(self, roots) -> None:
+        try:
+            rows = [(r, o) for r in roots for o in r.originals()]
+        except Exception as e:  # noqa: BLE001
+            self.app.call_from_thread(self.set_status, str(e), "error")
+            return
+        from mmw.tui.site.settings_flow import AdoptedPage
+        self.app.call_from_thread(self.app.push_screen, AdoptedPage(rows), self._adopted_remove)
+
+    def _adopted_remove(self, picked) -> None:
+        if not picked:
+            return
+        from mmw.tui.ui.dialog import ConfirmDialog
+        root, o = picked
+        every = [Path(r.info.path) for r in self.app.mset.roots if r.is_local]
+        refused = (f"\nNot adopted from it (refused): {', '.join(o.refused)} — removing it loses those files."
+                   if o.refused else "")
+        self.app.push_screen(
+            ConfirmDialog(f"Remove {o.path}?", f"It frees {fmt_size(o.frees)}; what was adopted from it stays "
+                                               f"served.{refused}", confirm_label="Remove", confirm_variant="error"),
+            lambda ok: ok and self._run_action(
+                f"Removing {o.path}", [(str(o.path), str(o.path))],
+                lambda progress: (progress("phase", text=f"removing {o.path}"),
+                                  root.remove_original(o.path, every))[1],
+                lambda freed: f"removed {o.path} — {fmt_size(freed)} freed"))
+
+    def action_move(self) -> None:
+        """Move a repository to another root: which one, then where."""
+        from mmw.tui.pick import PickPage
+        if self.app.mset is None:
+            self.set_status(self.NO_MIRROR, "error")
+            return
+        if len(self.app.mset.roots) < 2:
+            self.set_status("This mirror has one root here — add another (r), or a bundle's new hostnames can "
+                            "go to another (mmw site apply … --root HOST=PATH).", "error")
+            return
+        if not self._states:
+            self.set_status("No repository to move yet.", "error")
+            return
+        options = [f"{s.label} ({self._root_of.get(s.repo, '?')})" for s in self._states]
+
+        def picked(choice) -> None:
+            if not choice:
+                return
+            if len(choice) != 1:
+                self.set_status("Pick one repository to move.", "error")
+                return
+            self._move(self._states[options.index(choice[0])].repo)
+        self.app.push_screen(PickPage("Move…", "the repository to move to another root (its root in brackets)",
+                                      options), picked)
+
+    def _move(self, repo: str) -> None:
+        names = [r.info.name for r in self.app.mset.roots]
+        place = {r.info.name: where(r.info.location) for r in self.app.mset.roots}
+        state = next(s for s in self._states if s.repo == repo)
+        current = self._root_of.get(repo, names[0])
+
+        def chosen(root):
+            if not root or root == current:
+                return
+            self.set_status(f"working out what moving {state.label} to {root} takes…")
+            self._move_preview(repo, root, lambda p: confirm(root, p))
+
+        def confirm(root, p):
+            from mmw.tui.ui.dialog import ConfirmDialog
+            self.set_status("")
+            size, hosts = fmt_size(p.copies), and_list(p.hosts)
+            if p.whole_host:
+                # A hostname is served from one root: moving one of its
+                # repositories means moving the host, and everything on it.
+                title = f"Move the whole host {hosts} to {root} ({place[root]})?"
+                message = (f"{hosts} is served from one root, so {state.label} can't move on its own: "
+                           f"{and_list(p.labels)} move together. Copies {size} (every kept version of each) into "
+                           f"{root}'s store first; they switch together once it's all there. {current} keeps "
+                           f"serving them until nginx is recreated in both roots, then tidy (t) clears the old copy.")
+            else:
+                title = f"Move {state.label} to {root} ({place[root]})?"
+                message = (f"Copies {size} (every kept version) into {root}'s store first. {current} keeps "
+                           "serving it until nginx is recreated in both roots, then tidy (t) clears the old copy.")
+            self.app.push_screen(
+                ConfirmDialog(title, message, confirm_label="Move", confirm_variant="primary",
+                              cancel_variant="default"),
+                lambda ok: ok and self.app.start_job(MoveRun(repo, current, root, p), lambda _: self.reload()))
+        self.app.push_screen(MoveRootPage(state.label, current,
+                                          [(r.info.name, r.info.location) for r in self.app.mset.roots]), chosen)
+
+    @work(thread=True, exclusive=True, group="site-preview", exit_on_error=False)
+    def _move_preview(self, repo: str, root: str, then) -> None:
+        try:                                     # lists every kept file: never on the screen's thread
+            p = ops.move_preview(self.app.mset, repo, root)
+        except Exception as e:  # noqa: BLE001
+            self.app.call_from_thread(self.set_status, str(e), "error")
+            return
+        self.app.call_from_thread(then, p)
+
+    def action_tidy(self) -> None:
+        if self.app.mset is None:
+            self.set_status(self.NO_MIRROR, "error")
+            return
+        self.app.start_job(TidyRun([r.info.name for r in self.app.mset.roots]), lambda _: self.reload())
+
+    def action_verify(self) -> None:
+        if self.app.mset is None:
+            self.set_status(self.NO_MIRROR, "error")
+            return
+        from mmw.tui.check_points import VerifyPickPage
+        self.app.push_screen(VerifyPickPage(), self._verify_picked)
+
+    def _verify_picked(self, choice):
+        if choice == 'points':
+            from mmw.commands.site import check_points
+            from mmw.tui.check_points import CheckPointsPage
+            self.app.push_screen(CheckPointsPage(lambda: check_points(self.app.mset)))
+        elif choice == 'served':
+            self._verify_served()
+
+    def _verify_served(self) -> None:
+        """Every served file present and what the site says it serves."""
+        if self.app.mset is None:
+            return
+        roots = list(self.app.mset.roots)
+        found: list[str] = []                    # filled root by root: a later root's failure keeps these
+
+        def job(progress):
+            _verify(roots, progress, found)
+            return found
+        self.app.start_job(
+            ActionRun("Verifying", [(r.info.name, r.info.name) for r in roots], job, _verified),
+            lambda _: self._offer_repair(roots, len(found)))
+
+    def _offer_repair(self, roots, problems: int) -> None:
+        if not problems:
+            self.reload()
+            return
+        from mmw.tui.ui.dialog import ConfirmDialog
+        self.app.push_screen(
+            ConfirmDialog(f"Repair {problems} served file(s)?",
+                          "Each is put back from the store, as the site says it serves it.",
+                          confirm_label="Repair"),
+            lambda ok: ok and self._run_action(
+                "Repairing", [(r.info.name, r.info.name) for r in roots],
+                lambda progress: sum(r.verify(repair=True) for r in roots),
+                lambda fixed: f"repaired {fixed} file(s)"))
+
+    def action_check_signatures(self) -> None:
+        roots = [r for r in (self.app.mset.roots if self.app.mset else []) if r.is_local]
+        if not roots:
+            self.set_status("Checking signatures runs where the files are: mmw site check-signatures there.",
+                            "warning")
+            return
+        from mmw.tui.site.settings_flow import CheckSignaturesPage
+        self.app.push_screen(CheckSignaturesPage(), lambda key: key is not None and self._run_action(
+            "Checking signatures", [(r.info.name, r.info.name) for r in roots],
+            lambda progress: _recheck(roots, key, progress), _rechecked))
+
+
+class ServingSection(SiteSection):
+    """How each root serves — its hostnames, when its nginx setup last
+    changed, HTTPS — and the CA, certificates, signing keys and the local
+    mmw instances this site serves. The same facts as `mmw site roots`."""
+
+    TITLE = "Serving"
+    HELP = ("Each root: the hostnames it serves, when its nginx/ setup last changed (mmw can't see the\n"
+            "container — recreate nginx if it hasn't been since), and whether HTTPS is on (mmw site roots).\n"
+            "c: sign certificates for every root (sets up a CA first if there is none; mmw site certs);\n"
+            "K: a root's signing keys; u: bring in the local mmw instances it serves (mmw site local update).")
+    BINDINGS = [
+        Binding("c", "certs", "Certificates"),
+        Binding("K", "signing_keys", "Signing keys"),
+        Binding("u", "local_update", "Update local", show=False),
+    ]
+    MORE = ("local_update",)
+    _BUTTONS = {"btn-serving-certs": "certs", "btn-serving-keys": "signing_keys"}
+
+    def __init__(self):
+        super().__init__()
+        self._gen = 0
+
+    def compose_body(self) -> ComposeResult:
+        yield Static("", id="serving-roots", markup=False)
+        yield Static("", id="serving-ca", markup=False)
+
+    def compose_actions(self) -> ComposeResult:
+        yield Button("Sign certificates", id="btn-serving-certs", variant="primary", compact=True)
+        yield Button("Signing keys…", id="btn-serving-keys", compact=True)
+
+    def reload(self) -> None:
+        none = self.app.mset is None
+        for b in self._BUTTONS:
+            self.query_one(f"#{b}").display = not none
+        if none:
+            self.query_one("#serving-roots", Static).update(self.NO_MIRROR)
+            self.query_one("#serving-ca", Static).update("")
+            return
+        self._gen += 1
+        self._read(self._gen)
+
+    @work(thread=True, group="serving-read", exit_on_error=False)
+    def _read(self, gen: int) -> None:
+        from mmw.site.certs import show_ca
+        self._reread_set()
+        facts = ops.serving_facts(self.app.mset)
+        try:
+            ca = show_ca()
+            ca_text = (f"CA: {ca[0]} · expires {ca[1]:%Y-%m-%d} · {ca[2]}" if ca else
+                       "No CA yet — Sign certificates sets one up (make one, or load yours).")
+        except Exception as e:  # noqa: BLE001 — a CA file gone or unreadable: said
+            ca_text = f"CA: can't be read — {e}"
+        self.app.call_from_thread(self._show, gen, facts, ca_text)
+
+    def _show(self, gen: int, facts, ca_text: str) -> None:
+        if gen != self._gen or not self.is_attached:
+            return
+        blocks = []
+        for f in facts:
+            lines = [f"{f.root} · {where(f.location)}"]
+            if f.https:
+                lines.append("  hostnames: " + (", ".join(f.hostnames) or "none yet"))
+                lines.append(f"  nginx: changed {f.nginx_changed} UTC — recreate nginx if it hasn't been since"
+                             if f.nginx_changed else "  nginx: none")
+                lines.append(f"  https: {f.https}")
+            lines += [f"  {n}" for n in f.notes]
+            blocks.append("\n".join(lines))
+        self.query_one("#serving-roots", Static).update("\n\n".join(blocks))
+        self.query_one("#serving-ca", Static).update(ca_text)
+
+    def action_certs(self, password: bytes | None = None) -> None:
+        from mmw.site.certs import show_ca
+        if self.app.mset is None:
+            self.set_status(self.NO_MIRROR, "error")
+            return
+        if password is None and show_ca() is None:
+            # No CA yet: set one up here, rather than send the person to the CLI.
+            self.app.push_screen(CaSetupPage(), self._ca_chosen)
+            return
+        self._sign(password)
+
+    def _ca_chosen(self, how: str | None) -> None:
+        from mmw.tui.path_pick import PathPickPage
+        if how == "make":
+            self.app.push_screen(
+                PathPickPage("Where the new CA goes", "a folder for ca.crt and ca.key (a new one is made) — "
+                             "keep it off the mirror", new=True),
+                lambda path: path and self.app.push_screen(
+                    PassphrasePage("Protect the new CA's key", "Make CA", optional=True),
+                    lambda pw: pw is not None and self.make_ca(path, f"{self.app.mset.network} mmw CA" if self.app.mset.network else "mmw mirror CA",
+                                                               pw.encode() or None)))
+        elif how == "load":
+            self.app.push_screen(
+                PathPickPage("The CA's certificate", "its .crt (or .pem)", dirs_only=False, suffixes=(".crt", ".pem")),
+                lambda crt: crt and self.app.push_screen(
+                    PathPickPage("The CA's key", "its .key (or .pem)", str(Path(crt).parent),
+                                 dirs_only=False, suffixes=(".key", ".pem")),
+                    lambda key: key and self.load_ca(crt, key, None)))
+
+    @work(thread=True, exclusive=True, group="site-act", exit_on_error=False)
+    def make_ca(self, where: str, name: str, password: bytes | None) -> None:
+        from mmw.site import certs as C
+        self.app.call_from_thread(self.set_status, "making the CA…")
+        try:
+            crt, key = C.make_ca(Path(where), name, password)
+            C.load_ca(crt, key, password)
+        except Exception as e:  # noqa: BLE001 — a CA already there, a folder it can't write
+            self.app.call_from_thread(self.set_status, str(e), "error")
+            return
+        self.app.call_from_thread(self.set_status, f"made the CA at {where} — now signing…")
+        self._sign_now(password)
+
+    @work(thread=True, exclusive=True, group="site-act", exit_on_error=False)
+    def load_ca(self, crt: str, key: str, password: bytes | None) -> None:
+        from mmw.core.certs import CAKeyEncrypted
+        from mmw.site import certs as C
+        try:
+            C.load_ca(Path(crt), Path(key), password)
+        except CAKeyEncrypted:
+            self.app.call_from_thread(lambda: self.app.push_screen(
+                PassphrasePage("The CA key's passphrase", "Load"),
+                lambda pw: pw and self.load_ca(crt, key, pw.encode())))
+            return
+        except Exception as e:  # noqa: BLE001 — not a CA, not its key
+            self.app.call_from_thread(self.set_status, str(e), "error")
+            return
+        self._sign_now(password)
+
+    def _sign_now(self, password: bytes | None) -> None:
+        """From a worker that just set up the CA: sign with it."""
+        self.app.call_from_thread(self._sign, password)
+
+    @work(thread=True, exclusive=True, group="site-act", exit_on_error=False)
+    def _sign(self, password: bytes | None) -> None:
+        from mmw.core.certs import CAKeyEncrypted
+        from mmw.site.certs import sign_set
+        self.app.call_from_thread(self.set_status, "signing…")
+        try:
+            results = sign_set(self.app.mset, password=password)
+        except CAKeyEncrypted:
+            self.app.call_from_thread(self._ask_passphrase)
+            return
+        except Exception as e:  # noqa: BLE001 — no CA yet, a wrong passphrase: said on the page
+            self.app.call_from_thread(self.set_status, str(e), "error")
+            return
+        signed = [r.root for r in results if r.action == "signed"]
+        text = "; ".join(f"{r.root} {r.action}" for r in results)
+        notes = [f"{r.root}: {n}" for r in results for n in r.notes]
+        if notes:
+            text += "; " + "; ".join(notes)
+        if signed:
+            text += f" — recreate nginx in {', '.join(signed)}"
+        self.app.call_from_thread(self.after, text, "ok")
+
+    def _ask_passphrase(self) -> None:
+        self.app.push_screen(PassphrasePage(), lambda pw: pw and self.action_certs(pw.encode()))
+
+    def action_signing_keys(self) -> None:
+        """A root's signing keys: a site layer signs with its own root's keyring —
+        which root, when there are several here."""
+        if self.app.mset is None:
+            self.set_status(self.NO_MIRROR, "error")
+            return
+        local = [r for r in self.app.mset.roots if hasattr(r, "keyring_root")]
+        if len(local) < 2:
+            root = self._local_root()
+            if root is not None:
+                self._keys_of(root)
+            return
+        from mmw.tui.pick import PickPage
+        names = [r.info.name for r in local]
+
+        def picked(choice) -> None:
+            if choice and len(choice) == 1:
+                self._keys_of(local[names.index(choice[0])])
+        self.app.push_screen(PickPage("Signing keys", "whose keys: each root signs with its own", names), picked)
+
+    def _keys_of(self, root) -> None:
+        from mmw.tui.signing_keys import SigningKeysPage
+        self.app.push_screen(SigningKeysPage(root.keyring_root(), root.key_users))
+
+    def action_local_update(self) -> None:
+        if self.app.mset is None:
+            self.set_status(self.NO_MIRROR, "error")
+            return
+        root = self._local_root()
+        if root is not None:
+            self._local_update(root)
+
+    @work(thread=True, exclusive=True, group="site-local", exit_on_error=False)
+    def _local_update(self, root) -> None:
+        self.app.call_from_thread(self.set_status, "Reading the local instances…")
+        try:
+            results = root.local_update()
+        except Exception as e:  # noqa: BLE001
+            self.app.call_from_thread(self.set_status, str(e), "error")
+            return
+        if not results:
+            text, kind = "No local instances — add one with: mmw site local add PATH -n NETWORK", "warning"
+        else:
+            text = "  ".join(f"{r.network}: " + (r.error or (f"{len(r.updated)} updated" if r.updated
+                                                           else "unchanged")) for r in results)
+            kind = "error" if any(r.error for r in results) else "ok"
+        self.app.call_from_thread(self.set_status, text, kind)
+        self.app.call_from_thread(self.reload)
+
+
+class SettingsSection(SiteSection):
+    """What the mirror keeps (and what each choice would free), how far
+    behind it serves, Clean up after each apply, dated URLs — `mmw site
+    settings` — and which mmw this is."""
+
+    TITLE = "Settings"
+    HELP = ("History per suite: a number of points, all, or an age like 90d. Clean up (C, in Repositories)\n"
+            "applies it; with Clean after each apply on, every apply does. What each would free reads every\n"
+            "kept point's files — it can take a moment on a big mirror. Lag: each suite serves its\n"
+            "newest point at least that old — a test network none, production 7d. A suite's own keep and\n"
+            "lag: Suite settings (e) in Repositories.")
+    _BUTTONS = {"btn-set-save": "save", "btn-set-costs": "costs"}
+
+    def __init__(self):
+        super().__init__()
+        self._roots = []
+        self._keep = self._auto = self._dated = self._lag = None
+        self._gen = 0
+
+    def compose_body(self) -> ComposeResult:
+        yield Static("", id="settings-none")
+        yield Vertical(id="settings-form")
+        yield Static("", id="set-costs")
+        yield Static("", id="settings-mmw", markup=False)
+
+    def compose_actions(self) -> ComposeResult:
+        yield Button("What each would free", id="btn-set-costs", compact=True)
+        yield Button("Save", id="btn-set-save", variant="primary", compact=True)
+
+    def reload(self) -> None:
+        from mmw.core.runtime import mmw_version
+        self.query_one("#settings-mmw", Static).update(f"mmw {mmw_version()}")
+        none = self.app.mset is None
+        for b in self._BUTTONS:
+            self.query_one(f"#{b}").display = not none
+        self.query_one("#settings-none", Static).update(self.NO_MIRROR if none else "")
+        if none:
+            self.run_worker(self.query_one("#settings-form").remove_children(), exit_on_error=False)
+            self.query_one("#set-costs", Static).update("")
+            return
+        self._gen += 1
+        self._settings_read(self._gen)
+
+    @work(thread=True, group="site-settings-read", exit_on_error=False)
+    def _settings_read(self, gen: int) -> None:
+        self._reread_set()
+        roots = list(self.app.mset.roots)
+        try:
+            keep, lag = roots[0].keep_setting(), roots[0].lag_setting()
+            local = next((r for r in roots if hasattr(r, "site_settings")), None)
+            s = local.site_settings() if local is not None else None
+        except Exception as e:  # noqa: BLE001 — said on the page
+            self.app.call_from_thread(self.set_status, str(e), "error")
+            return
+        auto, dated = (s.auto_clean, s.dated) if s is not None else (None, None)   # ssh only: not known here
+        self.app.call_from_thread(self._show, gen, roots, keep, auto, dated, lag)
+
+    async def _show(self, gen: int, roots, keep, auto: bool | None, dated: bool | None, lag: str | None) -> None:
+        """`auto`/`dated` None: not known here (only roots over ssh) — those
+        stay as each root has them."""
+        if gen != self._gen or not self.is_attached:
+            return
+        self._roots, self._keep, self._auto, self._dated, self._lag = roots, keep, auto, dated, lag
+        self.subtitle = ", ".join(r.info.name for r in roots)
+        fields = [TextField("Keep", str(keep), id="set-keep",
+                            hint=f"now: {keep_words(keep)} per suite — N, all, or an age like 90d"),
+                  TextField("Lag", lag or "none", id="set-lag",
+                            hint=f"now: {lag_words(lag)} — each suite serves its newest point at "
+                                 "least this old (7d), or none")]
+        if auto is not None:
+            fields += [ToggleField("Clean after each apply", auto, id="set-auto",
+                                   hint="Off: nothing is deleted until you Clean up (C)"),
+                       ToggleField("Dated URLs", dated, id="set-dated",
+                                   hint="Every kept point at HOST/PATH/@YYYY-MM-DD/")]
+        box = self.query_one("#settings-form")
+        await box.remove_children()
+        await box.mount(Form(*fields))
+        self.query_one("#set-costs", Static).update(
+            "" if auto is not None else
+            "Clean up after each apply and dated URLs: set on each root over ssh (mmw site settings there).")
+
+    def action_costs(self) -> None:
+        if not self._roots:
+            return
+        self.query_one("#set-costs", Static).update("working out what each choice would free…")
+        self._costs()
+
+    @work(thread=True, exclusive=True, group="site-costs", exit_on_error=False)
+    def _costs(self) -> None:
+        lines = []
+        for r in self._roots:
+            try:
+                costs = r.keep_costs()
+            except Exception as e:  # noqa: BLE001 — said on the page
+                lines.append(f"{r.info.name}: {e}")
+                continue
+            lines.append(f"{r.info.name}: Clean up would free, keeping — " + ", ".join(
+                f"{keep_words(k)}: {fmt_size(v)}" for k, v in costs.items()))
+        self.app.call_from_thread(self._show_costs, "\n".join(lines))
+
+    def _show_costs(self, text: str) -> None:
+        if self.is_attached:
+            self.query_one("#set-costs", Static).update(escape(text))
+
+    def action_save(self) -> None:
+        from mmw.site.home import parse_lag
+        from mmw.tui.site.settings_flow import parse_keep_text
+        forms = self.query(Form)
+        if not self._roots or not forms:
+            return
+        values = forms.first().values()
+        try:
+            keep = parse_keep_text(values["set-keep"])
+            lag = parse_lag(values["set-lag"])
+        except ValueError as e:
+            self.set_status(str(e), "error")
+            return
+        # Only what changed goes to the roots: one left alone keeps its own.
+        changed = {}
+        if keep != self._keep:
+            changed["keep"] = keep
+        if lag != self._lag:
+            changed["lag"] = lag or "none"
+        if self._auto is not None and bool(values["set-auto"]) != self._auto:
+            changed["auto_clean"] = bool(values["set-auto"])
+        if self._dated is not None and bool(values["set-dated"]) != self._dated:
+            changed["dated"] = bool(values["set-dated"])
+        if not changed:
+            self.set_status("Nothing changed.")
+            return
+        self._settings_save(self._roots, changed)
+
+    @work(thread=True, exclusive=True, group="site-settings", exit_on_error=False)
+    def _settings_save(self, roots, c: dict) -> None:
+        try:
+            for r in roots:
+                r.set_options(keep=c.get("keep"), auto_clean=c.get("auto_clean"), dated=c.get("dated"),
+                              lag=c.get("lag"))
+        except Exception as e:  # noqa: BLE001
+            self.app.call_from_thread(self.after, str(e), "error")
+            return
+        from mmw.site.home import keep_words, lag_words, parse_lag
+        said = ([f"keeps {keep_words(c['keep'])} per suite"] if "keep" in c else []) + \
+               ([f"serves {lag_words(parse_lag(c['lag']))}"] if "lag" in c else []) + \
+               ([f"cleans {'after each apply' if c['auto_clean'] else 'only when asked'}"]
+                if "auto_clean" in c else []) + \
+               ([f"dated URLs {'on' if c['dated'] else 'off'}"] if "dated" in c else [])
+        self.app.call_from_thread(self.after, " · ".join(said))

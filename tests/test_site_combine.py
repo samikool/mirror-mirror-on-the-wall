@@ -1,6 +1,7 @@
 """Combining slices of one suite from different days: each point says which
 slice it covers; combining writes a new Release, re-signed with a site key,
 after saying so."""
+from site_jobs import close_job, job_named, job_view, stop_job  # noqa: F401
 import subprocess
 
 import pytest
@@ -243,7 +244,7 @@ def test_combine_from_the_tui(two_slices):
             assert app.screen.query_one("#combine-key").value == "site"
             assert "no longer signed by upstream" in str(app.screen.query_one("#combine-warning").render())
             app.screen.query_one("#btn-combine-go").press()
-            await until(pilot, lambda: type(app.screen).__name__ == "ActionRunPage"
+            await until(pilot, lambda: job_named(app, "ActionRun")
                         and "combined" in run_done(app))
             assert "mmw-keys/site.gpg" in run_done(app)
     asyncio.run(go())

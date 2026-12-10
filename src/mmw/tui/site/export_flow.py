@@ -14,7 +14,7 @@ from textual.widgets import Input, Label, Select, SelectionList, Static
 from textual.widgets.selection_list import Selection
 
 from mmw.core.format import fmt_size
-from mmw.tui.site.run_page import RunPage
+from mmw.tui.site.run_view import RunView
 from mmw.tui.ui.form import ChoiceField, Form, TextField
 from mmw.tui.ui.page import Page
 from mmw.tui.ui.widgets import Button, JumpSelectionList
@@ -168,7 +168,7 @@ class ExportPage(Page):
                                   tuple((label, label) for label in sorted(self._plan.per_repo))))
 
 
-class ExportRunPage(RunPage):
+class ExportRun(RunView):
     """Step 2: the bundle written, file by file; Stop leaves nothing behind
     and records nothing as sent."""
 

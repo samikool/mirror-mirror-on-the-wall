@@ -15,7 +15,7 @@ from textual.widgets.selection_list import Selection
 from mmw.core import disk_io
 from mmw.core.format import fmt_size
 from mmw.tui.ui.page import Page
-from mmw.tui.site.run_page import RunPage
+from mmw.tui.site.run_view import RunView
 from mmw.tui.ui.widgets import Button, JumpSelectionList
 
 RECENT = "recent-bundles.json"           # on this machine, beside its recent roots
@@ -183,7 +183,7 @@ class DeployPage(Page):
         self.dismiss(frozenset(self.query_one("#deploy-repos", SelectionList).selected))
 
 
-class ApplyRunPage(RunPage):
+class ApplyRun(RunView):
     """Steps 2 and 3: the bundle arriving, each repository switching, and
     then what was done and what needs a person."""
 

@@ -13,6 +13,7 @@ from textual.app import ComposeResult
 from textual.widgets import Input, Static
 
 from mmw.tui.ui.form import Form, TextField, ToggleField
+from mmw.tui.site.run_view import RunView
 from mmw.tui.ui.page import Page
 from mmw.tui.ui.widgets import Button
 
@@ -152,56 +153,30 @@ class AdoptPage(Page):
         self.dismiss(c)
 
 
-class AdoptRunPage(Page):
-    """Step 2: adopting — hashing and linking take a while on a big tree."""
+class AdoptRun(RunView):
+    """Step 2: adopting — hashing and linking take a while on a big tree.
+    It can't be stopped part-way: Stop is off."""
 
     TITLE = "Adopting"
+    UNIT = "files"
 
     def __init__(self, root: str | None, choice: AdoptChoice):
-        super().__init__()
+        super().__init__(None, [])
         self._root, self._choice = root, choice
-        self.finished = False
-        self.succeeded = False
         self.subtitle = choice.path
 
-    def compose_body(self) -> ComposeResult:
-        yield Static("adopting — each file is read and linked into the store…", id="adopt-out")
+    def started(self) -> None:
+        self.query_one("#btn-run-stop", Button).disabled = True
+        self.query_one("#run-rate", Static).update("adopting — each file is read and linked into the store…")
 
-    def compose_actions(self) -> ComposeResult:
-        yield Button("Close", id="btn-adopt-close", variant="primary", compact=True, disabled=True)
+    def job(self, progress, stop):
+        return _run_adopt(self._root, self._choice, dry_run=False,
+                          said=lambda text: progress("phase", text=f"adopting — {text}"))
 
-    def on_mount(self) -> None:
-        self._run()
-
-    @work(thread=True, exclusive=True, group="adopt-run", exit_on_error=False)
-    def _run(self) -> None:
-        try:
-            code, lines = _run_adopt(self._root, self._choice, dry_run=False, said=self._said)
-        except Exception as e:  # noqa: BLE001 — shown on the page
-            code, lines = 1, [str(e)]
-        self.app.call_from_thread(self._done, code, lines)
-
-    def _said(self, text: str) -> None:
-        """From the worker: how far adopting has got."""
-        def show() -> None:
-            if self.is_attached and not self.finished:
-                self.query_one("#adopt-out", Static).update(f"adopting — {text}")
-        self.app.call_from_thread(show)
-
-    def action_back(self) -> None:
-        if self.finished:                         # never mid-run: it carries on either way
-            self.dismiss(None)
-
-    def _done(self, code: int, lines: list[str]) -> None:
-        self.finished = True
-        self.succeeded = code == 0
-        if not self.is_attached:
-            return
-        self.query_one("#adopt-out", Static).update(Text("\n".join(lines)))
+    def _done(self, outcome) -> None:
+        code, lines = outcome
+        self.query_one("#run-done", Static).update(Text("\n".join(lines), style=None if code == 0 else "yellow"))
+        if code != 0:
+            self._failed_once = True
         self.set_status("adopted" if code == 0 else "nothing adopted", "info" if code == 0 else "error")
-        self.query_one("#btn-adopt-close", Button).disabled = False
-        self.query_one("#btn-adopt-close", Button).focus()
-
-    @on(Button.Pressed, "#btn-adopt-close")
-    def _close(self) -> None:
-        self.dismiss(None)
+        self._finish()

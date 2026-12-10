@@ -340,6 +340,7 @@ _VERBS = {
     "conversion-backups": _simple(lambda r, a, i: r.conversion_backups()),
     "tls-notes": _simple(lambda r, a, i: r.tls_notes()),
     "details": _simple(lambda r, a, i: r.details()),
+    "serving": _simple(lambda r, a, i: dataclasses.asdict(r.serving())),
     "deleted": _simple(lambda r, a, i: {"stamps": r.deleted(a[0])}),
     "narrowing": _simple(lambda r, a, i: {"lines": r.narrowing(a[0])}),
     "diff": _simple(_diff),

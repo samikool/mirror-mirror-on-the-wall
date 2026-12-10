@@ -290,6 +290,11 @@ class LocalRoot:
         from mmw.site.certs import tls_notes
         return tls_notes(self.home)
 
+    def serving(self):
+        from mmw.site.ops import serving_here
+        return serving_here(self.info.name, self.info.location, self.info.path, self.home,
+                            list(self.hostnames()))
+
     # ── local packages and keys (a root on this machine only) ────────────────
 
     def layer_details(self, repo: str) -> dict:

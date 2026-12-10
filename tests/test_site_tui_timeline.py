@@ -34,6 +34,7 @@ def _two_suites(tmp_path, monkeypatch):
                 store.add_stream(io.BytesIO(data), expect=cs)
             import_rows(db, store, KEY, "debian", [r.base], r.rows, {c: len(b) for c, b in r.blobs.items()},
                         f"2026110{day}T120000Z", None, set())
+            db.record_applied(f"2026110{day}T120000Z", None, "delta")       # as an apply records its bundle
         vid, _w = ensure_state(db, store, KEY, choose(db, store, KEY)[0])
         switch_in(db, roots, KEY, vid, held=False)
         db.set_meta("timeline", "1")  # this fixture constructs modern points directly
@@ -75,6 +76,8 @@ def test_as_of_a_bundle_counts_repositories_not_suites(tmp_path, monkeypatch):
             await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage"
                         and app.screen.query_one("#site-history", DataTable).row_count == 6)
             assert not re.search(r"\d{8}T\d{6}Z", app.export_screenshot())
+            await pilot.press("2")
+            await until(pilot, lambda: app.current_mode == "bundles" and app.screen.is_mounted)
             await pilot.press("b")
             await until(pilot, lambda: type(app.screen).__name__ == "ServeBundlePage"
                         and app.screen.query("#bundle-pick"))

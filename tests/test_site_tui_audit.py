@@ -9,6 +9,7 @@ from mmw.site import ops
 from test_site_tui import _rows, _run, _three, env  # noqa: F401
 from test_dry_run_totals import two_mirrors  # noqa: F401
 from waiting import until
+from site_jobs import close_job, job_named, job_view, stop_job, to_section  # noqa: F401
 
 
 def _name(app):
@@ -16,10 +17,10 @@ def _name(app):
 
 
 def _on(app, page, wid):
-    """`page` is on screen and drawn: its `wid`'s text, else ''."""
-    if _name(app) != page or not app.screen.query(wid):
+    """The job `page` is in Activity and drawn: its `wid`'s text, else ''."""
+    if not job_named(app, page) or not job_view(app).query(wid):
         return ""
-    return str(app.screen.query_one(wid).render())
+    return str(job_view(app).query_one(wid).render())
 
 
 async def _pick_version(app, pilot, label, point):
@@ -54,9 +55,9 @@ def test_serve_works_out_its_preview_off_the_screen_and_shows_the_switch(env, tm
         gate.set()
         await until(pilot, lambda: _name(app) == "ConfirmDialog" and app.screen.query("#confirm"))
         app.screen.query_one("#confirm").press()
-        await until(pilot, lambda: "serves files" in _on(app, "SwitchRunPage", "#run-done"))
-        assert "file" in str(app.screen.query_one("#run-rate").render())     # files placed, counted
-        app.screen.query_one("#btn-run-close").press()
+        await until(pilot, lambda: "serves files" in _on(app, "SwitchRun", "#run-done"))
+        assert "file" in str(job_view(app).query_one("#run-rate").render())     # files placed, counted
+        await close_job(pilot, app)
         await until(pilot, lambda: _name(app) == "SiteHomePage")
         await until(pilot, lambda: any(r[0] == "a" and "pinned" in r[1] for r in _rows(app, "site-repos")))
     _run(home_dir, check)
@@ -83,7 +84,7 @@ def test_forward_shows_the_switch(env, tmp_path):  # noqa: F811
         await until(pilot, lambda: len(_rows(app, "site-repos")) == 2)
         home = await _pick_version(app, pilot, "a", first)
         home.action_forward()
-        await until(pilot, lambda: "serves each suite's newest" in _on(app, "SwitchRunPage", "#run-done"))
+        await until(pilot, lambda: "serves each suite's newest" in _on(app, "SwitchRun", "#run-done"))
     _run(home_dir, check)
 
 
@@ -92,8 +93,8 @@ def test_tidy_runs_on_the_progress_page_and_says_when_there_is_nothing(env, tmp_
 
     async def check(app, pilot):
         await until(pilot, lambda: len(_rows(app, "site-repos")) == 2)
-        app.screen.action_tidy()
-        await until(pilot, lambda: "nothing to tidy" in _on(app, "TidyRunPage", "#run-done"))
+        (await to_section(pilot, app, "mirror")).action_tidy()
+        await until(pilot, lambda: "nothing to tidy" in _on(app, "TidyRun", "#run-done"))
     _run(home_dir, check)
 
 
@@ -112,13 +113,14 @@ def test_move_works_out_its_preview_off_the_screen(two_mirrors, tmp_path, monkey
         app = SiteApp(open_set())
         async with app.run_test(size=(120, 40)) as pilot:
             await until(pilot, lambda: _name(app) == "SiteHomePage")
-            home = app.screen
-            await until(pilot, lambda: home.query_one("#site-repos", DataTable).row_count == 2)
-            home.action_move()
+            await until(pilot, lambda: app.screen.query_one("#site-repos", DataTable).row_count == 2)
+            home = await to_section(pilot, app, "mirror")              # moving is in Mirror
+            await until(pilot, lambda: len(home._states) == 2)
+            home._move(home._states[0].repo)
             await until(pilot, lambda: _name(app) == "MoveRootPage" and app.screen.query("#move-root"))
             app.screen.query_one("#move-root", Select).value = "r2"
             app.screen.query_one("#btn-move-go").press()
-            await until(pilot, lambda: _name(app) == "SiteHomePage"
+            await until(pilot, lambda: _name(app) == "MirrorSection"
                         and "working out" in str(home.query_one("#page-status").render()))
             gate.set()
             await until(pilot, lambda: _name(app) == "ConfirmDialog" and app.screen.query("#confirm"))
@@ -200,7 +202,7 @@ def test_add_root_opens_beside_the_mirrors_roots(env, tmp_path):  # noqa: F811
 
     async def check(app, pilot):
         await until(pilot, lambda: len(_rows(app, "site-repos")) == 2)
-        app.screen.action_add_root()
+        (await to_section(pilot, app, "mirror")).action_add_root()
         await until(pilot, lambda: _name(app) == "PathPickPage")
         assert app.screen._root == root.parent
     _run(home_dir, check)
@@ -222,7 +224,7 @@ def test_certs_with_no_ca_offers_to_load_or_make_one(env, tmp_path):  # noqa: F8
 
     async def check(app, pilot):
         await until(pilot, lambda: len(_rows(app, "site-repos")) == 2)
-        app.screen.action_certs()
+        (await to_section(pilot, app, "serving")).action_certs()
         await until(pilot, lambda: _name(app) == "CaSetupPage" and app.screen.query("#btn-ca-load"))
         assert app.screen.query("#btn-ca-make")
     _run(home_dir, check)
@@ -235,7 +237,7 @@ def test_making_a_ca_from_the_tui_then_signs(env, tmp_path):  # noqa: F811
 
     async def check(app, pilot):
         await until(pilot, lambda: len(_rows(app, "site-repos")) == 2)
-        home = app.screen
+        home = await to_section(pilot, app, "serving")
         home.make_ca(str(where), "Lab CA", None)
         await until(pilot, lambda: "signed" in str(home.query_one("#page-status").render()))
         assert recents.ca_paths() is not None and (root / ".mmw" / "tls" / "mirror.crt").exists()

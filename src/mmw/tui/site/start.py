@@ -1,53 +1,62 @@
-"""The far-side TUI's first screen when this machine has opened no mirror:
-apply a bundle (the first apply makes its roots), or open a root."""
+"""The ways in, when this machine has opened no mirror: Repositories shows
+them in place of its list. Adopt the mirror folder you have, apply a bundle
+(the first apply makes its roots), or open a root."""
 from textual import on, work
 from textual.app import ComposeResult
+from textual.containers import Vertical
 from textual.widgets import Static
 
-from mmw.tui.ui.page import Page
 from mmw.tui.ui.widgets import Button
 
 
-class StartPage(Page):
-    TITLE = "mmw · far side"
-    HELP = ("Apply a bundle: pick the .tar (or stage folder), then choose where each hostname goes —\n"
-            "an empty folder becomes a new root. Open a mirror: a folder that already holds one.\n"
-            "Adopt a mirror you have: make a mirror folder you have (apply.py, a published tree,\n"
-            "apt-mirror, debmirror, rsync…) an mmw mirror in place — no bundle needed.")
+HELP = ("Adopt a mirror you have: make a mirror folder you have (apply.py, a published tree,\n"
+        "apt-mirror, debmirror, rsync…) an mmw mirror in place — no bundle needed.\n"
+        "Apply a bundle: pick the .tar (or stage folder), then choose where each hostname goes —\n"
+        "an empty folder becomes a new root. Open a mirror: a folder that already holds one.")
 
-    def __init__(self):
-        super().__init__()
+
+class WaysIn(Vertical):
+    """No mirror yet: the ways to have one. `apply=False` leaves out Apply
+    (the Mirror section offers only Adopt and Open)."""
+
+    def __init__(self, *, apply: bool = True, id: str | None = "ways-in"):
+        super().__init__(id=id)
+        self._apply = apply
         self._suggested: list[str] = []          # empty folders offered as roots for the first apply
 
-    def compose_body(self) -> ComposeResult:
+    def set_status(self, message: str, kind: str = "info") -> None:
+        self.screen.set_status(message, kind)
+
+    def compose(self) -> ComposeResult:
         from mmw.site import recents
-        yield Static("No mirror opened on this machine yet.", id="start-none")
-        yield Button("Apply a bundle…", id="start-apply", variant="primary")
-        yield Static("[dim]  first time: pick the bundle, then choose the folder(s) it goes in[/]")
+        yield Static("No mirror on this machine yet.", id="start-none")
+        yield Button("Adopt a mirror you have…", id="start-upgrade", variant="primary")
+        yield Static("[dim]  a mirror folder you already have — any APT mirror; its files stay where they are[/]")
+        if self._apply:
+            yield Button("Apply a bundle…", id="start-apply")
+            yield Static("[dim]  first time: pick the bundle, then choose the folder(s) it goes in[/]")
         yield Button("Open a mirror…", id="start-open")
         yield Static("[dim]  a folder that already holds a mirror[/]")
-        yield Button("Adopt a mirror you have…", id="start-upgrade")
-        yield Static("[dim]  a mirror folder you already have — any APT mirror; its files stay where they are[/]")
         yield Static("", id="start-note")
         recent = recents.known()
         yield Static("Recent: " + (", ".join(recent) if recent else "none"), id="start-recent", markup=False)
 
     def status_text(self) -> str:
-        return str(self.query_one("#page-status", Static).render())
+        return str(self.screen.query_one("#page-status", Static).render())
 
     @on(Button.Pressed, "#start-upgrade")
-    def _upgrade(self) -> None:
-        from mmw.tui.site.adopt_flow import AdoptPage, AdoptRunPage
+    def adopt(self) -> None:
+        from mmw.tui.site.adopt_flow import AdoptPage, AdoptRun
 
         def chosen(choice):
             if choice is None:
                 return
-            page = AdoptRunPage(None, choice)
-            self.app.push_screen(page, lambda _: page.succeeded and self.open_path(choice.path))
+            run = AdoptRun(None, choice)
+            self.app.start_job(run, lambda _: run.succeeded and self.open_path(choice.path))
         self.app.push_screen(AdoptPage(None), chosen)
 
     @on(Button.Pressed, "#start-apply")
-    def _pick_bundle(self) -> None:
+    def pick_bundle(self) -> None:
         from mmw.tui.path_pick import PathPickPage
         from mmw.tui.site.apply_flow import recent_paths
         recent = recent_paths()
@@ -99,16 +108,14 @@ class StartPage(Page):
             return
         recents.remember(path)
         self.app.mset = _mset.open_set(set_id=info.set_id)
-        self.app._titles()
-        from mmw.tui.site.home import SiteHomePage
-        self.app.push_screen(SiteHomePage())
+        self.app.mirror_changed()
 
     def _note(self, text: str) -> None:
         self.query_one("#start-note", Static).update(text)
 
     def _busy(self, on: bool) -> None:
-        for b in ("#start-apply", "#start-open", "#start-upgrade"):
-            self.query_one(b, Button).disabled = on
+        for b in self.query(Button):
+            b.disabled = on
 
     def apply_path(self, path: str) -> None:
         """A newer mmw next to the bundle is offered first; then the bundle is read."""
@@ -152,16 +159,7 @@ class StartPage(Page):
     def _placed(self, choice) -> None:
         if choice is None:
             return
-        from mmw.tui.site.apply_flow import ApplyRunPage
-        self.app.push_screen(ApplyRunPage(choice), lambda _: self._opened())
-
-    def _opened(self) -> None:
-        """After a first apply: the mirror it made is this machine's now."""
-        from mmw.site.mset import open_set
-        try:
-            self.app.mset = open_set()
-        except (LookupError, ValueError):
-            return                                   # it failed before making a root
-        self.app._titles()
-        from mmw.tui.site.home import SiteHomePage
-        self.app.push_screen(SiteHomePage())
+        from mmw.tui.site.apply_flow import ApplyRun
+        # After a first apply, the mirror it made is this machine's now
+        # (none, if it failed before making a root).
+        self.app.start_job(ApplyRun(choice), lambda _: self.app.mirror_changed())

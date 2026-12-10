@@ -15,6 +15,7 @@ from mmw.tui.site.app import SiteApp
 
 from test_site_timeline import REPO, _put, _snap
 from waiting import settle, until
+from site_jobs import close_job, job_named, job_view, stop_job, to_section  # noqa: F401
 
 
 @pytest.fixture
@@ -196,12 +197,13 @@ def test_tui_tidy_names_the_removable_backup(legacy):
     async def run():
         app = SiteApp(open_set())
         async with app.run_test(size=(120, 40)) as pilot:
-            await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage" and app.screen.query("#btn-site-tidy"))
+            await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage")
             await settle(pilot)                 # a cancelled page worker is no error here
-            app.screen.query_one("#btn-site-tidy").press()
-            await until(pilot, lambda: type(app.screen).__name__ == "TidyRunPage" and app.screen.query("#run-done")
-                        and "removable" in str(app.screen.query_one("#run-done").render()))
-            assert str(backup(home)) in str(app.screen.query_one("#run-done").render())
+            await to_section(pilot, app, "mirror")
+            await pilot.press("t")
+            await until(pilot, lambda: job_named(app, "TidyRun") and job_view(app).query("#run-done")
+                        and "removable" in str(job_view(app).query_one("#run-done").render()))
+            assert str(backup(home)) in str(job_view(app).query_one("#run-done").render())
     asyncio.run(run())
     assert backup(home).exists()
 

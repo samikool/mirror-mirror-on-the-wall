@@ -148,6 +148,8 @@ def test_export_page_rechecks_only_when_what_goes_changes(one_root, tmp_path, mo
         async with app.run_test(size=(120, 40)) as pilot:
             await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage")
             await until(pilot, lambda: app.screen.query_one("#site-repos").row_count == 2)
+            await pilot.press("2")
+            await until(pilot, lambda: app.current_mode == "bundles" and app.screen.is_mounted)
             await pilot.press("x")
             await until(pilot, lambda: type(app.screen).__name__ == "ExportPage" and app.screen.query("#export-repos"))
             page = app.screen

@@ -58,6 +58,8 @@ def test_site_tui_check_points(site_point):
         app = SiteApp(open_set())
         async with app.run_test(size=(120, 40)) as pilot:
             await until(pilot, lambda: type(app.screen).__name__ == 'SiteHomePage')
+            from site_jobs import to_section
+            await to_section(pilot, app, 'mirror')
             await pilot.press('v')
             await until(pilot, lambda: app.screen.query('#btn-verify-points'))
             await pilot.click('#btn-verify-points')

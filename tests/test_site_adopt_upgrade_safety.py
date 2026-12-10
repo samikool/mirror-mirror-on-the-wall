@@ -17,6 +17,7 @@ from mmw.tui.site.app import SiteApp
 from test_site_adopt_apply import far, BASE  # noqa: F401
 from test_bundle_snapshots import states, _tree  # noqa: F401
 from waiting import until
+from site_jobs import close_job, job_named, job_view, stop_job  # noqa: F401
 
 
 def cli(dest, *args):
@@ -213,9 +214,9 @@ def test_tui_bad_look_cannot_adopt_then_can_repair_and_retry(old_far):
             await until(pilot, lambda: 'Checked ' in str(tui.screen.query_one('#adopt-report').render())
                         and 'differs' not in str(tui.screen.query_one('#adopt-report').render()))
             tui.screen.query_one('#btn-adopt-go').press()
-            await until(pilot, lambda: type(tui.screen).__name__ == 'AdoptRunPage' and tui.screen.finished)
-            assert tui.screen.succeeded, str(tui.screen.query_one('#adopt-out').render())
-            tui.screen.query_one('#btn-adopt-close').press()
+            await until(pilot, lambda: job_named(tui, 'AdoptRun') and job_view(tui).finished)
+            assert job_view(tui).succeeded, str(job_view(tui).query_one('#run-done').render())
+            await close_job(pilot, tui)
             await until(pilot, lambda: type(tui.screen).__name__ == 'SiteHomePage' and tui.screen.query('#site-repos')
                         and tui.screen.query_one('#site-repos').row_count)
     asyncio.run(run())
@@ -275,17 +276,20 @@ def test_tui_can_retry_after_an_io_failure_without_leaving_the_workflow(old_far,
     async def run():
         tui = SiteApp(None)
         async with tui.run_test(size=(120, 40)) as pilot:
+            before = None
             for attempt in (1, 2):
-                await until(pilot, lambda: type(tui.screen).__name__ == 'StartPage' and tui.screen.query('#start-upgrade'))
+                await until(pilot, lambda: type(tui.screen).__name__ == 'SiteHomePage' and tui.screen.query('#start-upgrade') and tui.screen.query_one('#ways-in').display)
                 tui.screen.query_one('#start-upgrade').press()
                 await until(pilot, lambda: tui.screen.query('#adopt-path'))
                 tui.screen.query_one('#adopt-path', Input).value = str(dest)
                 tui.screen.query_one('#btn-adopt-look').press()
                 await until(pilot, lambda: 'Checked ' in str(tui.screen.query_one('#adopt-report').render()))
                 tui.screen.query_one('#btn-adopt-go').press()
-                await until(pilot, lambda: type(tui.screen).__name__ == 'AdoptRunPage' and tui.screen.finished)
-                assert tui.screen.succeeded == (attempt == 2), str(tui.screen.query_one('#adopt-out').render())
-                tui.screen.query_one('#btn-adopt-close').press()
+                await until(pilot, lambda: job_named(tui, 'AdoptRun') and job_view(tui) is not before
+                            and job_view(tui).finished)
+                before = job_view(tui)
+                assert before.succeeded == (attempt == 2), str(before.query_one('#run-done').render())
+                await close_job(pilot, tui)
             await until(pilot, lambda: type(tui.screen).__name__ == 'SiteHomePage' and tui.screen.query('#site-history')
                         and tui.screen.query_one('#site-history').row_count)
     asyncio.run(run())

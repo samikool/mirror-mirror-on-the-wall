@@ -984,6 +984,46 @@ def set_space(mset) -> dict[str, "SpaceReport"]:
     return {root.info.name: root.space() for root in mset.roots}
 
 
+@dataclass
+class ServingFacts:
+    """How a root serves: what `mmw site roots` says under each root, and
+    the TUI's Serving section. mmw can't know when the nginx container was
+    last recreated — only when its setup here last changed."""
+    root: str
+    location: str
+    hostnames: list[str] = field(default_factory=list)
+    nginx_changed: str | None = None     # UTC "YYYY-MM-DD HH:MM", nginx/mirror.conf's; None: no nginx/ here
+    https: str = "off"                   # "on" once a certificate fits (.mmw/tls/https.conf), "off"; "": not known
+    notes: list[str] = field(default_factory=list)
+
+
+def serving_here(name: str, location: str, path: Path, home: Path, hostnames: list[str]) -> ServingFacts:
+    """**Blocking.** A root on this machine's facts (over ssh, its host's)."""
+    import time
+
+    from mmw.core.served_tree import HTTPS_CONF
+    from mmw.site.certs import tls_notes
+    conf = Path(path) / "nginx" / "mirror.conf"
+    changed = None
+    if disk_io.ops.is_file(conf):
+        changed = time.strftime("%Y-%m-%d %H:%M", time.gmtime(disk_io.ops.stat(conf).st_mtime))
+    https = "on" if disk_io.ops.is_file(Path(path) / ".mmw" / "tls" / HTTPS_CONF) else "off"
+    return ServingFacts(name, location, sorted(hostnames), changed, https, tls_notes(home))
+
+
+def serving_facts(mset) -> list[ServingFacts]:
+    """**Blocking.** Every root here: one that can't be reached says why in
+    its notes, the rest still answer."""
+    out = []
+    for root in mset.roots:
+        try:
+            out.append(root.serving())
+        except Exception as e:  # noqa: BLE001 — an ssh host gone, an older mmw there: said, not raised
+            out.append(ServingFacts(root.info.name, root.info.location, https="",
+                                    notes=[f"how it serves is not known — {e}"]))
+    return out
+
+
 def set_verify(mset, repair_too: bool = False) -> dict[str, "list[str] | int"]:
     return {root.info.name: root.verify(repair_too) for root in mset.roots}
 

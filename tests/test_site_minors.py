@@ -1,4 +1,5 @@
 """The far side v2 minors, fixed at the end (docs/internals/…/far-side-v2-deferred-minors.md)."""
+from site_jobs import close_job, job_named, job_view, stop_job  # noqa: F401
 import os
 import threading
 from pathlib import Path
@@ -227,11 +228,11 @@ def test_remote_export_error_is_said(hosts, tmp_path, monkeypatch):  # noqa: F81
 def test_progress_from_another_thread(tmp_path):
     import asyncio
 
-    from mmw.tui.site.apply_flow import ApplyChoice, ApplyRunPage
+    from mmw.tui.site.apply_flow import ApplyChoice, ApplyRun
     from mmw.tui.ui.base import ThemedApp
     from waiting import until
 
-    class Quiet(ApplyRunPage):
+    class Quiet(ApplyRun):
         def _run(self):
             pass
 
@@ -239,7 +240,7 @@ def test_progress_from_another_thread(tmp_path):
         app = ThemedApp()
         async with app.run_test(size=(120, 40)) as pilot:
             page = Quiet(ApplyChoice("b.tar", frozenset(), 1, (("ka", "a"),)))
-            app.push_screen(page)
+            await app.screen.mount(page)
             await until(pilot, lambda: page.query("#run-repos"))
             t = threading.Thread(target=page._progress, args=("switch",), kwargs={"repo": "ka", "label": "a"})
             t.start()

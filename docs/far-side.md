@@ -162,9 +162,9 @@ point's `Release` is checked against its digest — one that doesn't match is
 refused on its own. The other side needs an mmw that reads points (this
 version or later): an older one stops at the bundle's header, before writing
 anything — update it there first (a bundle from the connected side carries the installer). In
-the TUI, **x** opens **Export to another network**:
+the TUI, Bundles → **Send history…** (**x**) opens **Export to another network**:
 the network (those sent to before, or a new one), the repositories, what
-goes, and what that would send — then a progress page.
+goes, and what that would send — then it runs in Activity.
 
 ### Updates to mmw itself
 
@@ -348,8 +348,8 @@ Found 1 tree of Debian bookworm:
 - The mirror belongs to no network until a bundle is applied there: that
   bundle's network claims it, and its repositories join the ones adopted
   (matched by content).
-- In the TUI's first screen: **Adopt a mirror you have…**, the folder,
-  **Look**, **Adopt**.
+- In the TUI, with no mirror yet, Repositories offers **Adopt a mirror you
+  have…**: the folder, **Look**, **Adopt**.
 - A tree served in place is never offered by `mmw site adopted --remove`:
   it is what's served.
 
@@ -394,14 +394,14 @@ Found 3 trees of Debian bookworm:
 - Adopted without a key? Once you have it: `mmw site check-signatures
   --key FILE` — each point that verifies stops saying "signature not
   checked".
-- In the TUI: `A` on the mirror's page — Look shows what was found and
+- In the TUI: Mirror → **Adopt…** (`A`) — Look shows what was found and
   checked, Adopt does it.
 - Trees on another machine: `mmw site adopt lnxp005:/srv/www …` (or a
   plain path with `--root lnxp005:/data/mirror`) runs the adopt on that
   host over ssh — it links into the store there, so the trees and the root
   must be on one machine. Its output streams back; `--key FILE` is read
   here and sent along. That host needs mmw installed (`mmw site open
-  HOST:/PATH --install mmw-<version>-<arch>.tar`). In the TUI, `A` on a
+  HOST:/PATH --install mmw-<version>-<arch>.tar`). In the TUI, Mirror → Adopt… on a
   mirror over ssh does the same: the folder is on its host.
 
 ### A far side apply.py manages
@@ -440,8 +440,8 @@ mmw site tidy                       # once nginx is recreated in both: clear the
 - A move copies every kept version's files into the new root first, then
   switches them together; Stop during the copy switches nothing, and
   moving again picks up from what was copied. An interrupted switch just
-  runs again. In the TUI (**m**) it runs on the same progress page as an
-  apply, and Move lists each root with where it is — *on HOST · /path* for
+  runs again. In the TUI (Mirror → **Move…**, **m**) it runs in Activity, as an
+  apply does, and Move lists each root with where it is — *on HOST · /path* for
   one over ssh.
   The old root keeps serving its copy until you recreate nginx in both
   roots and run `mmw site tidy`.
@@ -494,7 +494,7 @@ mmw site ca make --out /root/site-ca --name "Lab CA" [--encrypt]   # no CA yet
 mmw site certs                       # every root: key, request, certificate, HTTPS on
 ```
 
-In the TUI, **More… → Certs** (**c**) signs the same way; with no CA on this
+In the TUI, Serving → **Sign certificates** (**c**) signs the same way; with no CA on this
 machine yet it offers to load the mirror's existing one (its `.crt` and
 `.key`) or make a new one, with an optional passphrase, first.
 
@@ -509,7 +509,7 @@ machine yet it offers to load the mirror's existing one (its `.crt` and
   plain HTTP never stops. Recreate nginx in the roots the command names.
 - An apply or a move says which root's certificate doesn't cover what it
   serves, or which root has none yet; `mmw site certs` puts it right. In
-  the TUI, **c** signs.
+  the TUI, Serving → **c** signs.
 - Changing CA re-signs every root on the next `mmw site certs`. A key an
   older bundle carried over (made on the connected side) is replaced once
   with one made here.
@@ -538,7 +538,7 @@ newest version by itself — on the next `mmw site packages` change or apply,
 or `mmw site forward` now. `serve` says so (exit 1) when a layer holds it.
 Moving a repository to another root (`mmw site move`) takes its local
 packages along; the new root needs the signing key too. In the TUI: `k` on a
-repository, `K` for this side's signing keys.
+repository (Repositories), `K` in Serving for a root's signing keys.
 
 ### Keys from the connected side
 
@@ -667,39 +667,65 @@ your own deployment copy outside the root, as [airgap.md](airgap.md) says.
 mmw site manage
 ```
 
-Opens on a card for every repository the site serves — the date it
-serves, current, pinned or held (and "newer stored" when it is behind), its
-root, size and points kept. Beside it, the selected repository in full (its
-root, what each suite serves, what old points would free, https, the last
-apply) and its history: each suite's heading, then its points newest first,
-the served one marked ▶ (also *previous*, *pinned*, *incomplete*, or *stub*
-for a deleted one), with Serve, Forward, Hold and Delete under them. Keys:
-**Enter** on a point serves it (pinning its suite, after a confirmation
-saying what changes), **f** forwards, **h** holds, **d** deletes a point,
-**a** applies a bundle (one from another network asks first which of its
-repositories this mirror doesn't hold to deploy), **x** exports to another
-network, **r** adds a root (an empty folder or
-`host:/path` becomes a new root of this mirror), **m** moves a repository to
-another root, **b** serves the whole mirror as of a bundle, **c** manages
-certificates, **t** tidies, **A** adopts trees mmw didn't make, **C**
-cleans up (after saying what each point frees), **j** combines slices from
-different days of a suite, **s** opens the settings (what the mirror keeps,
-Clean up after each apply, dated URLs, the lag — and what each keep would
-free), **e** opens the selected suite's own settings (its keep and lag),
-**v** verifies every served file (and offers to repair what is wrong), **g** checks the signatures of points
-adopted without a key, **o** lists the trees adopted from (and removes one),
-**ctrl+r** refreshes. The buttons along the bottom do the ones used most.
+It has the same shape as `mmw manage`: a sidebar of sections (a tab strip
+on a narrow terminal), each with its number key, **?** for the keys of the
+page you're on and **q** to quit — which asks first while a job runs.
+Every section works with no mirror yet, with a mirror you adopted (no
+network, no bundle ever applied) and with one a bundle made.
 
-Deleting, cleaning up, combining, verifying and removing an adopted tree
-each run on a progress page: what it is doing now, each file it places or
-removes, and what it did — freed space included.
+- **1 Repositories** — a card for every repository the site serves: the
+  date it serves, current, pinned or held (and "newer stored" when it is
+  behind), its root, size and points kept. Beside it, the selected
+  repository in full (its root, what each suite serves, what old points
+  would free, https, the last apply) and its history: each suite's heading,
+  then its points newest first, the served one marked ▶ (also *previous*,
+  *pinned*, *incomplete*, or *stub* for a deleted one), with Serve, Forward,
+  Hold, Changes and Delete under them. **Enter** on a point serves it
+  (pinning its suite, after a confirmation saying what changes), **f**
+  forwards, **h** holds, **d** deletes a point, **w** shows what it changed.
+  Under More…: **C** cleans up (after saying what each point frees), **j**
+  combines slices from different days of a suite, **M** merges a
+  repository into another, **k** its local packages, **e** the selected
+  suite's own settings (its keep and lag), **l** labels a point, **/**
+  finds a package, **ctrl+r** refreshes.
+  With no mirror yet, in place of the list: **Adopt a mirror you have…**,
+  **Apply a bundle…** and **Open a mirror…**.
+- **2 Bundles** — every bundle applied here: when it arrived, its label and
+  how many repositories it changed. **a** applies one (a bundle from
+  another network asks first which of its repositories this mirror doesn't
+  hold to deploy), **b** serves the whole mirror as of one, **x** sends this
+  mirror's history to another network.
+- **3 Mirror** — each root: where it is, the hostnames it serves, its free
+  space, or MISSING and why; under it, what the kept points take. **A**
+  adopts trees mmw didn't make, **r** adds a root (an empty folder or
+  `host:/path` becomes a new root of this mirror), **m** moves a repository
+  to another root, **v** verifies every served file (and offers to repair
+  what is wrong); under More…, **o** the trees adopted from (and removes
+  one), **t** tidies, **g** checks the signatures of points adopted without
+  a key.
+- **4 Serving** — per root, what `mmw site roots` says: its hostnames, when
+  its `nginx/` setup last changed (mmw can't see the container: recreate
+  nginx if it hasn't been since) and whether HTTPS is on; then the CA.
+  **c** signs certificates (setting up a CA first if there is none), **K**
+  a root's signing keys; under More…, **u** brings in the local mmw
+  instances it serves.
+- **5 Activity** — the long jobs: applying, adopting, verifying and
+  repairing, moving, tidying, cleaning up, deleting, combining, serving as
+  of a bundle, sending history, installing mmw over ssh. Starting one
+  switches here. You can switch to another section while it runs — the
+  sidebar's Activity link shows how far it has got — and come back to it.
+  One runs at a time: a second is refused while one runs. Stop asks first
+  and says what it keeps. Close shows the jobs done this session.
+- **6 Settings** (also **s**) — what the mirror keeps (and what each choice
+  would free), the lag, Clean up after each apply, dated URLs; and which
+  mmw this is.
 
-Applying from the TUI: pick the bundle (a `.tar` or a stage directory; the
-last five are remembered), review it — every repository it changes, ticked
-unless held; unticking one stores its new version and holds it — then
-Apply. Progress shows the read rate and each repository switching; Stop
-takes effect before any repository switches. The last screen says what was
-done and what needs a person, such as recreating nginx.
+Applying from the TUI: in Bundles, pick the bundle (a `.tar` or a stage
+directory; the last five are remembered), review it — every repository it
+changes, ticked unless held; unticking one stores its new version and holds
+it — then Apply. It runs in Activity: the read rate and each repository
+switching; Stop takes effect before any repository switches. The end says
+what was done and what needs a person, such as recreating nginx.
 
 ## One operator at a time
 

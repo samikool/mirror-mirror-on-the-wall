@@ -9,6 +9,7 @@ from mmw.site import recents
 
 from apt_tree import make_tree
 from waiting import until
+from site_jobs import close_job, job_named, job_view, stop_job, to_section  # noqa: F401
 
 
 def test_adopt_from_the_tui(tmp_path, monkeypatch):
@@ -24,6 +25,7 @@ def test_adopt_from_the_tui(tmp_path, monkeypatch):
         app = SiteApp(open_set())
         async with app.run_test(size=(120, 40)) as pilot:
             await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage")
+            await to_section(pilot, app, "mirror")
             await pilot.press("A")
             await until(pilot, lambda: type(app.screen).__name__ == "AdoptPage" and app.screen.query("#adopt-path"))
             app.screen.query_one("#adopt-path", Input).value = str(src)
@@ -33,8 +35,8 @@ def test_adopt_from_the_tui(tmp_path, monkeypatch):
             app.screen.query_one("#btn-adopt-look").press()
             await until(pilot, lambda: "Found 1 tree" in str(app.screen.query_one("#adopt-report").render()))
             app.screen.query_one("#btn-adopt-go").press()
-            await until(pilot, lambda: type(app.screen).__name__ == "AdoptRunPage" and app.screen.finished)
-            assert "adopted" in str(app.screen.query_one("#adopt-out").render())
+            await until(pilot, lambda: job_named(app, "AdoptRun") and job_view(app).finished)
+            assert "adopted" in str(job_view(app).query_one("#run-done").render())
     asyncio.run(go())
     assert (root.resolve() / "deb.debian.org/debian/dists/bookworm/Release").exists()
 
@@ -49,7 +51,6 @@ def test_first_launch_converts_apply_py_in_place_without_a_transfer(far, tmp_pat
     from mmw.commands import site as command
     from mmw.site.db import SiteDB
     from mmw.tui.site.app import SiteApp
-    from mmw.tui.site.adopt_flow import AdoptRunPage
     *_rest, dest = far
     monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'fresh-state'))
     before = {p: ((dest / p).stat().st_ino, (dest / p).read_bytes()) for p in _tree(dest)}
@@ -71,9 +72,9 @@ def test_first_launch_converts_apply_py_in_place_without_a_transfer(far, tmp_pat
             await until(pilot, lambda: '→ in place' in str(app.screen.query_one('#adopt-report').render()))
             assert not (dest / '.mmw/site/site.db').exists()  # Look is read-only
             app.screen.query_one('#btn-adopt-go').press()
-            await until(pilot, lambda: isinstance(app.screen, AdoptRunPage) and app.screen.finished)
-            assert app.screen.succeeded, str(app.screen.query_one('#adopt-out').render())
-            app.screen.query_one('#btn-adopt-close').press()
+            await until(pilot, lambda: job_named(app, "AdoptRun") and job_view(app).finished)
+            assert job_view(app).succeeded, str(job_view(app).query_one('#run-done').render())
+            await close_job(pilot, app)
             await until(pilot, lambda: type(app.screen).__name__ == 'SiteHomePage'
                         and app.screen.query('#site-repos') and app.screen.query_one('#site-repos').row_count)
     asyncio.run(run())

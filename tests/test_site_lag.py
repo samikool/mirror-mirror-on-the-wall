@@ -163,10 +163,12 @@ def test_pilot_settings_lag_and_suite_settings(env, tmp_path, clock):  # noqa: F
 
     async def check(app, pilot):
         await pilot.press("s")
-        await until(pilot, lambda: type(app.screen).__name__ == "SiteSettingsPage")
+        await until(pilot, lambda: type(app.screen).__name__ == "SettingsSection" and app.screen.query("#set-lag"))
         app.screen.query_one("#set-lag").value = "5d"
         app.screen.query_one("#btn-set-save").press()
-        await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage" and "5 days behind" in _status(app))
+        await until(pilot, lambda: type(app.screen).__name__ == "SettingsSection" and "5 days behind" in _status(app))
+        await pilot.press("1")                                   # a suite's own settings: in Repositories
+        await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage")
         page = app.screen
         t = page.query_one("#site-history", DataTable)
         await until(pilot, lambda: t.row_count >= 2)

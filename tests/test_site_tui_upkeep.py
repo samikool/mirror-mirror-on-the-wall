@@ -15,6 +15,7 @@ from test_site_apply_timeline import _apply, _bundle, env, set_a  # noqa: F401
 from test_snapshot_repo_versions import _key
 from site_run import run_done
 from waiting import until
+from site_jobs import close_job, job_named, job_view, stop_job, to_section  # noqa: F401
 
 
 @pytest.fixture
@@ -48,12 +49,12 @@ def test_settings_change_what_is_kept_and_say_the_costs(mirror):
 
     async def check(app, pilot):
         await pilot.press("s")
-        await until(pilot, lambda: type(app.screen).__name__ == "SiteSettingsPage")
+        await until(pilot, lambda: type(app.screen).__name__ == "SettingsSection" and app.screen.query("#set-keep"))
         app.screen.query_one("#set-keep").value = "5"
         app.screen.query_one("#btn-set-costs").press()
         await until(pilot, lambda: "Clean up would free" in str(app.screen.query_one("#set-costs").render()))
         app.screen.query_one("#btn-set-save").press()
-        await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage" and "the newest 5" in _status(app))
+        await until(pilot, lambda: type(app.screen).__name__ == "SettingsSection" and "the newest 5" in _status(app))
     _run(check)
     assert load_site(home).keep == 5
 
@@ -83,15 +84,16 @@ def test_verify_then_repair(mirror):
     served.unlink()
 
     async def check(app, pilot):
+        await to_section(pilot, app, "mirror")
         await pilot.press("v")
         await until(pilot, lambda: app.screen.query("#btn-verify-served"))
         await pilot.click("#btn-verify-served")
-        await until(pilot, lambda: type(app.screen).__name__ == "ActionRunPage"
+        await until(pilot, lambda: job_named(app, "ActionRun")
                     and "problem(s)" in run_done(app))
-        app.screen.query_one("#btn-run-close").press()
+        # Asked as the check ends (the job's result is in Activity behind it).
         await until(pilot, lambda: type(app.screen).__name__ == "ConfirmDialog")
         app.screen.query_one("#confirm").press()
-        await until(pilot, lambda: type(app.screen).__name__ == "ActionRunPage"
+        await until(pilot, lambda: job_named(app, "ActionRun")
                     and "repaired" in run_done(app))
     _run(check)
     assert served.exists()
@@ -99,15 +101,16 @@ def test_verify_then_repair(mirror):
 
 def test_adopted_trees_and_checking_signatures(mirror):
     async def check(app, pilot):
+        await to_section(pilot, app, "mirror")
         await pilot.press("o")
         await until(pilot, lambda: type(app.screen).__name__ == "AdoptedPage")
         assert "Nothing adopted" in str(app.screen.query_one("#adopted-note").render())
         app.screen.query_one("#btn-adopted-close").press()
-        await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage")
+        await until(pilot, lambda: type(app.screen).__name__ == "MirrorSection")
         await pilot.press("g")
         await until(pilot, lambda: type(app.screen).__name__ == "CheckSignaturesPage")
         app.screen.query_one("#btn-sig-go").press()
-        await until(pilot, lambda: type(app.screen).__name__ == "ActionRunPage"
+        await until(pilot, lambda: job_named(app, "ActionRun")
                     and run_done(app).strip())
         said = run_done(app)
         assert "nothing to check" in said or "no key" in said
@@ -125,11 +128,11 @@ def test_settings_never_overwrite_what_they_couldnt_read(mirror, monkeypatch):
 
     async def check(app, pilot):
         await pilot.press("s")
-        await until(pilot, lambda: type(app.screen).__name__ == "SiteSettingsPage")
+        await until(pilot, lambda: type(app.screen).__name__ == "SettingsSection" and app.screen.query("#set-keep"))
         assert not app.screen.query("#set-auto")
         app.screen.query_one("#set-keep").value = "7"
         app.screen.query_one("#btn-set-save").press()
-        await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage" and "the newest 7" in _status(app))
+        await until(pilot, lambda: type(app.screen).__name__ == "SettingsSection" and "the newest 7" in _status(app))
     _run(check)
     s = load_site(home)
     assert s.keep == 7 and s.auto_clean

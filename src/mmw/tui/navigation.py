@@ -1,4 +1,4 @@
-"""The app's sections, in sidebar order. Each is a Textual mode of `MmwApp`."""
+"""The apps' sections, in sidebar order. Each is a Textual mode of `MmwApp` (or `SiteApp`)."""
 from typing import NamedTuple
 
 
@@ -16,3 +16,13 @@ SECTIONS = (
     Section("settings", "Settings", "5"),
 )
 SECTION_MODES = tuple(s.mode for s in SECTIONS)
+
+# `mmw site manage`: the far side's sections, each a mode of `SiteApp`.
+SITE_SECTIONS = (
+    Section("repositories", "Repositories", "1"),
+    Section("bundles", "Bundles", "2"),
+    Section("mirror", "Mirror", "3"),
+    Section("serving", "Serving", "4"),
+    Section("activity", "Activity", "5"),
+    Section("settings", "Settings", "6"),
+)

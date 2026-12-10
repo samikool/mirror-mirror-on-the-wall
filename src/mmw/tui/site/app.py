@@ -1,13 +1,31 @@
-"""`SiteApp` — mmw's TUI on the far side, for one mirror (a set of roots)."""
+"""`SiteApp` — mmw's TUI on the far side, for one mirror (a set of roots).
+
+The same frame as `mmw manage` (`SectionedApp`): Repositories, Bundles,
+Mirror, Serving, Activity and Settings in a sidebar. With no mirror yet,
+Repositories offers the ways in."""
 
 from textual.binding import Binding
 
-from mmw.tui.ui.base import ThemedApp
-from mmw.tui.update_flow import UpdateOffers
+from mmw.tui.navigation import SITE_SECTIONS
+from mmw.tui.site.activity import ActivitySection
+from mmw.tui.site.home import SiteHomePage
+from mmw.tui.site.sections import BundlesSection, MirrorSection, ServingSection, SettingsSection
+from mmw.tui.ui.sectioned import SectionedApp
 
 
-class SiteApp(UpdateOffers, ThemedApp):
-    BINDINGS = [Binding("q", "quit", "Quit")]
+class SiteApp(SectionedApp):
+    SECTIONS = SITE_SECTIONS
+    MODES = {
+        "repositories": SiteHomePage,
+        "bundles": BundlesSection,
+        "mirror": MirrorSection,
+        "serving": ServingSection,
+        "activity": ActivitySection,
+        "settings": SettingsSection,
+    }
+    BUSY_NOTE = "a far-side job is running — update once it's done"
+    BINDINGS = [Binding("s", "section('settings')", "Settings", show=False)]   # as it always opened them
+
     def __init__(self, mset):
         super().__init__()
         self.mset = mset
@@ -25,29 +43,76 @@ class SiteApp(UpdateOffers, ThemedApp):
             self.sub_title = f"roots {here}" + (f" · missing {', '.join(gone)}" if gone else "")
 
     def reopen(self) -> None:
-        """Read the set again: an apply or a move can add roots and hostnames."""
+        """Read the set again: an apply or a move can add roots and hostnames.
+        With none open yet, the one this machine has now, if any (a first
+        adopt or apply made it)."""
         from mmw.site.mset import open_set
         if self.mset is not None:
             self.mset = open_set(set_id=self.mset.set_id)
-            self._titles()
+        else:
+            try:
+                self.mset = open_set()
+            except (LookupError, ValueError):
+                return                              # still none (or more than one: open one by name)
+        self._titles()
+
+    def mirror_changed(self) -> None:
+        """A mirror was opened, adopted or made: every section shows it."""
+        self.reopen()
+        self._titles()
+        for mode in self.MODES:
+            root = self.section(mode)
+            if root is not None and root.is_mounted:
+                root.reload()
+
+    def start_job(self, view, on_done=None) -> bool:
+        """Run `view` (a `RunView`) in Activity, and switch there. One job at a
+        time — the site lock allows one writer anyway: a second is refused,
+        said, and the first goes on untouched. `on_done(view.close_value())`
+        is called once, when it ends."""
+        current = self.jobs.get("activity")
+        if current is not None and not getattr(current, "finished", True):
+            self.notify("A far-side job is running — see Activity.", severity="warning")
+            return False
+        self.register_job("activity", view)        # now, not once mounted: a second start is refused at once
+
+        async def go() -> None:
+            await self.switch_mode("activity")
+            await self.section("activity").show(view, on_done)
+        self.run_worker(go(), group="start-job", exit_on_error=False)
+        return True
+
+    def section(self, mode: str):
+        """The section's own page (its mode's root), once it has been built."""
+        stack = self._screen_stacks.get(mode) or []
+        return stack[0] if stack and hasattr(stack[0], "reload") else None
+
+    async def action_section(self, mode: str) -> None:
+        """Switching to a section shows it as it is now: it re-reads."""
+        seen = self.section(mode) is not None
+        await super().action_section(mode)
+        root = self.section(mode)
+        if seen and root is not None:
+            root.reload()
 
     def root_of(self, repo: str):
         """The root holding `repo` (its interface: local now, ssh too)."""
         return self.mset.root_for_repo(repo)[0]
 
-    def on_mount(self) -> None:
+    async def on_mount(self) -> None:
         import os
         from mmw.tui.update_flow import RESUME_BUNDLE
+        await self.switch_mode("repositories")
         self._start_update_offers(None)            # the far side never asks a network; the toast only
         resume = os.environ.pop(RESUME_BUNDLE, None)
         if resume:
-            self.call_later(lambda: self.screen.resume_bundle(resume))
+            self.call_later(self.resume_bundle, resume)
 
-    def get_default_screen(self):
-        """The first page is the app's own bottom screen: nothing is behind
-        it, so Esc never leaves a blank screen with the app still running."""
+    async def resume_bundle(self, path: str) -> None:
+        """Just updated mmw: carry on applying the same bundle — the first
+        apply in Repositories' ways in, or in Bundles."""
         if self.mset is None:
-            from mmw.tui.site.start import StartPage
-            return StartPage()
-        from mmw.tui.site.home import SiteHomePage
-        return SiteHomePage()
+            self.screen.resume_bundle(path)
+            return
+        await self.switch_mode("bundles")
+        self.section("bundles").resume_bundle(path)

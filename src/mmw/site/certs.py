@@ -253,6 +253,42 @@ def sign_remote(root, *, password: bytes | None, days: int, force: bool,
     return [RootCertResult(root.info.name, hosts, action, notes)]
 
 
+HTTPS_FIX = "re-sign: mmw site certs"
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def https_status(root: Path, now: datetime | None = None) -> str:
+    """How a root serves HTTPS, in the words `mmw site roots` and the TUI's
+    Serving section both use: "signed by <CA>, until <date>", "expiring
+    <date>" (within 30 days) or "expired <date>" — those two with the fix —
+    "off" (plain HTTP only), or "certificate unreadable: <why>". Never raises."""
+    from mmw.core.certs import EXPIRY_WARNING
+    from mmw.core.served_tree import HTTPS_CONF
+    tls = Path(root) / ".mmw" / "tls"
+    try:
+        if not disk_io.ops.exists(tls / "mirror.crt"):
+            return "off — no certificate, plain HTTP only"
+        certs = x509.load_pem_x509_certificates(disk_io.ops.read_bytes(tls / "mirror.crt"))
+        leaf = certs[0]
+        until = leaf.not_valid_after_utc
+        in_use = disk_io.ops.is_file(tls / HTTPS_CONF)
+    except (ValueError, OSError, IndexError) as e:
+        return f"certificate unreadable: {e}"
+    left = until - (now or _now())
+    if left <= timedelta(0):
+        return f"expired {until:%Y-%m-%d} — {HTTPS_FIX}"
+    if left <= EXPIRY_WARNING:
+        return f"expiring {until:%Y-%m-%d} — {HTTPS_FIX}"
+    if not in_use:
+        return "off — its certificate isn't in use, plain HTTP only: mmw site certs"
+    names = leaf.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)
+    ca = str(names[0].value) if names else leaf.issuer.rfc4514_string()
+    return f"signed by {ca}, until {until:%Y-%m-%d}"
+
+
 def tls_notes(home: Path) -> list[str]:
     """Per root: a certificate that no longer covers what the root serves, a
     root serving hostnames with no certificate while others have one (or a

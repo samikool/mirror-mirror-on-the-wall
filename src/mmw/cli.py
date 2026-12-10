@@ -924,7 +924,8 @@ def cmd_site_open(path: str = typer.Argument(..., help="A root of a mirror: a fo
 
 @site_app.command("roots")
 def cmd_site_roots(root: Path = _ROOT):
-    """The mirror's roots: where each is, its hostnames, or MISSING."""
+    """The mirror's roots: where each is, its hostnames, its nginx setup and
+    HTTPS (signed by which CA and until when, expiring, expired, or off), or MISSING."""
     from mmw.commands.site import roots
     raise typer.Exit(roots(root))
 

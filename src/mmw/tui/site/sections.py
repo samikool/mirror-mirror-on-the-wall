@@ -630,7 +630,8 @@ class ServingSection(SiteSection):
 
     TITLE = "Serving"
     HELP = ("Each root: the hostnames it serves, when its nginx/ setup last changed (mmw can't see the\n"
-            "container — recreate nginx if it hasn't been since), and whether HTTPS is on (mmw site roots).\n"
+            "container — recreate nginx if it hasn't been since), and its HTTPS: signed by which CA and until\n"
+            "when, expiring (within 30 days) or expired — re-sign with c — or off (mmw site roots).\n"
             "c: sign certificates for every root (sets up a CA first if there is none; mmw site certs);\n"
             "K: a root's signing keys; u: bring in the local mmw instances it serves (mmw site local update).")
     BINDINGS = [

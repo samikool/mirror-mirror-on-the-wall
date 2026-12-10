@@ -993,7 +993,7 @@ class ServingFacts:
     location: str
     hostnames: list[str] = field(default_factory=list)
     nginx_changed: str | None = None     # UTC "YYYY-MM-DD HH:MM", nginx/mirror.conf's; None: no nginx/ here
-    https: str = "off"                   # "on" once a certificate fits (.mmw/tls/https.conf), "off"; "": not known
+    https: str = "off"                   # `certs.https_status`: signed, expiring, expired, off…; "": not known
     notes: list[str] = field(default_factory=list)
 
 
@@ -1001,14 +1001,14 @@ def serving_here(name: str, location: str, path: Path, home: Path, hostnames: li
     """**Blocking.** A root on this machine's facts (over ssh, its host's)."""
     import time
 
-    from mmw.core.served_tree import HTTPS_CONF
-    from mmw.site.certs import tls_notes
+    from mmw.site.certs import https_status, tls_notes
     conf = Path(path) / "nginx" / "mirror.conf"
     changed = None
     if disk_io.ops.is_file(conf):
         changed = time.strftime("%Y-%m-%d %H:%M", time.gmtime(disk_io.ops.stat(conf).st_mtime))
-    https = "on" if disk_io.ops.is_file(Path(path) / ".mmw" / "tls" / HTTPS_CONF) else "off"
-    return ServingFacts(name, location, sorted(hostnames), changed, https, tls_notes(home))
+    # The certificate's expiry is the https state itself: not said twice.
+    notes = [n for n in tls_notes(home) if ": certificate expire" not in n]
+    return ServingFacts(name, location, sorted(hostnames), changed, https_status(Path(path)), notes)
 
 
 def serving_facts(mset) -> list[ServingFacts]:

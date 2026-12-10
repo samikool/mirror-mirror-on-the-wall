@@ -525,6 +525,11 @@ machine yet it offers to load the mirror's existing one (its `.crt` and
 - An apply or a move says which root's certificate doesn't cover what it
   serves, or which root has none yet; `mmw site certs` puts it right. In
   the TUI, Serving → **c** signs.
+- `mmw site roots` (and Serving in the TUI) says each root's HTTPS:
+  *signed by Lab CA, until 2028-11-30*; *expiring 2026-12-20* within 30
+  days, or *expired 2026-12-01* — both with *re-sign: mmw site certs*; *off*
+  when there is no certificate (plain HTTP only); or *certificate
+  unreadable: …* with why.
 - Changing CA re-signs every root on the next `mmw site certs`. A key an
   older bundle carried over (made on the connected side) is replaced once
   with one made here.
@@ -729,7 +734,8 @@ network, no bundle ever applied) and with one a bundle made.
   adopted without a key.
 - **4 Serving** — per root, what `mmw site roots` says: its hostnames, when
   its `nginx/` setup last changed (mmw can't see the container: recreate
-  nginx if it hasn't been since) and whether HTTPS is on; then the CA.
+  nginx if it hasn't been since) and its HTTPS, in the words `mmw site
+  roots` uses; then the CA.
   **c** signs certificates (setting up a CA first if there is none), **K**
   a root's signing keys; under More…, **u** brings in the local mmw
   instances it serves (a job in Activity).

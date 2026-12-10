@@ -81,9 +81,32 @@ def _place(specs: list[str]) -> dict[str, str]:
     return out
 
 
+# What stopping an apply part-way keeps. A hostname switches whole, and Stop
+# (the TUI) is looked at before each: the rest are stored and held. Ctrl-C
+# (`mmw site apply`) holds nothing: the rest just keep serving what they did.
+APPLY_KEEPS = "every repository already switched stays switched"
+APPLY_STOP_NOTE = (f"stopping finishes the hostname switching now — {APPLY_KEEPS}; the rest keep serving what "
+                   "they did, their new points stored and held until you forward them (stopped before any "
+                   "switch, nothing served changes)")
+APPLY_INTERRUPTED = (f"interrupted — {APPLY_KEEPS} (one cut short mid-switch is finished by the next change to "
+                     "the mirror), and the rest keep serving what they did; what arrived is stored — apply the "
+                     "bundle again to finish")
+
+
 def apply(src: str, root: list[str] | None = None, forward: list[str] | None = None,
           forward_all: bool = False, dry_run: bool = False, break_lock: bool = False, yes: bool = False,
           deploy: list[str] | None = None) -> int:
+    from mmw.commands.common import INTERRUPTED
+    applying = [False]                 # Ctrl-C while the bundle is being applied (not asked, not a dry run)
+    try:
+        return _apply(src, root, forward, forward_all, dry_run, break_lock, yes, deploy, applying)
+    except KeyboardInterrupt:
+        eprint(f"\n{APPLY_INTERRUPTED}" if applying[0] else "\nInterrupted.")
+        return INTERRUPTED
+
+
+def _apply(src: str, root: list[str] | None, forward: list[str] | None, forward_all: bool, dry_run: bool,
+           break_lock: bool, yes: bool, deploy: list[str] | None, applying: list[bool]) -> int:
     import sys
     from mmw.site.apply import ApplyError, MaybeUnmounted, apply_to_set
     from mmw.site.lock import LockHeld
@@ -102,16 +125,19 @@ def apply(src: str, root: list[str] | None = None, forward: list[str] | None = N
             from mmw.site import ops
             keys = {ops.on_repo(mset, ref)[1] for ref in forward}
         try:
+            applying[0] = not dry_run
             r = apply_to_set(mset, src, place=place, forward=keys, forward_all=forward_all, dry_run=dry_run,
                              deploy=set(deploy or ()),
                              apply_anyway=set(place.values()) if yes else None)
         except MaybeUnmounted as e:
+            applying[0] = False                     # refused before anything: asking, not applying
             eprint(str(e))
             if not sys.stdin.isatty() and not _interactive():
                 eprint("pass --yes to apply anyway (no terminal to ask on)")
                 return e.code
             if input("Apply anyway? [y/N] ").strip().lower() not in ("y", "yes"):
                 return e.code
+            applying[0] = not dry_run
             r = apply_to_set(mset, src, place=place, forward=keys, forward_all=forward_all, dry_run=dry_run,
                              deploy=set(deploy or ()),
                              apply_anyway=set(e.locations))

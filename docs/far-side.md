@@ -102,7 +102,13 @@ applied 20261031T101500Z
   manifest **before anything served changes**: a damaged, truncated or
   incomplete bundle leaves every root as it was — copy it again.
 - A hostname switches whole: all its repositories together, then the
-  next. Stop takes effect before the next hostname.
+  next. Stopping part-way keeps every repository already switched; the
+  rest keep serving what they did. Stop in the TUI is taken before the
+  next hostname and holds the rest, their new points stored, until you
+  forward them (`mmw site forward`, or **f**). Ctrl-C in `mmw site apply`
+  holds nothing — what arrived is stored, and applying the bundle again
+  finishes; a switch it cut short is finished by the next change to the
+  mirror. Stopped before any switch, nothing served has changed.
 - A root that isn't mounted holds back only its own hostnames, by name;
   the rest apply.
 - A point whose files aren't all here (the root missed an earlier bundle)
@@ -756,8 +762,10 @@ Applying from the TUI: in Bundles, pick the bundle (a `.tar` or a stage
 directory; the last five are remembered), review it — every repository it
 changes, ticked unless held; unticking one stores its new version and holds
 it — then Apply. It runs in Activity: the read rate and each repository
-switching; Stop takes effect before any repository switches. The end says
-what was done and what needs a person, such as recreating nginx.
+switching. Stop keeps every repository already switched; the rest keep
+serving what they did, their new points stored and held until you forward
+them. The end says what was done — what was switched, and what Stop held —
+and what needs a person, such as recreating nginx.
 
 ## One operator at a time
 

@@ -12,6 +12,7 @@ from textual.app import ComposeResult
 from textual.widgets import Label, SelectionList, Static
 from textual.widgets.selection_list import Selection
 
+from mmw.commands.site import APPLY_STOP_NOTE
 from mmw.core import disk_io
 from mmw.core.format import fmt_size
 from mmw.tui.ui.page import Page
@@ -188,7 +189,7 @@ class ApplyRun(RunView):
     then what was done and what needs a person."""
 
     TITLE = "Applying"
-    STOP_NOTE = "stopping keeps every repository already switched; the rest are stored and held"
+    STOP_NOTE = APPLY_STOP_NOTE
     UNCHANGED = "the mirror is unchanged"       # apply checks everything before changing anything
 
     def __init__(self, choice: ApplyChoice):
@@ -252,7 +253,14 @@ class ApplyRun(RunView):
                 n = len(suites)
                 self._state[repo] = f"{self._state.get(repo, 'unchanged')} · {n} suite{'s' * (n != 1)} refused"
         self.query_one("#run-repos", Static).update(self._repo_lines())
-        lines = [f"[b $success]✓ applied {result.created}[/]", *map(escape_markup, result.lines)]
+        if result.stopped:
+            n = len(result.stopped)
+            lines = [f"[b $warning]◐ stopped part-way through {result.created}: {len(result.updated)} switched; "
+                     f"{n} repositor{'y' if n == 1 else 'ies'} not switched — stored and held, still serving "
+                     "what they did (forward them, f in Repositories, to serve the new points)[/]"]
+        else:
+            lines = [f"[b $success]✓ applied {result.created}[/]"]
+        lines += map(escape_markup, result.lines)
         lines += [f"[b $warning]! {escape_markup(a)}[/]" for a in result.actions]
         for name, verb, cmds in steps:
             lines.append(f"[b $warning]! {verb} nginx in {escape_markup(name)} on the serving host:[/]")

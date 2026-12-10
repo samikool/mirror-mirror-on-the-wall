@@ -12,7 +12,8 @@ class StartPage(Page):
     TITLE = "mmw · far side"
     HELP = ("Apply a bundle: pick the .tar (or stage folder), then choose where each hostname goes —\n"
             "an empty folder becomes a new root. Open a mirror: a folder that already holds one.\n"
-            "Upgrade an older mirror: adopt an apply.py or copied published tree in place.")
+            "Adopt a mirror you have: make a mirror folder you have (apply.py, a published tree,\n"
+            "apt-mirror, debmirror, rsync…) an mmw mirror in place — no bundle needed.")
 
     def __init__(self):
         super().__init__()
@@ -25,8 +26,8 @@ class StartPage(Page):
         yield Static("[dim]  first time: pick the bundle, then choose the folder(s) it goes in[/]")
         yield Button("Open a mirror…", id="start-open")
         yield Static("[dim]  a folder that already holds a mirror[/]")
-        yield Button("Upgrade an older mirror…", id="start-upgrade")
-        yield Static("[dim]  an apply.py mirror or a copied published tree; use the files already here[/]")
+        yield Button("Adopt a mirror you have…", id="start-upgrade")
+        yield Static("[dim]  a mirror folder you already have — any APT mirror; its files stay where they are[/]")
         yield Static("", id="start-note")
         recent = recents.known()
         yield Static("Recent: " + (", ".join(recent) if recent else "none"), id="start-recent", markup=False)
@@ -94,7 +95,7 @@ class StartPage(Page):
             if path not in self._suggested:
                 self._suggested.append(path)
             self._note(f"{path} holds no mirror yet. For an apply.py mirror or copied published tree, "
-                       "choose Upgrade an older mirror…; for an empty folder, Apply a bundle….")
+                       "or one another tool keeps, choose Adopt a mirror you have…; for an empty folder, Apply a bundle….")
             return
         recents.remember(path)
         self.app.mset = _mset.open_set(set_id=info.set_id)

@@ -509,7 +509,7 @@ def adopt_tree(home: Path, tree: FoundTree, check: TreeCheck, *, repo: str | Non
     import json
 
     from mmw.core.publisher.manifest import now_stamp
-    from mmw.site.apply import write_root_nginx
+    from mmw.site.apply import generates_nginx, write_root_nginx
     from mmw.site.ops import _render, _reserve, _session
     from mmw.site.timeline import _reader, import_points
     from mmw.site.tracks import split_tracks
@@ -565,12 +565,13 @@ def adopt_tree(home: Path, tree: FoundTree, check: TreeCheck, *, repo: str | Non
             known = json.loads(db.get_meta("foreign_mirrors") or "{}")
             known[repo] = [unit.model_dump(mode="json")]
             db.set_meta("foreign_mirrors", json.dumps(known, sort_keys=True))
-            if db.get_meta("settings"):
+            if generates_nginx(db, roots):
                 write_root_nginx(db, roots)
         switched = _reserve(db, roots, repo)
         result.lines.extend(f"  {label}  {w}" for w in switched.warnings)
         _render(roots, db)
-        _note_original(db, tree.path, stamp, sorted(result.refused))
+        if Path(tree.path).resolve() != (Path(root_cfg.path) / base).resolve():
+            _note_original(db, tree.path, stamp, sorted(result.refused))   # in place: it is what's served
     return result
 
 

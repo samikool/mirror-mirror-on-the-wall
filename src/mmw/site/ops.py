@@ -1080,7 +1080,7 @@ def move_in(home: Path, key: str, info: dict) -> bool:
     """Record a moved repository's versions here (blobs already in the
     store), place its served version; whether nginx changed."""
     from mmw.core.publisher import replay_kind
-    from mmw.site.apply import place_served_file, write_root_nginx
+    from mmw.site.apply import generates_nginx, place_served_file, write_root_nginx
     from mmw.site.switch import PHASES, _base
     from mmw.core.served_tree import is_safe_path
     for files in [*(v["files"] for v in info["versions"]),
@@ -1126,7 +1126,7 @@ def move_in(home: Path, key: str, info: dict) -> bool:
         for rel, checksum in roots.network_files(db, roots.primary).items():   # keys, the nginx image
             if not disk_io.ops.exists(path / rel) and store.has(checksum):
                 place_served_file(store, path, rel, checksum, network=True)
-        changed = bool(roots.multi and db.get_meta("settings") and write_root_nginx(db, roots))
+        changed = bool(roots.multi and generates_nginx(db, roots) and write_root_nginx(db, roots))
         _render(roots, db)
         if info.get("layer"):
             from mmw.site.layers import site_layer_dir
@@ -1147,7 +1147,7 @@ def move_out_finish(home: Path, key: str, to: str, info: dict) -> bool:
     """The repository lives in `to` now: forget it here, keeping its served
     files until `tidy`; whether nginx changed."""
     import json
-    from mmw.site.apply import write_root_nginx
+    from mmw.site.apply import generates_nginx, write_root_nginx
     served = next((v for v in info["versions"] if v["number"] == info["serving"]), None)
     with _session(home) as (db, roots):
         paths = info.get("served_paths") or (sorted(rel for rel, _c, _s in served["files"]) if served else [])
@@ -1159,7 +1159,7 @@ def move_out_finish(home: Path, key: str, to: str, info: dict) -> bool:
             disk_io.ops.rmtree(folder)       # the layer lives in the new root now
         from mmw.site.dated import refresh
         refresh(db, roots)                   # its dated trees went with it
-        return bool(roots.multi and db.get_meta("settings") and write_root_nginx(db, roots))
+        return bool(roots.multi and generates_nginx(db, roots) and write_root_nginx(db, roots))
 
 
 def set_moving_in(home: Path, key: str, src: str) -> None:
@@ -1327,11 +1327,11 @@ def add_root(mset, location: str) -> str:
         from mmw.site.sshroot import empty_at, init_remote
         if not empty_at(location):
             raise ValueError(f"{location} isn't empty — pick an empty folder, or a new one")
-        init_remote(location, name=name, set_id=mset.set_id, network=mset.network)
+        init_remote(location, name=name, set_id=mset.set_id, network=mset.network or None)   # none yet: a bundle claims it
     else:
         if not could_become_root(Path(location)):
             raise ValueError(f"{location} isn't empty — pick an empty folder, or a new one")
-        init_root(Path(location).expanduser(), name=name, set_id=mset.set_id, network=mset.network)
+        init_root(Path(location).expanduser(), name=name, set_id=mset.set_id, network=mset.network or None)   # none yet: a bundle claims it
     recents.remember(location)       # first: a failure below is finished by adding it again
     _list_member(mset, root_at(location))
     return f"new root {name} at {location} — move repositories into it, or place new hostnames on it"

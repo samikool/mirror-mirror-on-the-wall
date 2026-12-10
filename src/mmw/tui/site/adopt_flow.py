@@ -72,20 +72,23 @@ class AdoptPage(Page):
         self._host = parse_location(root)[1] if root else None
         self._looked: AdoptChoice | None = None
         if root is None:
-            self.subtitle = "Upgrade an apply.py mirror or a copied published tree in place"
-            self.HELP = ("Choose the existing mirror folder. Its recorded manifest checks the files.\n"
-                         "Stop the old mirror/apply jobs first. Look checks the files; Adopt converts them.\n"
-                         "The served files stay where they are. No new transfer is needed.")
+            self.subtitle = "Make the mirror folder you have an mmw mirror, in place"
+            self.HELP = ("Choose the existing mirror folder: an apply.py mirror, a copied published tree,\n"
+                         "or one another tool keeps (apt-mirror, debmirror, rsync). It becomes this machine's\n"
+                         "mirror: the files stay where they are, served as they are — no bundle needed.\n"
+                         "A tree under its host (…/deb.debian.org/debian) is served there; else say where.\n"
+                         "Stop what writes to it first. Look checks the files; Adopt converts them.")
 
     def compose_body(self) -> ComposeResult:
         yield Form(
             TextField(f"Folder on {self._host}" if self._host else "Folder", "", id="adopt-path",
                       placeholder="where the trees are: /srv/www"),
-            *([TextField("Served at", "", id="adopt-as", placeholder="HOST/PATH, for a repository new here"),
-               TextField("Key file", "", id="adopt-key", placeholder="upstream's public key (else this mirror's keys)"),
-               ToggleField("Adopt unverified", False, id="adopt-unverified",
-                           hint="Without a key: adopted, marked 'signature not checked'")]
-              if self._root is not None else [ToggleField('Clear a stale lock', False, id='adopt-break-lock',
+            TextField("Served at", "", id="adopt-as",
+                      placeholder="HOST/PATH, for a repository new here (a tree under its host: there)"),
+            TextField("Key file", "", id="adopt-key", placeholder="upstream's public key (else this mirror's keys)"),
+            ToggleField("Adopt unverified", False, id="adopt-unverified",
+                        hint="Without a key: adopted, marked 'signature not checked'"),
+            *([] if self._root is not None else [ToggleField('Clear a stale lock', False, id='adopt-break-lock',
                   hint='Only if the previous mmw process is gone. Look never clears the lock.')]))
         yield Static("", id="adopt-report")
 

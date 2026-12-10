@@ -96,7 +96,7 @@ an mmw root where it stands (every file checked against its
 `.mmw/manifest.jsonl`; nothing served changes), and the network's next
 bundle names its repositories. See [far-side.md](far-side.md#a-far-side-applypy-manages).
 
-In the far-side TUI's first screen, choose **Upgrade an older mirror…**, select
+In the far-side TUI's first screen, choose **Adopt a mirror you have…**, select
 the existing folder, then **Look** and **Adopt**. This uses the same in-place
 conversion as the CLI. Close the result to open the converted mirror and its
 points; no replacement transfer is needed.
@@ -115,7 +115,10 @@ left a lock, select **Clear a stale lock** only after confirming it is gone
 
 ## A tree mmw didn't make
 
-An APT mirror kept by other tools (apt-mirror, debmirror, rsync):
+An APT mirror kept by other tools (apt-mirror, debmirror, rsync) becomes an
+mmw mirror where it is, with no bundle: `mmw site adopt /srv/mirror --yes`
+(see [far-side.md](far-side.md#the-mirror-you-have-becomes-an-mmw-mirror-in-place)).
+Checking it first:
 
 ```bash
 mmw site adopt /srv/mirror --as deb.debian.org/debian --key debian-archive.gpg --dry-run

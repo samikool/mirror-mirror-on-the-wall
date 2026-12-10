@@ -156,7 +156,7 @@ def _pre_root(verb: str, path: str, args: list[str], stdout) -> int:
             _emit(stdout, {"empty": could_become_root(Path(path))})
         elif verb == "init":
             name, set_id, network = args
-            init_root(Path(path), name=name, set_id=set_id, network=network)
+            init_root(Path(path), name=name, set_id=set_id, network=network or None)
             _emit(stdout, {"ok": True})
         else:
             from mmw.site.space import real_free

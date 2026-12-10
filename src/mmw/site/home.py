@@ -212,7 +212,7 @@ def could_become_root(path: Path) -> bool:
     return {p.name for p in Path(path).iterdir()} <= {"lost+found"}
 
 
-def init_root(root: Path, *, name: str, set_id: str, network: str, serve_path: Path | None = None) -> Path:
+def init_root(root: Path, *, name: str, set_id: str, network: str | None, serve_path: Path | None = None) -> Path:
     """Make `root` a root of set `set_id`; its home. A root of another set is refused."""
     home = root_home(root)
     if disk_io.ops.exists(home / SETTINGS):

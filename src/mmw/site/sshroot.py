@@ -62,9 +62,9 @@ def remote_info(location: str) -> dict | None:
     return info
 
 
-def init_remote(location: str, *, name: str, set_id: str, network: str) -> None:
+def init_remote(location: str, *, name: str, set_id: str, network: str | None) -> None:
     _kind, host, path = ssh.parse_location(location)
-    _call(host, "init", path, name, set_id, network)
+    _call(host, "init", path, name, set_id, network or "")      # "": none yet
 
 
 def empty_at(location: str) -> bool:

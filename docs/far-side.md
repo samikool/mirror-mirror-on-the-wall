@@ -314,8 +314,46 @@ works on a root reached over ssh too (the far root's own key signs).
 
 ## Adopting existing trees
 
-APT mirrors made before mmw — rsync'd, debmirror'd, copied off a drive —
-can be taken over without downloading anything again:
+APT mirrors made before mmw — apt-mirror'd, rsync'd, debmirror'd, copied
+off a drive — can be taken over without downloading anything again, and
+without a bundle.
+
+### The mirror you have becomes an mmw mirror, in place
+
+On a machine with no mirror yet, point adopt at the mirror folder:
+
+```bash
+mmw site adopt /srv/mirror --dry-run     # what's there, checked; nothing written
+mmw site adopt /srv/mirror --yes         # /srv/mirror is now an mmw mirror
+```
+
+```
+Found 1 tree of Debian bookworm:
+  /srv/mirror/deb.debian.org/debian  bookworm 2026-11-30
+→ a new repository served at https://deb.debian.org/debian/ (…) — in place, served where it is
+/srv/mirror is now an mmw mirror (no network yet: the first bundle applied here claims it)
+/srv/mirror is served where it is — nothing was moved or copied
+```
+
+- A tree kept under its host (`/srv/mirror/deb.debian.org/debian`, as
+  apt-mirror lays them out) is served at that host and path, where it
+  already is: the files stay put, linked into the store beside them. A tree
+  that isn't under a host name needs `--as HOST/PATH`; it is then linked
+  into `/srv/mirror/HOST/PATH` (hardlinks — no extra space).
+- mmw writes the mirror's `nginx/` (`mirror.conf`, `compose.yaml`) for the
+  hosts adopted; `mmw site ca make` and `mmw site certs` turn HTTPS on.
+  Everything in `mmw site` — status, history, serve, hold, clean, verify,
+  signing keys, local packages, sending history with `mmw site bundle` —
+  works on it from then on. No bundle is ever needed.
+- The mirror belongs to no network until a bundle is applied there: that
+  bundle's network claims it, and its repositories join the ones adopted
+  (matched by content).
+- In the TUI's first screen: **Adopt a mirror you have…**, the folder,
+  **Look**, **Adopt**.
+- A tree served in place is never offered by `mmw site adopted --remove`:
+  it is what's served.
+
+### Into a mirror you already have
 
 ```bash
 mmw site adopt /srv/www --as deb.debian.org/debian --dry-run   # what's there, checked

@@ -201,7 +201,8 @@ def open_root(path: str, install: Path | None = None) -> int:
             _set(Path(path))
         except _ERRORS as e:
             return _fail(e)
-    print(f"opened {found.info.name} — a root of {found.info.network}")
+    from mmw.site.mset import network_name
+    print(f"opened {found.info.name} — a root of {network_name(found.info.network)}")
     return 0
 
 
@@ -210,7 +211,8 @@ def roots(root: Path | None = None) -> int:
         mset = _set(root)
     except _ERRORS as e:
         return _fail(e)
-    print(f"{mset.network}:")
+    from mmw.site.mset import network_name
+    print(f"{network_name(mset.network)}:")
     for r in mset.roots:
         hosts = ", ".join(sorted(r.hostnames())) or "no hostnames yet"
         print(f"  {r.info.name:<12} {r.info.location}  {hosts}")
@@ -1154,22 +1156,31 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
         err(f"no APT trees under {path} (an archive root has dists/*/Release, or a Release beside Packages)")
         return 1
     try:
-        mset = _set(root, break_lock)
-        if repo is not None:
-            target, repo_key = mset.root_for_repo(repo)
+        new_at = _new_mirror_at(Path(path), root, repo)
+        if new_at is not None:                 # no mirror yet: the folder becomes one, in place
+            mset, target, repo_key, root_dir = None, None, None, new_at
         else:
-            target, repo_key = mset.roots[0], None
+            mset = _set(root, break_lock)
+            if repo is not None:
+                target, repo_key = mset.root_for_repo(repo)
+            else:
+                target, repo_key = mset.roots[0], None
+            root_dir = target.info.path
     except _ERRORS as e:
         return (err(str(e).strip("'\"")) or 1)
-    if not target.is_local:
+    if target is not None and not target.is_local:
         err(f"{target.info.name} is over ssh — run mmw site adopt on that machine")
         return 1
+
+    def in_place(t, base: str) -> bool:
+        """The tree is where the root serves `base`: served as it lies."""
+        return Path(t.path).resolve() == (Path(root_dir) / base).resolve()
 
     groups: dict[tuple, list] = {}
     for t in trees:
         groups.setdefault(t.identity(), []).append(t)
     dest: dict[tuple, tuple] = {}         # identity → (repo key, label, base, the root it goes to)
-    candidates = [r for r in mset.roots if r.is_local] if repo is None else [target]
+    candidates = [] if mset is None else [r for r in mset.roots if r.is_local] if repo is None else [target]
     for ident, members in groups.items():
         match, match_root = None, target
         for r in candidates:                        # a suite already here, in any root of the set
@@ -1178,24 +1189,27 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
                 match_root = r
                 break
         origin, _label, name = ident
+        members = sorted(members, key=lambda t: min(x.date for x in t.tracks))
         say(f"Found {len(members)} tree{'s' if len(members) > 1 else ''} of {origin or '?'} {name or '?'}:")
-        for t in sorted(members, key=lambda t: min(x.date for x in t.tracks)):
+        for t in members:
             suites = ", ".join(f"{x.dir.rsplit('/', 1)[-1] or name} {day(x.date)}" for x in t.tracks)
             say(f"  {t.path}  {suites}")
+        base = as_base.strip("/") if as_base else _served_as(members[-1].path, root_dir)
+        where = " — in place, served where it is" if base and in_place(members[-1], base) else ""
         if match is not None:
             dest[ident] = (*match, match_root)
             say(f"→ {match[1]} (already here, at {match[2]})")
-        elif as_base:
-            base = as_base.strip("/")
+        elif base:
             dest[ident] = (None, origin or base, base, target)
-            say(f"→ a new repository served at https://{base}/ ({new_repo_key(base)})")
+            say(f"→ a new repository served at https://{base}/ ({new_repo_key(base)}){where}")
         else:
             err(f"{origin} {name} is new here — say where it is served: --as HOST/PATH "
-                   "(e.g. --as deb.debian.org/debian)")
+                   "(e.g. --as deb.debian.org/debian); a tree kept under its host "
+                   "(…/deb.debian.org/debian) is served where it is")
             return 1
 
     with tempfile.TemporaryDirectory() as tmp:
-        keys = [key_bytes] if key_bytes is not None else target.network_keys()
+        keys = [key_bytes] if key_bytes is not None else target.network_keys() if target is not None else []
         keyring = keyring_from(keys, Path(tmp) / "keys.gpg") if keys else None
         if keyring is None and not unverified:
             if not (sys.stdin.isatty() and not yes):
@@ -1243,9 +1257,17 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
                 return 1
             if input("Adopt them? [y/N] ").strip().lower() not in ("y", "yes"):
                 return 1
-        adopted = 0
+        if new_at is not None:
+            try:
+                into_new = _make_mirror(new_at, break_lock)
+            except _ERRORS as e:
+                return (err(str(e).strip("'\"")) or 1)
+            say(f"{new_at} is now an mmw mirror (no network yet: the first bundle applied here claims it)")
+            dest = {k: (*v[:3], into_new) for k, v in dest.items()}
+        adopted, moved = 0, False
         for t, check in checked:
             key_here, label, base, into = dest[t.identity()]
+            moved = moved or not in_place(t, base)
             try:
                 r = into.adopt_tree(t, check, repo=key_here, label=label, base=base,
                                     progress=hashing(t.path))
@@ -1265,8 +1287,52 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
                 say(f"  {r.label}  {suite} stored incomplete: {n} file(s) missing")
             if r.unverified:
                 say(f"  {r.label}  signature not checked: {', '.join(r.unverified)}")
-    say(f"{path} was not changed — remove the adopted trees yourself once you're satisfied")
+    if moved:
+        say(f"{path} was not changed — remove the adopted trees yourself once you're satisfied "
+            "(not the ones served in place)")
+    elif adopted:
+        say(f"{path} is served where it is — nothing was moved or copied")
     return 0 if adopted else 1
+
+
+def _new_mirror_at(path: Path, root: Path | None, repo: str | None) -> Path | None:
+    """Where adopting makes a new mirror, or None: into the one there is.
+    With no mirror opened on this machine, the folder adopted from becomes
+    one (or --root, a folder that holds no mirror yet)."""
+    from mmw.site.mset import NoMirror, open_set, root_at
+    if root is not None:
+        if root_at(str(root)) is not None:
+            return None
+        if repo is not None:
+            raise FileNotFoundError(f"no mirror at {root}")
+        return Path(root).expanduser().resolve()
+    if repo is not None:
+        return None
+    try:
+        open_set()
+    except NoMirror:
+        return Path(path).expanduser().resolve()
+    return None
+
+
+def _served_as(tree: Path, root_dir: Path) -> str | None:
+    """A tree kept under its host in the root (ROOT/deb.debian.org/debian,
+    as apt-mirror lays them out): served there. None: say where (--as)."""
+    try:
+        rel = Path(tree).resolve().relative_to(Path(root_dir).resolve()).as_posix()
+    except ValueError:
+        return None
+    host = rel.split("/", 1)[0]
+    return rel if rel != "." and "." in host.strip(".") else None
+
+
+def _make_mirror(at: Path, break_lock: bool = False):
+    """A new mirror at `at`, of no network yet, opened here: its root."""
+    from mmw.site import home as H
+    from mmw.site import recents
+    H.init_root(at, name="main", set_id=H.new_set_id(), network=None)
+    recents.remember(str(at))
+    return _set(at, break_lock).roots[0]
 
 
 def check_signatures(root: Path | None = None, key: Path | None = None, break_lock: bool = False) -> int:

@@ -23,7 +23,7 @@ from mmw.core.served_tree import (
 )
 from mmw.site import ops
 from mmw.site.db import SiteDB
-from mmw.site.home import lag_words, load_site
+from mmw.site.home import lag_words, load_site, save_settings
 from mmw.site.lock import SiteLock
 from mmw.site.reader import SourceError, open_source
 from mmw.site.store import ChecksumMismatch, Store
@@ -309,7 +309,7 @@ class RootApply:
             # Only this network's own selection can apply its network files,
             # settings and keys. Any selection can record repository presence.
             self.points_bundle = True
-            self.selection = bool(header.selection) and header.network == self.settings.network
+            self.selection = bool(header.selection) and self.settings.network in (None, header.network)
             if not self.selection:
                 self.network_files = False
             rows5 = _points_rows(self.manifest_path)
@@ -510,13 +510,17 @@ class RootApply:
                     result.lines.append(f'  {rel}: new network files installed; obsolete file could not be removed ({exc})')
         if header.settings and self.network_files:
             db.set_meta("settings", header.settings)
+        if not self.settings.network and not self.foreign and self.network_files and header.network:
+            # A mirror made by adopting what was here: its first bundle claims it.
+            self.settings = self.settings.model_copy(update={"network": header.network})
+            save_settings(self.home, self.settings)
         if self.foreign_mirrors:
             known = json.loads(db.get_meta("foreign_mirrors") or "{}")
             known.update(self.foreign_mirrors)
             db.set_meta("foreign_mirrors", json.dumps(known, sort_keys=True))
         # One root, the bundle's own nginx — until another network's
         # repository is deployed here: then nginx is generated, as for several.
-        if (roots.multi or db.get_meta("foreign_mirrors")) and db.get_meta("settings"):
+        if generates_nginx(db, roots):
             result.network_changed = write_root_nginx(db, roots) or result.network_changed
         for name, data in sorted(self.tls.items() if not self.points_bundle or self.selection else ()):
             _install_tls(str(root), name, io.BytesIO(data))
@@ -990,6 +994,15 @@ def _served_by_track(db, state) -> dict:
     return out
 
 
+def generates_nginx(db, roots: Roots) -> bool:
+    """Whether mmw writes this site's nginx itself: several roots, another
+    network's repositories here, or no bundle's nginx at all (a mirror made
+    by adopting what was there) — else the bundle's own nginx serves."""
+    if not db.get_meta("settings"):
+        return not any(p.startswith("nginx/") for p in db.network_files())
+    return bool(roots.multi or db.get_meta("foreign_mirrors"))
+
+
 def write_root_nginx(db, roots: Roots) -> bool:
     """Generate every root's nginx for the repositories placed there; whether
     any of it changed."""
@@ -1269,7 +1282,7 @@ def plan_set_apply(mset, src: str, deploy: set[str] | None = None) -> SetApplyPl
         header, rows = iter_manifest_sized(scratch)
         rows = list(rows)
         claimable: set[str] = set()
-        foreign = mset is not None and header.network != mset.network
+        foreign = mset is not None and bool(mset.network) and header.network != mset.network   # none yet: claimed
         if mset is not None:
             from mmw.site import identity
             same = identity.match(identity.known_from_set(mset), header, foreign=foreign)
@@ -1493,7 +1506,7 @@ def apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_run
         # out for this mirror: one it doesn't name is junk, never "not mirrored here".
         named = {blob_member(c) for _p, c, _r, _s in rows} if header.format == 3 else None
         claimable: set[str] = set()
-        foreign = mset is not None and header.network != mset.network
+        foreign = mset is not None and bool(mset.network) and header.network != mset.network   # none yet: claimed
         if mset is not None:
             from mmw.site import identity
             same = identity.match(identity.known_from_set(mset), header, foreign=foreign)
@@ -1540,7 +1553,7 @@ def apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_run
             if r is not None and r.info.set_id is None:
                 raise ApplyError(5, f"{loc} was made before mirrors described themselves (a v1 site) — "
                                     "apply to a new folder instead")
-            if r is not None and r.info.network != network:
+            if r is not None and r.info.network not in (None, network):   # none yet: this bundle claims it
                 raise ApplyError(5, f"{loc} holds the mirror of network {r.info.network!r}, not "
                                     f"{network!r} — pick another root")
             if r is not None and r.info.set_id != set_id:

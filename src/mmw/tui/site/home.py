@@ -907,7 +907,7 @@ class SiteHomePage(Page):
                              "keep it off the mirror", new=True),
                 lambda path: path and self.app.push_screen(
                     PassphrasePage("Protect the new CA's key", "Make CA", optional=True),
-                    lambda pw: pw is not None and self.make_ca(path, f"{self.app.mset.network} mmw CA",
+                    lambda pw: pw is not None and self.make_ca(path, f"{self.app.mset.network} mmw CA" if self.app.mset.network else "mmw mirror CA",
                                                                pw.encode() or None)))
         elif how == "load":
             self.app.push_screen(

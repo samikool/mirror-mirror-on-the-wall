@@ -15,7 +15,8 @@ class SiteApp(UpdateOffers, ThemedApp):
 
     def _titles(self) -> None:
         m = self.mset
-        self.title = f"mmw · {m.network} (far side)" if m else "mmw (far side)"
+        from mmw.site.mset import network_name
+        self.title = f"mmw · {network_name(m.network)} (far side)" if m else "mmw (far side)"
         if m is None:
             self.sub_title = "no mirror opened yet"
         else:

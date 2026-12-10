@@ -440,6 +440,16 @@ def root_at(location: str):
     return LocalRoot(info)
 
 
+def network_name(network: str | None) -> str:
+    """A network to name to the user: a mirror made by adopting has none
+    until its first bundle claims it."""
+    return network or "no network yet"
+
+
+class NoMirror(LookupError):
+    """This machine has opened no mirror yet."""
+
+
 def open_set(locations: list[str] | None = None, set_id: str | None = None) -> MirrorSet:
     """The set the given (default: recent) locations hold. More than one set
     and no `set_id` is an error that names them. An ssh root that can't be
@@ -473,7 +483,8 @@ def open_set(locations: list[str] | None = None, set_id: str | None = None) -> M
         raise LookupError(f"{v1[0]} was made before mirrors described themselves (a v1 site) — start it again: "
                           "mmw site apply BUNDLE --root '*'=NEWPATH")
     if not groups:
-        raise LookupError("no mirror opened on this machine yet — mmw site open ROOT, or apply a bundle")
+        raise NoMirror("no mirror opened on this machine yet — mmw site open ROOT, apply a bundle, "
+                       "or make a mirror folder you have one: mmw site adopt PATH")
     if len(groups) > 1:
         raise ValueError("this machine has opened more than one mirror — name one with --root: " + "; ".join(
             f"{roots[0].info.network} ({', '.join(r.info.location for r in roots)})" for roots in groups.values()))

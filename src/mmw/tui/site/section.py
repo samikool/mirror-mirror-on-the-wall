@@ -11,6 +11,10 @@ class SiteSection(Page):
     """A far-side section root. `reload()` re-reads what it shows."""
 
     NO_MIRROR = "No mirror on this machine yet — adopt the mirror you have, or apply a bundle, in Repositories."
+    OPEN_HOW = "mount it, then open it in Mirror (r)"     # a root missing for no known reason
+    NO_ROOT = "No root of this mirror can be reached:"
+    ROOTLESS = ("No root of this mirror can be reached — Mirror (3) says why; mount it, then open it there "
+                "(r), or start afresh in Repositories (1).")
 
     def _is_root(self) -> bool:
         return True                     # a section root: nothing to go back to (q quits)
@@ -48,6 +52,65 @@ class SiteSection(Page):
 
     def first_load(self) -> None:
         self.reload()
+
+    # ── a root gone ─────────────────────────────────────────────────────────
+
+    def missing_lines(self) -> list[str]:
+        """One line per root of the mirror that isn't here, and why — the
+        words Mirror's list and `mmw site roots` use."""
+        m = self.app.mset
+        return [f"{name} MISSING — {m.missing_hint(name, self.OPEN_HOW)}" for name in m.missing] if m else []
+
+    def no_roots(self) -> bool:
+        """A mirror is open, but none of its roots can be reached now."""
+        return self.app.mset is not None and not self.app.mset.roots
+
+    def _rootless(self) -> bool:
+        """For an action that needs a root: none reachable is said, and it stops."""
+        if self.no_roots():
+            self.set_status(self.ROOTLESS, "error")
+            return True
+        return False
+
+    def no_root_text(self) -> str:
+        return "\n".join([self.NO_ROOT, *self.missing_lines()])
+
+    # ── reading, and actions that need what it reads ────────────────────────
+
+    _gen = 0                    # each read's number: only the newest is shown
+    _reading = False
+    _then = None                # an action pressed while reading: run once it's read
+
+    def _begin_read(self) -> int:
+        self._reading = True
+        self._gen += 1
+        return self._gen
+
+    def _no_read(self) -> None:
+        """Nothing to read (no mirror): a read still in flight is never shown,
+        and nothing waits on it."""
+        self._gen += 1
+        self._reading, self._then = False, None
+
+    def _landed(self, gen: int):
+        """A read is back. None: an older one, landed after a newer began —
+        never shown. Else the action that waited for it (or a no-op), to run
+        once the read is shown."""
+        if gen != self._gen:
+            return None
+        self._reading = False
+        then, self._then = self._then, None
+        if then is not None and self.app.screen is not self:
+            then = None         # pressed here, but you've gone elsewhere since: it would open over that
+        return then or (lambda: None)
+
+    def _when_read(self, action) -> None:
+        """Run `action` now, or once the read in flight is back (it needs
+        what the read finds)."""
+        if self._reading:
+            self._then = action
+        else:
+            action()
 
     def reload(self) -> None:
         """On the first visit, on each switch back to it, and when the mirror changes."""

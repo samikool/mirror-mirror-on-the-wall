@@ -3,6 +3,7 @@ opened, and where the CA is. Conveniences only — never the source of truth;
 deleting them loses nothing a root doesn't hold itself."""
 import json
 import os
+import threading
 from pathlib import Path
 
 from mmw.core import disk_io
@@ -21,9 +22,16 @@ def _read(name: str, default):
         return default
 
 
+# The TUI's sections re-read the mirror at once, each on its own thread, and
+# each notes what it saw: one writer at a time (an atomic write stages
+# through one temporary name per file, and a read-modify-write loses notes).
+_writing = threading.RLock()
+
+
 def _write(name: str, data) -> None:
-    disk_io.ops.mkdir(state_dir(), parents=True, exist_ok=True)
-    disk_io.ops.atomic_write(state_dir() / name, (json.dumps(data, indent=2) + "\n").encode())
+    with _writing:
+        disk_io.ops.mkdir(state_dir(), parents=True, exist_ok=True)
+        disk_io.ops.atomic_write(state_dir() / name, (json.dumps(data, indent=2) + "\n").encode())
 
 
 def known() -> list[str]:
@@ -33,11 +41,13 @@ def known() -> list[str]:
 
 
 def remember(location: str) -> None:
-    _write("roots.json", [location] + [x for x in known() if x != location])
+    with _writing:
+        _write("roots.json", [location] + [x for x in known() if x != location])
 
 
 def forget(location: str) -> None:
-    _write("roots.json", [x for x in known() if x != location])
+    with _writing:
+        _write("roots.json", [x for x in known() if x != location])
 
 
 def ca_paths() -> tuple[Path, Path] | None:
@@ -55,10 +65,11 @@ def set_ca_paths(cert: Path, key: Path) -> None:
 def seen(location: str, set_id: str, name: str) -> None:
     """What a location was last seen as — so a root that can't be reached
     now (an ssh host that's down) is still named as missing."""
-    got = _read("seen.json", {})
-    got = got if isinstance(got, dict) else {}
-    got[location] = {"set_id": set_id, "name": name}
-    _write("seen.json", got)
+    with _writing:
+        got = _read("seen.json", {})
+        got = got if isinstance(got, dict) else {}
+        got[location] = {"set_id": set_id, "name": name}
+        _write("seen.json", got)
 
 
 def last_seen(location: str) -> dict | None:

@@ -34,6 +34,7 @@ class CheckPointsPage(Page):
 
 class VerifyPickPage(Page):
     TITLE = 'Verify'
+    AUTO_FOCUS = '#btn-verify-served'      # the default: Enter verifies served files
 
     def compose_body(self) -> ComposeResult:
         yield Static('Choose what to check. Point checks include retained history.')

@@ -46,7 +46,8 @@ def offer_install(page, location: str, problem, then: Callable[[], None],
             ConfirmDialog(f"Install mmw on {host}?", f"{problem.reason}.",
                           confirm_label="Install", confirm_variant="primary", cancel_variant="default",
                           details=(f"pushes {tar.name} (from {tar.parent}) over this same ssh and runs its "
-                                   f"install.sh there, then carries on").replace("[", "\\[")),
+                                   f"install.sh there, in Activity; once it's in, what needed it carries on "
+                                   f"where you started it").replace("[", "\\[")),
             lambda ok: ok and install(tar))
 
     def picked(arch: str, tar: Path) -> None:
@@ -103,9 +104,10 @@ class InstallRun(RunView):
     def _done(self, _result) -> None:
         self.ok = True
         self.query_one("#run-done", Static).update(
-            f"[b $success]✓ mmw installed on {escape_markup(self._host)}[/] — Close carries on")
+            f"[b $success]✓ mmw installed on {escape_markup(self._host)}[/] — carrying on with what "
+            "needed it, where you started it")
         self.set_status("")
         self._finish()
 
     def close_value(self) -> bool:
-        return self.ok                      # installed: the action that needed it carries on
+        return self.ok                      # installed: the action that needed it carries on, now

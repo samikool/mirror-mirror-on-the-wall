@@ -480,7 +480,10 @@ mmw site apply oak.tar --root pypi.org=lnxp005:/data/mirror
   placing a bundle's hostnames) a machine without mmw, or with an older
   one, gets the offer instead: it finds `mmw-<version>-<arch>.tar` for
   that machine beside a recently applied bundle — or asks for one — and
-  installs it before carrying on. A host that can't be reached shows as
+  installs it as a job in Activity. As soon as it's in, the step that
+  needed it carries on where you started it (the root is added, the
+  mirror opened, the hostname placed) — no need to Close the job first.
+  A host that can't be reached shows as
   MISSING (*can't reach lnxp005*) and its hostnames are held back.
 
 ## HTTPS

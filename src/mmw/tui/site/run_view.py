@@ -52,6 +52,7 @@ class RunView(Vertical):
         self.finished = False
         self.succeeded = False
         self.running = False
+        self._failed_once = False               # a failure was said: it didn't succeed
         self._on_end = None                     # set by Activity: told once, when the job ends
         self._total = total_bytes
         self._labels = dict(rows)
@@ -91,7 +92,11 @@ class RunView(Vertical):
             register("activity", self)
         if self.STOP_NOTE:
             self.set_status(self.STOP_NOTE)
-        self.started()
+        try:
+            self.started()
+        except Exception as e:  # noqa: BLE001 — it ends here, failed, and leaves nothing running
+            self._failed(f"didn't start: {e}")
+            return
         self._run()
 
     def started(self) -> None:
@@ -285,7 +290,7 @@ class RunView(Vertical):
     def _finish(self) -> None:
         self.finished = True
         self.running = False
-        if not getattr(self, "_failed_once", False):
+        if not self._failed_once:
             self.succeeded = True
         unregister = getattr(self.app, "unregister_job", None)
         if unregister is not None:

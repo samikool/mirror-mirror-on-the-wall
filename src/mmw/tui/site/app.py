@@ -28,7 +28,10 @@ class SiteApp(SectionedApp):
 
     def __init__(self, mset):
         super().__init__()
+        import threading
         self.mset = mset
+        self._reads = threading.Lock()
+        self._read_began = self._read_kept = 0     # reopen()s begun, and the newest whose set was kept
         self._titles()
 
     def _titles(self) -> None:
@@ -40,20 +43,35 @@ class SiteApp(SectionedApp):
         else:
             here = ", ".join(r.info.name for r in m.roots)
             gone = [f"{n} ({m.missing_reason.get(n, 'missing')})" for n in m.missing]
-            self.sub_title = f"roots {here}" + (f" · missing {', '.join(gone)}" if gone else "")
+            self.sub_title = (f"roots {here}" if here else "no root reachable") + \
+                (f" · missing {', '.join(gone)}" if gone else "")
 
     def reopen(self) -> None:
         """Read the set again: an apply or a move can add roots and hostnames.
         With none open yet, the one this machine has now, if any (a first
         adopt or apply made it)."""
-        from mmw.site.mset import open_set
-        if self.mset is not None:
-            self.mset = open_set(set_id=self.mset.set_id)
+        from mmw.site.mset import open_set, reread
+        # Sections re-read at once, on their own threads: one begun earlier
+        # (before a root went away) may end later. Only the newest begun is kept.
+        with self._reads:
+            self._read_began += 1
+            mine, before = self._read_began, self.mset
+        if before is not None:
+            got = reread(before)                    # every root gone: the same mirror, each root missing
+            if not got.roots:
+                try:
+                    got = open_set()                # started afresh meanwhile: the mirror made since
+                except (LookupError, ValueError):
+                    pass
         else:
             try:
-                self.mset = open_set()
+                got = open_set()
             except (LookupError, ValueError):
                 return                              # still none (or more than one: open one by name)
+        with self._reads:
+            if mine < self._read_kept:
+                return
+            self._read_kept, self.mset = mine, got
         self._titles()
 
     def mirror_changed(self) -> None:
@@ -77,8 +95,16 @@ class SiteApp(SectionedApp):
         self.register_job("activity", view)        # now, not once mounted: a second start is refused at once
 
         async def go() -> None:
-            await self.switch_mode("activity")
-            await self.section("activity").show(view, on_done)
+            try:
+                await self.switch_mode("activity")
+                await self.section("activity").show(view, on_done)
+            except Exception as e:  # noqa: BLE001 — it never started: nothing may stay running
+                self.unregister_job("activity", view)
+                activity = self.section("activity")
+                if activity is not None and activity.is_mounted:
+                    await activity.start_failed(view, str(e))
+                else:
+                    self.notify(f"{view.heading()} didn't start: {e}", severity="error")
         self.run_worker(go(), group="start-job", exit_on_error=False)
         return True
 

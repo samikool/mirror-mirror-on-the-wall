@@ -78,6 +78,9 @@ class ExportPage(Page):
 
     def on_mount(self) -> None:
         self._recheck()
+        # The first field: a known network, or a new one (a Select is focused
+        # once mounted, as ServeBundlePage's).
+        self.call_after_refresh(self.query_one("#export-known" if self._targets else "#export-target").focus)
 
     # ── what is chosen ───────────────────────────────────────────────────────
 

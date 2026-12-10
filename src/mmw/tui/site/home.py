@@ -198,7 +198,8 @@ class SiteHomePage(SiteSection):
 
     def _show_ways_in(self) -> None:
         """No mirror yet: the ways in, in place of the list."""
-        none = self.app.mset is None
+        # With no mirror, or none of its roots reachable (start afresh, as the CLI would).
+        none = self.app.mset is None or self.no_roots()
         self.query_one("#ways-in").display = none
         self.query_one("#site-split").display = not none
         if not none:
@@ -302,8 +303,14 @@ class SiteHomePage(SiteSection):
             t.add_row(card, key=s.repo, height=3)
         if keep is not None and keep in {s.repo for s in states}:
             t.move_cursor(row=t.get_row_index(keep))
+        rootless = self.app.mset is None or self.no_roots()     # a root gone, or back: ways in, or list
+        self.query_one("#ways-in").display = rootless
+        self.query_one("#site-split").display = not rootless
         if not states:
-            self.set_status("nothing applied yet — apply a bundle in Bundles (2)")
+            if self.no_roots():
+                self.set_status(self.ROOTLESS, "error")
+            else:
+                self.set_status("nothing applied yet — apply a bundle in Bundles (2)")
             self._show_history(None)
         else:
             if done:
@@ -896,6 +903,7 @@ class PassphrasePage(Page):
     `optional` (protecting a new CA), an empty one means none."""
 
     TITLE = "CA passphrase"
+    AUTO_FOCUS = "#ca-pass"
 
     def __init__(self, title: str = "CA passphrase", go: str = "Sign", optional: bool = False):
         super().__init__()
@@ -930,6 +938,7 @@ class CombinePage(Page):
     the Release mmw writes for them — said before anything is done."""
 
     TITLE = "Combine slices"
+    AUTO_FOCUS = "#combine-days"
 
     def __init__(self, label: str, suite: str, days: list[str], keys: list[str]):
         super().__init__()
@@ -991,6 +1000,11 @@ class ServeBundlePage(Page):
                    for stamp, label, n in self._bundles]
         yield Form(ChoiceField("Bundle", options, self._bundles[0][0], id="bundle-pick",
                                hint="A repository the bundle didn't change serves its version from before it."))
+
+    def on_mount(self) -> None:
+        # The choice first. Not AUTO_FOCUS: a Select focused before it has
+        # mounted its parts fails to.
+        self.call_after_refresh(self.query_one("#bundle-pick").focus)
 
     def compose_actions(self) -> ComposeResult:
         yield Button("Cancel", id="btn-bundle-cancel", compact=True)
@@ -1167,6 +1181,7 @@ class CaSetupPage(Page):
     mirror's existing one, or make one."""
 
     TITLE = "Certificates"
+    AUTO_FOCUS = "#btn-ca-load"            # the primary choice: Enter loads the CA you have
 
     def compose_body(self) -> ComposeResult:
         yield Static("HTTPS needs a CA to sign each root's certificate, and this machine has none yet.\n\n"
@@ -1252,6 +1267,9 @@ class MoveRootPage(Page):
                                self._current, id="move-root",
                                hint="Every kept version's files are copied there first; nothing is served "
                                     "from it until the copy is complete."))
+
+    def on_mount(self) -> None:
+        self.call_after_refresh(self.query_one("#move-root").focus)     # as ServeBundlePage's
 
     def compose_actions(self) -> ComposeResult:
         from mmw.tui.ui.widgets import Button

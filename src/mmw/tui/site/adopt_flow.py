@@ -60,6 +60,7 @@ class AdoptPage(Page):
     """Step 1: what to adopt, and how — Look shows what was found and checked."""
 
     TITLE = "Adopt existing trees"
+    AUTO_FOCUS = "#adopt-path"
     HELP = ("Takes over APT trees mmw didn't make: each is checked against its Release and\n"
             "indexes and linked into this mirror, its newest suite served. A suite this mirror\n"
             "already has joins it; a new one needs where it is served (deb.debian.org/debian).\n"

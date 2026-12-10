@@ -407,6 +407,12 @@ class MirrorSet:
     def names(self) -> list[str]:
         return [r.info.name for r in self.roots] + list(self.missing)
 
+    def missing_hint(self, name: str, open_how: str) -> str:
+        """Why the missing root `name` isn't here — or, when all that's known
+        is that it isn't open, `open_how` (the CLI's or the TUI's way to)."""
+        why = self.missing_reason.get(name, "")
+        return why if why and why != NOT_OPENED else open_how
+
     def owner(self, host: str) -> LocalRoot | None:
         for r in self.roots:
             if host in r.hostnames():
@@ -455,16 +461,18 @@ class NoMirror(LookupError):
     """This machine has opened no mirror yet."""
 
 
-def open_set(locations: list[str] | None = None, set_id: str | None = None) -> MirrorSet:
-    """The set the given (default: recent) locations hold. More than one set
-    and no `set_id` is an error that names them. An ssh root that can't be
-    reached is missing, with why."""
+NOT_OPENED = "not opened on this machine"
+
+
+def _scan(locations: list[str]):
+    """Each location's root, by set: (groups, v1 locations, unreachable —
+    set id → root name → why)."""
     from mmw.site import ssh
     groups: dict[str, list] = {}
     seen: set[tuple[str | None, str]] = set()
     v1: list[str] = []
-    unreachable: dict[str, dict[str, str]] = {}          # set id → root name → why
-    for loc in (recents.known() if locations is None else locations):
+    unreachable: dict[str, dict[str, str]] = {}
+    for loc in locations:
         try:
             root = root_at(loc)
         except (ssh.SshError, ssh.RemoteMmw) as e:
@@ -482,6 +490,18 @@ def open_set(locations: list[str] | None = None, set_id: str | None = None) -> M
             continue                                    # the same root by another path
         seen.add((info.set_id, info.name))
         groups.setdefault(info.set_id, []).append(root)
+    return groups, v1, unreachable
+
+
+def open_set(locations: list[str] | None = None, set_id: str | None = None) -> MirrorSet:
+    """The set the given (default: recent) locations hold. More than one set
+    and no `set_id` is an error that names them. An ssh root that can't be
+    reached is missing, with why."""
+    return _open(*_scan(recents.known() if locations is None else locations), set_id)
+
+
+def _open(groups, v1, unreachable, set_id: str | None) -> MirrorSet:
+    """`open_set`, from what `_scan` found."""
     if set_id is not None:
         groups = {k: v for k, v in groups.items() if k == set_id}
     if not groups and v1:
@@ -499,5 +519,21 @@ def open_set(locations: list[str] | None = None, set_id: str | None = None) -> M
         members += [m for m in r.info.members if m not in members]
     present = {r.info.name for r in roots}
     missing = [m for m in members if m not in present]
-    reasons = {m: unreachable.get(sid, {}).get(m, "not opened on this machine") for m in missing}
+    reasons = {m: unreachable.get(sid, {}).get(m, NOT_OPENED) for m in missing}
     return MirrorSet(sid, roots[0].info.network or "", roots, missing, reasons)
+
+
+def reread(mset: MirrorSet) -> MirrorSet:
+    """`mset` read again: an apply, an added root or a move changes it on
+    disk. With none of its roots reachable now (a drive unplugged, an ssh
+    host down), the same mirror with no roots, each missing and why — the
+    TUI keeps it open, and says so, until one is back."""
+    found = _scan(recents.known())                 # once: a dead ssh host costs a timeout each time
+    try:
+        return _open(*found, mset.set_id)
+    except NoMirror:
+        pass
+    why = found[2].get(mset.set_id, {})
+    names = mset.names()
+    return MirrorSet(mset.set_id, mset.network, [], names,
+                     {n: why.get(n) or mset.missing_reason.get(n) or NOT_OPENED for n in names})

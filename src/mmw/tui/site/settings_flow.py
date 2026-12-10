@@ -30,6 +30,7 @@ class SuiteSettingsPage(Page):
     serves; each left empty: the mirror's."""
 
     TITLE = "Suite settings"
+    AUTO_FOCUS = "#suite-keep"
 
     def __init__(self, label: str, suite: str, keep, site_keep, lag: str | None = None,
                  site_lag: str | None = None):
@@ -79,6 +80,7 @@ class CheckSignaturesPage(Page):
     """Which key checks the points adopted without one."""
 
     TITLE = "Check signatures"
+    AUTO_FOCUS = "#sig-key"
     HELP = ("Points adopted without a key are marked 'signature not checked'. Check them with\n"
             "upstream's public key — a file — or, left empty, with the keys this mirror serves.")
 
@@ -107,6 +109,7 @@ class AdoptedPage(Page):
     def __init__(self, rows: list[tuple[object, object]]):
         super().__init__()
         self._rows = rows                       # (root, Original)
+        self.AUTO_FOCUS = "#adopted-table" if rows else "#btn-adopted-close"
 
     def compose_body(self) -> ComposeResult:
         t = DataTable(cursor_type="row", zebra_stripes=True, id="adopted-table")

@@ -9,6 +9,7 @@ from textual.widgets import Static
 
 from mmw.tui.site.section import SiteSection
 
+
 def _now() -> str:
     return time.strftime("%H:%M")
 
@@ -25,8 +26,8 @@ class ActivitySection(SiteSection):
 
     def __init__(self):
         super().__init__()
-        self.view = None                                   # the running job, or the last one
-        self.done_log: list[tuple[str, str, bool]] = []          # (title, HH:MM, succeeded), this session
+        self.view = None                                    # the running job, or the last one
+        self.done_log: list[tuple[str, str, bool]] = []     # (title, HH:MM, succeeded), this session
 
     def compose_body(self) -> ComposeResult:
         yield Static(IDLE, id="activity-idle")
@@ -50,6 +51,17 @@ class ActivitySection(SiteSection):
         view._on_end = ended
         self.query_one("#activity-idle").display = False
         await self.query_one("#page-body").mount(view, before=self.query_one("#activity-log"))
+
+    async def start_failed(self, view, message: str) -> None:
+        """`view` never got going: logged as failed, said, and gone."""
+        if view.is_mounted:
+            await view.remove()
+        if self.view is view:
+            self.view = None
+        self.done_log.append((view.heading(), _now(), False))
+        self._render_log()
+        self.query_one("#activity-idle").display = True
+        self.set_status(f"{view.heading()} didn't start: {message}", "error")
 
     def close_view(self, view) -> None:
         """Close: the finished job goes; the idle line and the log stay."""

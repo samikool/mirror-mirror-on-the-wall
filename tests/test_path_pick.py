@@ -276,3 +276,18 @@ def test_late_tree_highlight_preserves_a_typed_file_path(tmp_path):
         return app.result
 
     assert asyncio.run(scenario()) == str(bundle)
+
+
+def test_on_mount_with_its_tree_gone_never_fails(tmp_path):
+    """A flow can dismiss the picker as it is pushed: its on_mount then runs
+    with the tree already removed, and must not raise (seen in CI:
+    NoMatches '#path-tree' on PathPickPage)."""
+    page = PathPickPage("Pick", start=str(tmp_path))
+
+    async def scenario():
+        app = _Harness(page)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _settle(pilot)
+            await page.query_one("#path-tree", DirectoryTree).remove()
+            page.on_mount()
+    asyncio.run(scenario())

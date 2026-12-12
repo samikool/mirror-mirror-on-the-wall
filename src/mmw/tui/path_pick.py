@@ -83,7 +83,9 @@ class PathPickPage(Page):
         yield Button("Use this", id="btn-use", variant="primary", compact=True)
 
     def on_mount(self) -> None:
-        self.query_one("#path-tree", DirectoryTree).focus()
+        # Dismissed before it mounted (a flow, a fast key): its tree is gone.
+        for tree in self.query("#path-tree").results(DirectoryTree):
+            tree.focus()
 
     # ── keeping the box and the tree in step ─────────────────────────────────
 

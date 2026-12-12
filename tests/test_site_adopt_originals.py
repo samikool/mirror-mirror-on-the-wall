@@ -15,7 +15,7 @@ def test_originals_are_listed_with_what_they_free(site, tmp_path):  # noqa: F811
     _adopt(home, src)
     (o,) = originals(home)
     assert o.path == src.resolve() and o.present
-    assert o.frees == 50                       # only the stray: everything adopted is linked into the store
+    assert o.frees == 0                        # the stray is adopted too: all of it is linked into the store
 
 
 def test_removing_one_keeps_serving(site, tmp_path):  # noqa: F811

@@ -7,7 +7,7 @@ import asyncio
 import hashlib
 
 import pytest
-from textual.widgets import Checkbox, Input
+from textual.widgets import Input
 from typer.testing import CliRunner
 
 from apt_tree import make_tree
@@ -106,7 +106,6 @@ def test_the_tui_start_screen_adopts_the_mirror_you_have(fresh):
             app.screen.query_one("#start-upgrade").press()
             await until(pilot, lambda: type(app.screen).__name__ == "AdoptPage" and app.screen.query("#adopt-path"))
             app.screen.query_one("#adopt-path", Input).value = str(fresh)
-            app.screen.query_one("#adopt-unverified", Checkbox).value = True
             app.screen.query_one("#btn-adopt-look").press()
             await until(pilot, lambda: "in place" in str(app.screen.query_one("#adopt-report").render()))
             assert not (fresh / ".mmw").exists()
@@ -136,3 +135,25 @@ def test_a_root_added_to_an_adopted_mirror_is_unclaimed_too(fresh, tmp_path):
     assert run("adopt", str(fresh), "--unverified", "--yes").exit_code == 0
     ops.add_root(open_set(), str(tmp_path / "more"))
     assert root_at(str(tmp_path / "more")).info.network is None
+
+
+def test_in_place_adopt_with_damage_changes_nothing_on_disk(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    mirror = tmp_path / "mirror"
+    tree = mirror / "deb.debian.org/debian"
+    make_tree(tree, extra={"pool/main/z/zed/zed_1_amd64.deb": b"nobody names me"})
+    bh = tree / "dists/bookworm/main/binary-amd64/by-hash/SHA256"
+    bh.mkdir(parents=True)
+    (bh / hashlib.sha256(b"unlisted").hexdigest()).write_bytes(b"unlisted")
+    (tree / "dists/bookworm/main/binary-amd64/Packages.gz").write_bytes(b"stale")
+    (tree / "dists/bookworm/InRelease").write_bytes(b"not a signed release")   # Release != InRelease
+    (tree / "dists/bookworm/Release.gpg").write_bytes(b"not a signature")
+
+    def fingerprint():
+        return {p.relative_to(tree).as_posix(): (p.read_bytes(), p.stat().st_mode, p.stat().st_mtime_ns)
+                for p in tree.rglob("*") if p.is_file() and ".mmw" not in p.relative_to(tree).parts
+                and not any(x.startswith("@") for x in p.relative_to(tree).parts)}
+    before = fingerprint()
+    r = run("adopt", str(mirror), "--unverified", "--yes")
+    assert r.exit_code == 0, r.output
+    assert fingerprint() == before

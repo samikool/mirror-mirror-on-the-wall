@@ -351,6 +351,10 @@ class SiteHomePage(SiteSection):
                 details["narrowing"] = root.narrowing(repo)
             except Exception:  # noqa: BLE001 — what it serves still shows
                 pass
+            try:
+                details["marks"] = root.marks(repo)
+            except Exception:  # noqa: BLE001 — what it serves still shows
+                pass
             layer_details = getattr(root, "layer_details", None)       # a local root's only
             if layer_details is not None:
                 details.update(layer_details(repo))
@@ -412,6 +416,7 @@ class SiteHomePage(SiteSection):
               if details.get("layer_hold") else []),
             "[dim]state[/]      " + held,
             *(f"[$mmw-warn]{_esc(line)}[/]" for line in details.get("narrowing", [])),
+            *(f"[$mmw-warn]{_esc(line)}[/]" for line in details.get("marks", [])),
             f"[dim]kept[/]       {len(kept)} point{'s' if len(kept) != 1 else ''} · {fmt_size(total)}"
             + (f" · old ones free {fmt_size(frees)}" if frees else ""),
             f"[dim]https[/]      {_esc(details.get('https', '—'))}",

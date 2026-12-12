@@ -66,24 +66,33 @@ def test_old_manifest_look_is_readonly_and_adopt_preserves_served_files(old_far)
         assert db.repo_states() and db.applied()[0][2] == 'adopted'
 
 
-@pytest.mark.parametrize('damage', ['changed', 'missing', 'symlink'])
+def test_a_changed_package_is_adopted_and_said(old_far):
+    dest = old_far
+    deb = dest / next(p for p in _tree(dest) if p.endswith('.deb'))
+    deb.write_bytes(b'wrong')
+    look = cli(dest, '--dry-run')
+    assert look.exit_code == 0 and 'differs' in look.output
+    adopted = cli(dest, '--yes')
+    assert adopted.exit_code == 0, adopted.output
+    assert 'differs' in adopted.output and H.root_home(dest).exists()
+    assert deb.read_bytes() == b'wrong'
+
+
+@pytest.mark.parametrize('damage', ['missing', 'symlink'])
 def test_look_and_adopt_reject_damaged_packages_before_initializing(old_far, damage, tmp_path):
     dest = old_far
     deb = dest / next(p for p in _tree(dest) if p.endswith('.deb'))
     body = deb.read_bytes()
-    if damage == 'changed':
-        deb.write_bytes(b'wrong')
-    else:
-        deb.unlink()
-        if damage == 'symlink':
-            outside = tmp_path / 'external.deb'
-            outside.write_bytes(body)
-            deb.symlink_to(outside)
+    deb.unlink()
+    if damage == 'symlink':
+        outside = tmp_path / 'external.deb'
+        outside.write_bytes(body)
+        deb.symlink_to(outside)
     before = fingerprint(dest)
     for args in [('--dry-run',), ('--yes',)]:
         result = cli(dest, *args)
         assert result.exit_code == 1, result.output
-        assert 'missing' in result.output or 'differs' in result.output
+        assert 'missing' in result.output
         assert not H.root_home(dest).exists()
         assert fingerprint(dest) == before
     if deb.is_symlink():
@@ -101,8 +110,10 @@ def test_same_size_change_with_restored_mtime_is_not_hidden_by_look_cache(old_fa
     deb.write_bytes(b'!' * stat.st_size)
     os.utime(deb, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     adopted = cli(dest, '--yes')
-    assert adopted.exit_code == 1 and 'differs' in adopted.output
-    assert not H.root_home(dest).exists()
+    assert adopted.exit_code == 0 and 'differs' in adopted.output
+    assert H.root_home(dest).exists()
+    with SiteDB(H.root_home(dest)) as db:
+        assert db.metas('unmatched:')
 
 
 @pytest.mark.parametrize('phase', ['init', 'ingest', 'points', 'render', 'archive', 'archived', 'journal'])
@@ -191,10 +202,9 @@ def test_bad_manifest_is_a_readable_cli_error_without_writes(far):  # noqa: F811
     assert fingerprint(dest) == before
 
 
-def test_tui_bad_look_cannot_adopt_then_can_repair_and_retry(old_far):
+def test_tui_look_says_what_differs_and_adopt_completes(old_far):
     dest = old_far
     deb = dest / next(p for p in _tree(dest) if p.endswith('.deb'))
-    body = deb.read_bytes()
     deb.write_bytes(b'wrong')
     async def run():
         tui = SiteApp(None)
@@ -205,14 +215,6 @@ def test_tui_bad_look_cannot_adopt_then_can_repair_and_retry(old_far):
             tui.screen.query_one('#adopt-path', Input).value = str(dest)
             tui.screen.query_one('#btn-adopt-look').press()
             await until(pilot, lambda: 'differs' in str(tui.screen.query_one('#adopt-report').render()))
-            tui.screen.query_one('#btn-adopt-go').press()
-            await pilot.pause()
-            assert type(tui.screen).__name__ == 'AdoptPage'
-            assert not H.root_home(dest).exists()
-            deb.write_bytes(body)
-            tui.screen.query_one('#btn-adopt-look').press()
-            await until(pilot, lambda: 'Checked ' in str(tui.screen.query_one('#adopt-report').render())
-                        and 'differs' not in str(tui.screen.query_one('#adopt-report').render()))
             tui.screen.query_one('#btn-adopt-go').press()
             await until(pilot, lambda: job_named(tui, 'AdoptRun') and job_view(tui).finished)
             assert job_view(tui).succeeded, str(job_view(tui).query_one('#run-done').render())

@@ -1,5 +1,6 @@
 """Adopting APT trees mmw didn't make: found, grouped by upstream identity,
 verified, and ingested as points on one repository's tracks."""
+import hashlib
 import os
 
 from mmw.site.adopt import find_trees
@@ -74,7 +75,7 @@ def test_bad_signature(upstream, tmp_path):
     (tree,) = find_trees(tmp_path / "t")
     check = check_tree(tree, _ring(upstream, tmp_path, "other"))
     assert check.signature["dists/bookworm"].startswith("bad")
-    assert "dists/bookworm" in check.refused
+    assert "dists/bookworm" not in check.refused
 
 
 def test_no_key_is_not_checked(upstream, tmp_path):
@@ -91,8 +92,9 @@ def test_missing_and_mismatched_files(tmp_path):
     (tree,) = find_trees(tmp_path / "t")
     check = check_tree(tree, None)
     assert check.missing == {"pool/main/g/gone/gone_1.0_amd64.deb": ["dists/bookworm"]}
-    assert check.mismatched == {"pool/main/h/hello/hello_1.0_amd64.deb": ["dists/bookworm"]}
-    assert "differs" in check.refused["dists/bookworm"]
+    rel = "pool/main/h/hello/hello_1.0_amd64.deb"
+    assert check.differs == {"dists/bookworm": {rel: hashlib.sha256(b"h" * 40).hexdigest()}}
+    assert rel in check.present and not check.refused
 
 
 def test_strays_by_kind(tmp_path):
@@ -167,14 +169,19 @@ def test_an_older_tree_does_not_move_serving(site, tmp_path):
     assert _served_release(root) == (new / "dists/bookworm/Release").read_bytes()
 
 
-def test_a_damaged_suite_alone_is_refused(site, tmp_path):
+def test_a_damaged_suite_is_adopted_and_marked(site, tmp_path):
     home, root = site
     src = make_tree(tmp_path / "t", suite="bookworm", packages={"a_1_amd64.deb": b"a" * 9})
     make_tree(tmp_path / "t", suite="trixie", packages={"b_1_amd64.deb": b"b" * 9})
     (src / "pool/main/b/b/b_1_amd64.deb").write_bytes(b"damaged")
     r = _adopt(home, src)
-    assert set(r.refused) == {"trixie"}
-    assert _served_release(root, "bookworm") and not (root / BASE / "dists/trixie").exists()
+    assert not r.refused and r.differs == {"trixie": 1}
+    assert _served_release(root, "bookworm") and (root / BASE / "dists/trixie").exists()
+    with SiteDB(home) as db:
+        (st,) = db.repo_states()
+        (t,) = [t for t in db.tracks(st.repo) if t.name.endswith("trixie")]
+        (point,) = db.points(t.id)
+        assert db.unmatched(point) == {f"{BASE}/pool/main/b/b/b_1_amd64.deb": hashlib.sha256(b"b" * 9).hexdigest()}
 
 
 def test_missing_files_store_it_incomplete(site, tmp_path):
@@ -224,26 +231,43 @@ def test_into_an_existing_repository(two_mirrors, tmp_path):  # noqa: F811
         assert len(db.points(track.id)) == 2 and db.repo_state(a).serving.id == serving
 
 
+def _day(home, repo):
+    from mmw.site.db import SiteDB
+    with SiteDB(home) as db:
+        (t,) = db.tracks(repo)
+        d = db.points(t.id)[0].date
+    return f"{d[:4]}-{d[4:6]}-{d[6:8]}"
+
+
 # ── checking signatures later ────────────────────────────────────────────────
 
 def test_a_key_added_later_clears_the_mark(site, tmp_path, upstream):
     from mmw.site.adopt import recheck_signatures
-    from mmw.site.ops import unverified
+    from mmw.site.ops import marks
     home, _root = site
     r = _adopt(home, make_tree(tmp_path / "t", sign_with=(upstream, "up")))          # no key yet
-    assert unverified(home, r.repo)
+    assert marks(home, r.repo) == [f"signature not checked: stable {_day(home, r.repo)}"]
     verdicts = recheck_signatures(home, _ring(upstream, tmp_path))
     assert [(v[1].split()[0], v[2]) for v in verdicts] == [("stable", "verified")]
-    assert unverified(home, r.repo) == []
+    assert marks(home, r.repo) == []
+
+
+def test_a_bad_signature_is_adopted_and_marked_bad(site, tmp_path, upstream):
+    home, _root = site
+    r = _adopt(home, make_tree(tmp_path / "t", sign_with=(upstream, "up")), keyring=_ring(upstream, tmp_path, "other"))
+    assert not r.refused and "bookworm" in r.signature_bad
+    with SiteDB(home) as db:
+        (v,) = db.metas("unverified:").values()
+    assert v.startswith("bad: ")
 
 
 def test_a_wrong_key_leaves_it(site, tmp_path, upstream):
     from mmw.site.adopt import recheck_signatures
-    from mmw.site.ops import unverified
+    from mmw.site.ops import marks
     home, _root = site
     r = _adopt(home, make_tree(tmp_path / "t", sign_with=(upstream, "up"), inrelease=False))
     (v,) = recheck_signatures(home, _ring(upstream, tmp_path, "other"))
-    assert v[2].startswith("bad") and unverified(home, r.repo)
+    assert v[2].startswith("bad") and marks(home, r.repo)
 
 
 def test_an_index_entry_with_md5_only_is_said(tmp_path):
@@ -289,7 +313,7 @@ def test_the_tuis_adopt_hears_how_far_hashing_has_got(site, tmp_path):
     home, root = site
     src = make_tree(tmp_path / "old")
     said = []
-    code, _lines = _run_adopt(str(root), AdoptChoice(str(src), BASE, None, True), dry_run=True, said=said.append)
+    code, _lines = _run_adopt(str(root), AdoptChoice(str(src), BASE, None), dry_run=True, said=said.append)
     assert code == 0 and said and "files done" in said[0]
 
 
@@ -301,7 +325,7 @@ def test_check_says_which_key_verified(upstream, tmp_path):
     assert check.signature == {"dists/bookworm": "verified"} and fpr in check.signed_by["dists/bookworm"]
 
 
-def test_a_by_hash_file_its_release_doesnt_list_is_not_adopted(tmp_path):
+def test_a_by_hash_file_its_release_doesnt_list_is_adopted(tmp_path):
     import hashlib
     root = make_tree(tmp_path / "t")
     ix = root / "dists/bookworm/main/binary-amd64/Packages"
@@ -315,7 +339,8 @@ def test_a_by_hash_file_its_release_doesnt_list_is_not_adopted(tmp_path):
     (tree,) = find_trees(root)
     check = check_tree(tree, None)
     rel = "dists/bookworm/main/binary-amd64/by-hash/SHA256/"
-    assert rel + listed in check.present and rel + unlisted not in check.present
+    assert rel + listed in check.present and rel + unlisted in check.present
+    assert not check.differs
     assert check.strays["unlisted"] == [rel + unlisted]
 
 
@@ -334,6 +359,8 @@ def test_an_installer_file_is_checked_against_its_sha256sums(tmp_path):
     (tree,) = find_trees(root)
     check = check_tree(tree, None)
     assert f"{images}/netboot.tar.gz" in check.present and f"{images}/mini.iso" in check.strays["damaged"]
+    assert f"{images}/mini.iso" in check.present
+    assert check.differs["dists/bookworm"] == {f"{images}/mini.iso": hashlib.sha256(b"the real one").hexdigest()}
 
 
 def test_a_check_keeps_promises_only_for_what_is_missing(tmp_path):
@@ -359,6 +386,7 @@ def test_md5_only_files_are_said_once_not_also_as_strays(tmp_path):
     check = check_tree(tree, None)
     assert check.unhashed == {"dists/bookworm": 1} and "pool/main/o/old/old_1.0_amd64.deb" not in \
         check.strays.get("pool", [])
+    assert "pool/main/o/old/old_1.0_amd64.deb" in check.present
 
 
 def test_sha256sums_with_binary_markers_and_spaces(tmp_path):
@@ -429,3 +457,124 @@ def test_a_shared_dated_tree_is_rebuilt_when_one_repository_leaves_it(site, tmp_
     assert (day / "dists/trixie/Release").is_file()
     ops.delete_point(home, "https://elsewhere.example/debian", "2026-11-01")
     assert (day / "dists/bookworm/Release").is_file() and not (day / "dists/trixie").exists()
+
+
+def _marks(home):
+    out = {}
+    with SiteDB(home) as db:
+        for st in db.repo_states():
+            for t in db.tracks(st.repo):
+                for p in db.points(t.id):
+                    out.update(db.unmatched(p))
+    return out
+
+
+def test_damaged_by_hash_and_installer_files_are_marked_with_what_they_promised(site, tmp_path):
+    home, _root = site
+    images = "dists/bookworm/main/installer-amd64/current/images"
+    bh = "dists/bookworm/main/binary-amd64/by-hash/SHA256/"
+    sums = (f"{hashlib.sha256(b'a netboot image').hexdigest()}  ./netboot.tar.gz\n"
+            f"{hashlib.sha256(b'the real one').hexdigest()}  ./mini.iso\n").encode()
+    junk_name = "0" * 64
+    root = make_tree(tmp_path / "t", extra={f"{images}/netboot.tar.gz": b"a netboot image",
+                                            f"{images}/mini.iso": b"a damaged image",
+                                            bh + junk_name: b"x"})
+    (root / images / "SHA256SUMS").write_bytes(sums)
+    release = root / "dists/bookworm/Release"
+    release.write_text(release.read_text() + f" {hashlib.sha256(sums).hexdigest()} {len(sums)} "
+                       "main/installer-amd64/current/images/SHA256SUMS\n")
+    r = _adopt(home, root)
+    assert not r.refused and r.differs == {"bookworm": 2}
+    assert _marks(home) == {f"{BASE}/{images}/mini.iso": hashlib.sha256(b"the real one").hexdigest(),
+                            f"{BASE}/{bh}{junk_name}": junk_name}
+
+
+def test_a_clean_copy_repairs_an_adopted_point(site, tmp_path):
+    from mmw.site.ops import verify_points
+    home, _root = site
+    src = make_tree(tmp_path / "t")
+    pk = src / "dists/bookworm/main/binary-amd64/Packages.gz"
+    clean = pk.read_bytes()
+    pk.write_bytes(b"stale" + clean[5:])
+    r = _adopt(home, src)
+    assert r.differs == {"bookworm": 1} and len(_marks(home)) == 1
+    pk.write_bytes(clean)
+    again = _adopt(home, src, repo=r.repo)
+    assert any("repaired" in ln for ln in again.lines), again.lines
+    assert _marks(home) == {} and again.differs == {}
+    assert verify_points(home) == []
+
+
+def _damaged(home, tmp_path):
+    src = make_tree(tmp_path / "t")
+    pk = src / "dists/bookworm/main/binary-amd64/Packages.gz"
+    clean = pk.read_bytes()
+    pk.write_bytes(b"stale" + clean[5:])
+    r = _adopt(home, src)
+    with SiteDB(home) as db:
+        (t,) = [t for t in db.tracks(r.repo) if t.name.endswith("dists/bookworm")]
+        point = db.points(t.id)[0]
+        (path, promised), = db.unmatched(point).items()
+        tid = t.id
+    return r, tid, path, promised
+
+
+def _draft_at(home, tid, base, path_in_base, cs, new_base):
+    from mmw.core.repos import rebase_files
+    from mmw.site.tracks import PointDraft
+    with SiteDB(home) as db:
+        point = db.points(tid)[0]
+        files = rebase_files(db.point_files(point.id), BASE, new_base)
+        files[rebase_files({path_in_base: cs}, BASE, new_base).popitem()[0]] = cs
+        return PointDraft(db.track(tid).name, point.ident, point.date, {}, files), point
+
+
+def test_a_rebase_carries_the_marks_and_a_clean_copy_then_repairs(site, tmp_path):
+    home, _root = site
+    r, tid, path, promised = _damaged(home, tmp_path)
+    new = "mirror.lan/debian"
+    with SiteDB(home) as db:
+        db.rebase_repo(r.repo, BASE, new)
+        point = db.points(tid)[0]
+        assert db.unmatched(point) == {new + path[len(BASE):]: promised}
+    draft, _p = _draft_at(home, tid, BASE, path, promised, new)
+    with SiteDB(home) as db:
+        assert db.import_point(tid, draft, {}, "s", None, available=lambda cs: False)[1].startswith("kept:")
+        assert db.unmatched(db.points(tid)[0])
+        pid, status = db.import_point(tid, draft, {}, "s", None, available=lambda cs: True)
+        assert status == "repaired" and db.unmatched(db.points(tid)[0]) == {}
+
+
+def test_marking_a_path_that_already_matches_its_promise_does_nothing(site, tmp_path):
+    home, _root = site
+    r, tid, path, promised = _damaged(home, tmp_path)
+    with SiteDB(home) as db:
+        point = db.points(tid)[0]
+        db.mark_unmatched(point, {path: db.point_files(point.id)[path]})
+        assert db.unmatched(point) == {}           # held == promised: no longer differs
+        assert not db.metas("unmatched:")
+
+
+def test_dropping_a_repository_drops_its_marks(site, tmp_path):
+    home, _root = site
+    r, tid, path, promised = _damaged(home, tmp_path)
+    with SiteDB(home) as db:
+        assert db.metas("unmatched:") and db.metas("unverified:")
+        db.drop_repo(r.repo)
+        assert not db.metas("unmatched:") and not db.metas("unverified:")
+
+
+def test_a_move_carries_the_marks(site, tmp_path):
+    from mmw.site.ops import move_in, move_out_info
+    home, _root = site
+    r, tid, path, promised = _damaged(home, tmp_path)
+    info = move_out_info(home, r.repo)
+    with SiteDB(home) as db:
+        db.drop_repo(r.repo)
+        assert not db.metas("unmatched:")
+    move_in(home, r.repo, info)
+    with SiteDB(home) as db:
+        (t,) = [t for t in db.tracks(r.repo) if t.name.endswith("dists/bookworm")]
+        point = db.points(t.id)[0]
+        assert db.unmatched(point) == {path: promised}
+        assert db.get_meta(f"unverified:{t.id}:{point.ident}")

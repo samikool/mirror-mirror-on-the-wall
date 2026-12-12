@@ -311,6 +311,9 @@ class SiteDB:
             c.execute("DELETE FROM version_files WHERE version = ?", (vid,))
         c.execute("DELETE FROM versions WHERE repo = ?", (repo,))
         c.execute("DELETE FROM repos WHERE repo = ?", (repo,))
+        for (tid,) in c.execute("SELECT id FROM tracks WHERE repo = ?", (repo,)).fetchall():
+            for prefix in ("unmatched", "unverified"):         # its points' marks go with them
+                c.execute("DELETE FROM meta WHERE key LIKE ?", (f"{prefix}:{tid}:%",))
         c.execute("DELETE FROM point_files WHERE point IN (SELECT p.id FROM points p JOIN tracks t "
                   "ON t.id = p.track WHERE t.repo = ?)", (repo,))
         c.execute("DELETE FROM points WHERE track IN (SELECT id FROM tracks WHERE repo = ?)", (repo,))
@@ -369,6 +372,11 @@ class SiteDB:
             for pid in points:
                 files = self.point_files(pid)
                 moved = rebase_files(files, old, new)
+                point = self.point(pid)
+                marked = self.unmatched(point)
+                if marked:
+                    c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                              (self.unmatched_key(point), json.dumps(rebase_files(marked, old, new), sort_keys=True)))
                 if moved == files:
                     continue
                 c.execute("DELETE FROM point_files WHERE point = ?", (pid,))
@@ -474,12 +482,16 @@ class SiteDB:
         return PointInfo(*row[:6], bool(row[6]))
 
     def import_point(self, track_id: int, draft, sizes: dict[str, int], stamp: str,
-                     snap_label: str | None, *, commit: bool = True) -> tuple[int, str]:
+                     snap_label: str | None, *, commit: bool = True,
+                     available=None) -> tuple[int, str]:
         """Add `draft` (a `mmw.site.tracks.PointDraft`) to the track: "new";
         "same" when that Release is here with these files; "widened" when it
         gained files (another selection of the same Release); "refilled" for
-        a stub brought back; "conflict:<path>" — refused, nothing changed —
-        when a path it already has comes with another checksum."""
+        a stub brought back; "repaired" when every clashing path was marked
+        unmatched and the incoming file is the one its Release promised
+        (the mark clears; `available(checksum)`, when given, must say the file is
+        here or arriving); "kept:<path>" when a path it has comes with another
+        checksum — this mirror's copy stays, any extra files are added."""
         c = self._conn
         row = c.execute(f"SELECT {self._P} FROM points WHERE track = ? AND ident = ?",
                         (track_id, draft.ident)).fetchone()
@@ -492,12 +504,25 @@ class SiteDB:
             else:
                 point = self._point(row)
                 pid, have = point.id, self.point_files(point.id)
-                clash = next((p for p, cs in sorted(draft.files.items()) if p in have and have[p] != cs), None)
-                if clash is not None:
-                    return pid, f"conflict:{clash}"
+                marked = self.unmatched(point)
+                clashing = {p: cs for p, cs in sorted(draft.files.items()) if p in have and have[p] != cs}
+                repair = bool(clashing) and all(marked.get(p) == cs and (available is None or available(cs))
+                                                for p, cs in clashing.items())
+                kept = next(iter(clashing), None) if clashing and not repair else None
                 extra = {p: cs for p, cs in draft.files.items() if p not in have}
                 self._add_point_files(pid, extra, sizes)
-                if extra or not point.held:          # its files grew: worked out again
+                if repair:
+                    for p, cs in clashing.items():
+                        c.execute("UPDATE point_files SET blob = ? WHERE point = ? AND path = ?",
+                                  (self._blob_id(cs, sizes.get(cs, 0)), pid, self._path_id(p)))
+                    left = {p: cs for p, cs in marked.items() if p not in clashing}
+                    key = self.unmatched_key(point)
+                    if left:
+                        c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                                  (key, json.dumps(left, sort_keys=True)))
+                    else:
+                        c.execute("DELETE FROM meta WHERE key = ?", (key,))
+                if extra or repair or not point.held:          # its files grew: worked out again
                     c.execute("UPDATE points SET complete = NULL, selection = NULL WHERE id = ?", (pid,))
                 if draft.ident.startswith("content:") and stamp > point.stamp:
                     # Files no Release dates: the same content arriving again
@@ -506,6 +531,10 @@ class SiteDB:
                 if not point.held:
                     c.execute("UPDATE points SET held = 1 WHERE id = ?", (pid,))
                     status = "refilled"
+                elif repair:
+                    status = "repaired"
+                elif kept is not None:
+                    status = f"kept:{kept}"
                 else:
                     status = "widened" if extra else "same"
             if commit:
@@ -514,6 +543,32 @@ class SiteDB:
             c.rollback()
             raise
         return pid, status
+
+    @staticmethod
+    def unmatched_key(point) -> str:
+        """The meta key of a point's unmatched paths, by its track and ident."""
+        return f"unmatched:{point.track}:{point.ident}"
+
+    def unmatched(self, point) -> dict[str, str]:
+        """{path: sha256 its Release promised} for files this point holds
+        that differ from its Release."""
+        raw = self.get_meta(self.unmatched_key(point))
+        return json.loads(raw) if raw else {}
+
+    def mark_unmatched(self, point, promised: dict[str, str], *, commit: bool = True) -> None:
+        """Merge `promised` into the point's mark. Only a path the point holds
+        with another checksum is marked; one it holds as promised is cleared."""
+        held = self.point_files(point.id)
+        merged = {**self.unmatched(point), **{p: cs for p, cs in promised.items() if p in held}}
+        merged = {p: cs for p, cs in merged.items() if held.get(p) not in (None, cs)}
+        key = self.unmatched_key(point)
+        if merged:
+            self._conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                               (key, json.dumps(merged, sort_keys=True)))
+        else:
+            self._conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+        if commit:
+            self._conn.commit()
 
     def _add_point_files(self, pid: int, files: dict[str, str], sizes: dict[str, int]) -> None:
         self._conn.executemany("INSERT INTO point_files (point, path, blob) VALUES (?, ?, ?)",

@@ -102,7 +102,7 @@ def test_delta_without_its_start_stores_incomplete_points(env, tmp_path):
         assert _served_day(db, a) == "20261103"
 
 
-def test_conflicting_point_is_refused_alone(env, tmp_path):
+def test_clashing_point_keeps_this_mirrors_copy(env, tmp_path):
     cfg, net, md, home = env
     a, b = _key(cfg, "a"), _key(cfg, "b")
     full = _bundle(cfg, net, md, tmp_path / "f", from_ref=None)
@@ -115,8 +115,8 @@ def test_conflicting_point_is_refused_alone(env, tmp_path):
         db.commit()
     _change_b(md)
     r = _apply(home, _bundle(cfg, net, md, tmp_path / "f2", from_ref=None))
-    assert a in r.refused and b in r.updated
-    assert any("refused:" in ln and "a.deb differs inside one Release" in ln for ln in r.lines)
+    assert a not in r.refused and not r.refused_suites.get(a) and b in r.updated
+    assert any("kept this mirror's copy of" in ln and "a.deb" in ln for ln in r.lines)
 
 
 def test_held_repo_stores_without_switching(env, tmp_path):
@@ -145,9 +145,9 @@ def _add_c(cfg, md):
     return cfg.model_copy(update={"sources": [*cfg.sources, c]})
 
 
-def test_one_conflicting_suite_never_refuses_the_whole_repository(env, tmp_path):
-    """`old` conflicts, `stable` is fine: the repository isn't refused — the
-    suite is, and says so."""
+def test_one_clashing_suite_never_refuses_the_whole_repository(env, tmp_path):
+    """`old` clashes, `stable` is fine: nothing is refused — this mirror's
+    copy of old's index is kept, and the line says so."""
     from test_bundle_ranges_review import _with_old_suite
     cfg, net, md, home = env
     a = _key(cfg, "a")
@@ -161,9 +161,8 @@ def test_one_conflicting_suite_never_refuses_the_whole_repository(env, tmp_path)
                          "(SELECT id FROM paths WHERE path LIKE '%/old/Packages')", (bad, pid))
         db.commit()
     r = _apply(home, _bundle(cfg, net, md, tmp_path / "f2", from_ref=None))
-    assert a not in r.refused
-    assert [s for s in r.refused_suites[a]] and all("old" in s for s in r.refused_suites[a])
-    assert any("refused:" in ln and "old" in ln for ln in r.lines)
+    assert a not in r.refused and not r.refused_suites.get(a)
+    assert any("kept this mirror's copy of" in ln and "old" in ln for ln in r.lines)
 
 
 def test_the_review_compares_upstream_dates_with_upstream_dates(env, tmp_path):

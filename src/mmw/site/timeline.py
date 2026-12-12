@@ -21,7 +21,7 @@ class TrackOutcome:
     suite: str | None
     point: int | None
     date: str
-    status: str          # new | same | widened | refilled | incomplete | conflict
+    status: str          # new | same | widened | refilled | repaired | kept | incomplete | conflict
     missing: int = 0
     note: str = ""
 
@@ -73,17 +73,17 @@ def import_rows(db, store, repo: str, label: str, bases: list[str], rows: dict[s
             db.ensure_repo(repo, label, bases, commit=False)
         for d in drafts:
             tid = db.ensure_track(repo, d.track, d.fields, commit=False)
-            pid, status = db.import_point(tid, d, sizes, stamp, snap_label, commit=False)
+            pid, status = db.import_point(tid, d, sizes, stamp, snap_label, commit=False,
+                                           available=lambda cs: store.has(cs) or cs in arrived)
             suite = _suite(d.fields, d.track)
             note = "; ".join(d.warnings)
-            if status.startswith("conflict:"):
-                out.append(TrackOutcome(d.track, suite, pid, d.date, "conflict", note=status.split(":", 1)[1]))
-                continue
+            if status.startswith("kept:"):
+                note, status = status.split(":", 1)[1], "kept"
             absent = _absent(db, store, pid)
             if not absent:
                 here.append(pid)
             missing = sum(1 for cs in absent if cs not in arrived)
-            out.append(TrackOutcome(d.track, suite, pid, d.date, "incomplete" if missing else status,
+            out.append(TrackOutcome(d.track, suite, pid, d.date, "incomplete" if missing and status != "kept" else status,
                                     missing, note))
         if network is not None:
             db.set_present(repo, {d.track for d in drafts}, network=network, commit=False)
@@ -132,15 +132,17 @@ def import_points(db, store, repo: str, label: str, bases: list[str], points, si
                                         note="its Release does not match its digest"))
                 continue
             tid = db.ensure_track(repo, d.track, d.fields, commit=False)
-            pid, status = db.import_point(tid, d, sizes, stamp, snap_label, commit=False)
-            if status.startswith("conflict:"):
-                out.append(TrackOutcome(d.track, suite, pid, d.date, "conflict", note=status.split(":", 1)[1]))
-                continue
+            pid, status = db.import_point(tid, d, sizes, stamp, snap_label, commit=False,
+                                           available=lambda cs: store.has(cs) or cs in arrived)
+            note = ""
+            if status.startswith("kept:"):
+                note, status = status.split(":", 1)[1], "kept"
             absent = _absent(db, store, pid)
             if not absent:
                 here.append(pid)
             missing = sum(1 for cs in absent if cs not in arrived)
-            out.append(TrackOutcome(d.track, suite, pid, d.date, "incomplete" if missing else status, missing))
+            out.append(TrackOutcome(d.track, suite, pid, d.date, "incomplete" if missing and status != "kept" else status,
+                                    missing, note))
         db.commit()
     except BaseException:
         db.rollback()

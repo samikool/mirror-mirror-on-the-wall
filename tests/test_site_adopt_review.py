@@ -22,7 +22,7 @@ def test_release_and_inrelease_must_agree(upstream, tmp_path):  # noqa: F811
     rel = root / "dists/bookworm/Release"
     rel.write_bytes(rel.read_bytes() + b"Edited: yes\n")
     _tree, check = _check(root, _ring(upstream, tmp_path))
-    assert "Release and InRelease differ" in check.refused["dists/bookworm"]
+    assert check.release_differs == ["dists/bookworm"] and not check.refused
 
 
 def test_an_index_with_no_variant_here_is_missing(tmp_path):
@@ -33,11 +33,11 @@ def test_an_index_with_no_variant_here_is_missing(tmp_path):
     assert "dists/bookworm/main/binary-amd64/Packages" in check.missing
 
 
-def test_one_file_two_hashes_refuses_the_suite_it_differs_for(tmp_path):
+def test_one_file_two_hashes_marks_each_suite_with_its_own_promise(tmp_path):
     root = make_tree(tmp_path / "t", suite="bookworm", packages={"x_1_amd64.deb": b"first"})
     make_tree(tmp_path / "t", suite="trixie", packages={"x_1_amd64.deb": b"second"})   # same path, new bytes
     _tree, check = _check(root)
-    assert set(check.refused) == {"dists/bookworm"}
+    assert not check.refused and set(check.differs) == {"dists/bookworm"}
 
 
 def test_unreadable_files_are_missing_not_a_crash(tmp_path):

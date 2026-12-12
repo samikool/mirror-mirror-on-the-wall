@@ -4,7 +4,7 @@ a bundle made — nothing assumes a bundle arrived."""
 import asyncio
 
 import pytest
-from textual.widgets import Checkbox, Input, Static
+from textual.widgets import Input, Static
 from typer.testing import CliRunner
 
 from apt_tree import make_tree
@@ -119,7 +119,6 @@ async def adopt_from_ways_in(app, pilot, folder):
     app.screen.query_one("#start-upgrade").press()
     await until(pilot, lambda: type(app.screen).__name__ == "AdoptPage" and app.screen.query("#adopt-path"))
     app.screen.query_one("#adopt-path", Input).value = str(folder)
-    app.screen.query_one("#adopt-unverified", Checkbox).value = True
     app.screen.query_one("#btn-adopt-look").press()
     await until(pilot, lambda: "in place" in str(app.screen.query_one("#adopt-report").render()))
     app.screen.query_one("#btn-adopt-go").press()

@@ -23,7 +23,6 @@ class AdoptChoice:
     path: str
     as_base: str | None
     key: str | None
-    unverified: bool
     break_lock: bool = False
 
 
@@ -50,7 +49,7 @@ def _run_adopt(root: str | None, c: AdoptChoice, dry_run: bool, said=None) -> tu
     from mmw.site.ssh import parse_location
     far = root is not None and parse_location(root)[0] == "ssh"  # never this one's ~
     code = adopt(Path(c.path) if far else Path(c.path).expanduser(), Path(root) if root else None, None, c.as_base or None,
-                 Path(c.key).expanduser() if c.key else None, c.unverified, dry_run, True,
+                 Path(c.key).expanduser() if c.key else None, False, dry_run, True,
                  break_lock=c.break_lock,
                  say=lines.append, err=lines.append, hashing=hashing, said=said)
     return code, lines
@@ -64,7 +63,8 @@ class AdoptPage(Page):
     HELP = ("Takes over APT trees mmw didn't make: each is checked against its Release and\n"
             "indexes and linked into this mirror, its newest suite served. A suite this mirror\n"
             "already has joins it; a new one needs where it is served (deb.debian.org/debian).\n"
-            "Without a key, tick Adopt unverified — `mmw site check-signatures` checks later.\n"
+            "Files that differ, bad signatures and strays are adopted as they are and marked;\n"
+            "`mmw site verify --points` checks them (`check-signatures` too, once a key is here).\n"
             "A mirror over ssh adopts there: the folder is on its host, the key file on this one.")
 
     def __init__(self, root: str | None):
@@ -88,8 +88,6 @@ class AdoptPage(Page):
             TextField("Served at", "", id="adopt-as",
                       placeholder="HOST/PATH, for a repository new here (a tree under its host: there)"),
             TextField("Key file", "", id="adopt-key", placeholder="upstream's public key (else this mirror's keys)"),
-            ToggleField("Adopt unverified", False, id="adopt-unverified",
-                        hint="Without a key: adopted, marked 'signature not checked'"),
             *([] if self._root is not None else [ToggleField('Clear a stale lock', False, id='adopt-break-lock',
                   hint='Only if the previous mmw process is gone. Look never clears the lock.')]))
         yield Static("", id="adopt-report")
@@ -102,7 +100,7 @@ class AdoptPage(Page):
     def choice(self) -> AdoptChoice:
         values = self.query_one(Form).values()
         return AdoptChoice(values["adopt-path"].strip(), values.get("adopt-as", "").strip() or None,
-                           values.get("adopt-key", "").strip() or None, bool(values.get("adopt-unverified", False)),
+                           values.get("adopt-key", "").strip() or None,
                            bool(values.get('adopt-break-lock', False)))
 
     @on(Input.Changed)

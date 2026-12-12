@@ -343,6 +343,7 @@ _VERBS = {
     "serving": _simple(lambda r, a, i: dataclasses.asdict(r.serving())),
     "deleted": _simple(lambda r, a, i: {"stamps": r.deleted(a[0])}),
     "narrowing": _simple(lambda r, a, i: {"lines": r.narrowing(a[0])}),
+    "marks": _simple(lambda r, a, i: {"lines": r.marks(a[0])}),
     "diff": _simple(_diff),
     "package-history": _simple(_package_history),
     "merge-plan": _simple(lambda r, a, i: __import__("dataclasses").asdict(r.merge_plan(a[0], a[1]))),

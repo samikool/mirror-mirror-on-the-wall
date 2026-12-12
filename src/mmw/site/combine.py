@@ -337,7 +337,7 @@ def combine(home: Path, ref: str, suite: str, whens: list[str], key: str, progre
             try:
                 (outcome,) = import_points(db, store, repo, st.label, st.bases, [(draft, stamp, None)],
                                            sizes, set())
-                if outcome.point is None or outcome.status == "conflict":
+                if outcome.point is None or outcome.status in ("conflict", "kept"):
                     raise ValueError(f"the combined point was refused: {outcome.note}")
             except BaseException:
                 keep = roots.referenced(db, roots.of(st))

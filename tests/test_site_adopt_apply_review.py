@@ -61,7 +61,7 @@ def test_removing_an_original_that_holds_a_root_is_refused(far, tmp_path):  # no
     assert dest.exists()
 
 
-def test_refused_content_is_said_before_removing(far, tmp_path):  # noqa: F811
+def test_a_damaged_file_is_adopted_so_nothing_is_refused(far, tmp_path):  # noqa: F811
     from test_bundle_snapshots import _tree
     *_x, dest = far
     deb = next(p for p in _tree(dest) if p.endswith(".deb"))
@@ -69,7 +69,7 @@ def test_refused_content_is_said_before_removing(far, tmp_path):  # noqa: F811
     home = H.init_root(tmp_path / "srv", name="main", set_id="s1", network="lab")
     adopt_apply_tree(find_apply_tree(dest), home=home)
     (o,) = originals(home)
-    assert o.refused == [BASE]
+    assert o.refused == []
 
 
 def test_rename_over_a_stale_hold(far, tmp_path):  # noqa: F811

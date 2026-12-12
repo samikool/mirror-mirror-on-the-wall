@@ -30,8 +30,7 @@ def test_adopt_from_the_tui(tmp_path, monkeypatch):
             await until(pilot, lambda: type(app.screen).__name__ == "AdoptPage" and app.screen.query("#adopt-path"))
             app.screen.query_one("#adopt-path", Input).value = str(src)
             app.screen.query_one("#adopt-as", Input).value = "deb.debian.org/debian"
-            from textual.widgets import Checkbox
-            app.screen.query_one("#adopt-unverified", Checkbox).value = True
+            assert not app.screen.query("#adopt-unverified")
             app.screen.query_one("#btn-adopt-look").press()
             await until(pilot, lambda: "Found 1 tree" in str(app.screen.query_one("#adopt-report").render()))
             app.screen.query_one("#btn-adopt-go").press()
@@ -39,6 +38,63 @@ def test_adopt_from_the_tui(tmp_path, monkeypatch):
             assert "adopted" in str(job_view(app).query_one("#run-done").render())
     asyncio.run(go())
     assert (root.resolve() / "deb.debian.org/debian/dists/bookworm/Release").exists()
+
+
+
+
+def test_tui_look_then_adopt_a_tree_with_a_differing_file(tmp_path, monkeypatch):
+    from mmw.site.mset import open_set
+    from mmw.tui.site.app import SiteApp
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    root = tmp_path / "srv"
+    H.init_root(root, name="main", set_id="s1", network="oak")
+    recents.remember(str(root))
+    src = make_tree(tmp_path / "old", packages={"hello_1.0_amd64.deb": b"h" * 40})
+    (src / "pool/main/h/hello/hello_1.0_amd64.deb").write_bytes(b"damaged")
+
+    async def go():
+        app = SiteApp(open_set())
+        async with app.run_test(size=(120, 40)) as pilot:
+            await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage")
+            await to_section(pilot, app, "mirror")
+            await pilot.press("A")
+            await until(pilot, lambda: type(app.screen).__name__ == "AdoptPage" and app.screen.query("#adopt-path"))
+            app.screen.query_one("#adopt-path", Input).value = str(src)
+            app.screen.query_one("#adopt-as", Input).value = "deb.debian.org/debian"
+            assert not app.screen.query("#adopt-unverified")
+            app.screen.query_one("#btn-adopt-look").press()
+            await until(pilot, lambda: "differs from their Release" in str(app.screen.query_one("#adopt-report").render()))
+            app.screen.query_one("#btn-adopt-go").press()
+            await until(pilot, lambda: job_named(app, "AdoptRun") and job_view(app).finished)
+            assert "adopted" in str(job_view(app).query_one("#run-done").render())
+    asyncio.run(go())
+    assert (root.resolve() / "deb.debian.org/debian/dists/bookworm/Release").exists()
+
+
+def test_tui_repository_details_show_the_marks(tmp_path, monkeypatch):
+    from textual.widgets import DataTable, Static
+
+    from mmw.site.mset import open_set
+    from mmw.tui.site.app import SiteApp
+    from test_site_adopt_cli import run
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    root = tmp_path / "srv"
+    H.init_root(root, name="main", set_id="s1", network="oak")
+    recents.remember(str(root))
+    src = make_tree(tmp_path / "old", packages={"hello_1.0_amd64.deb": b"h" * 40})
+    (src / "pool/main/h/hello/hello_1.0_amd64.deb").write_bytes(b"damaged")
+    assert run("adopt", str(src), "--root", str(root), "--as", "deb.debian.org/debian", "--yes").exit_code == 0
+
+    async def go():
+        app = SiteApp(open_set())
+        async with app.run_test(size=(120, 40)) as pilot:
+            await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage"
+                        and app.screen.query_one("#site-repos", DataTable).row_count)
+            app.screen.query_one("#site-repos", DataTable).move_cursor(row=0)
+            await until(pilot, lambda: "differs from its Release"
+                        in str(app.screen.query_one("#site-detail", Static).render()))
+            assert "signature not checked" in str(app.screen.query_one("#site-detail", Static).render())
+    asyncio.run(go())
 
 
 # The old apply.py format predates `mmw site` (released through v1.2).

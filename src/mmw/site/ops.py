@@ -657,18 +657,30 @@ def status(home: Path):
         return db.repo_states()
 
 
-def unverified(home: Path, repo: str) -> list[str]:
-    """"suite date" of each of the repository's points adopted without a
-    signature check — said until they are checked."""
+def marks(home: Path, repo: str) -> list[str]:
+    """What adopting marked on a repository's points, as lines — signatures
+    not checked, signatures bad, files differing from their Release — each
+    only when there is something to say."""
     from mmw.site.adopt import unverified_key
     with SiteDB(home) as db:
-        marked = set(db.metas("unverified:"))
-        out = []
+        marked = db.metas("unverified:")
+        unchecked, bad, differs = [], [], []
         for t in db.tracks(repo):
             for p in db.points(t.id):
-                if unverified_key(p) in marked:
-                    out.append(f"{suite_of(t)} {p.date[:4]}-{p.date[4:6]}-{p.date[6:8]}")
-        return out
+                when = f"{suite_of(t)} {p.date[:4]}-{p.date[4:6]}-{p.date[6:8]}"
+                sig = marked.get(unverified_key(p))
+                if sig is not None:
+                    if sig.startswith("bad:"):
+                        bad.append(f"{when} ({sig[4:].strip()})")
+                    else:
+                        unchecked.append(when)
+                n = len(db.unmatched(p))
+                if n:
+                    differs.append(f"{when} ({n} file{'s' if n != 1 else ''})")
+    return ([f"signature not checked: {', '.join(unchecked)}"] if unchecked else []) \
+        + ([f"signature bad: {', '.join(bad)}"] if bad else []) \
+        + ([f"differs from its Release: {', '.join(differs)} — a clean copy of the same Release replaces them"]
+           if differs else [])
 
 
 def narrowing(home: Path, ref: str) -> list[str]:
@@ -1096,8 +1108,10 @@ def move_out_info(home: Path, key: str) -> dict:
             for pt in pts:
                 files = db.point_files(pt.id)
                 sizes = db.blob_sizes(files.values())
+                from mmw.site.adopt import unverified_key
                 rows.append({"ident": pt.ident, "date": pt.date, "stamp": pt.stamp, "snap_label": pt.snap_label,
                              "held": pt.held, "serving": pt.id in served,
+                             "unmatched": db.unmatched(pt), "unverified": db.get_meta(unverified_key(pt)),
                              "files": [(rel, c, sizes.get(c, 0)) for rel, c in files.items()]})
             tracks.append({"name": t.name, "suite": t.suite, "codename": t.codename, "points": rows,
                            "pinned": byid.get(t.pinned), "previous": byid.get(t.previous),
@@ -1149,6 +1163,12 @@ def move_in(home: Path, key: str, info: dict) -> bool:
                 if not pt["held"]:
                     db.stub_point(pid)
                 ids[pt["ident"]] = pid
+                moved = db.point(pid)
+                if pt.get("unmatched"):
+                    db.mark_unmatched(moved, pt["unmatched"])
+                if pt.get("unverified"):
+                    from mmw.site.adopt import unverified_key
+                    db.set_meta(unverified_key(moved), pt["unverified"])
                 if pt.get("serving"):
                     serving_points.append(pid)
             db.set_pin(tid, ids.get(t.get("pinned")))

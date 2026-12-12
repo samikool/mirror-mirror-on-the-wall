@@ -359,9 +359,9 @@ class LocalRoot:
         with SiteDB(self.home) as db:
             return notes(db, repo)
 
-    def unverified(self, repo: str) -> list[str]:
-        from mmw.site.ops import unverified
-        return unverified(self.home, repo)
+    def marks(self, repo: str) -> list[str]:
+        from mmw.site.ops import marks
+        return marks(self.home, repo)
 
     def packages_target(self) -> tuple[Path, Store]:
         """(home, store) for the local-packages page."""

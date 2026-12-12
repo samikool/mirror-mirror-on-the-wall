@@ -459,7 +459,10 @@ class RootApply:
                         result.refused[repo] = why       # the repository as a whole: nothing of it taken
                     result.lines.append(f"  {label}  {what} refused: {why} — "
                                         "the bundle or this mirror is damaged; run mmw site verify")
-                elif o.status == "incomplete":
+                elif o.status == "incomplete" or (o.status == "kept" and o.missing):
+                    if o.status == "kept":
+                        result.lines.append(f"  {label}  {what}: kept this mirror's copy of {o.note} — "
+                                            "mmw site verify --points shows which matches its Release")
                     result.incomplete.setdefault(repo, []).append(o)
                     fix = (f"mmw bundle -n {header.network} --repo '{label}' --full" if self.selection else
                            f"on {header.network}'s far side: mmw site bundle --to {self.settings.network} "
@@ -467,6 +470,9 @@ class RootApply:
                            f"mmw bundle -n {header.network} --repo '{label}' --from none")
                     result.lines.append(f"  {label}  {what} stored, incomplete: {o.missing} file(s) missing — "
                                         f"bring them: {fix}")
+                elif o.status == "kept":
+                    result.lines.append(f"  {label}  {what}: kept this mirror's copy of {o.note} — "
+                                        "mmw site verify --points shows which matches its Release")
 
         # A repository the network's earlier bundle listed and this one says
         # left: no longer this network's — retired once no network brings it.
@@ -556,7 +562,7 @@ class RootApply:
                         result.lines.append(f"  {label}  stored, still serving {was} "
                                             f"({', '.join(lag_words(x) for x in sorted(lags))} — it moves "
                                             "on once a newer point is old enough)")
-                    elif not any(o.status in ("new", "widened", "refilled", "incomplete", "conflict")
+                    elif not any(o.status in ("new", "widened", "refilled", "repaired", "kept", "incomplete", "conflict")
                                  for o in recorded[repo]):
                         result.lines.append(f"  {label}  already serving this")
                     db.drop_unused_states(repo)

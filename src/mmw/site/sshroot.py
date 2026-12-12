@@ -185,6 +185,14 @@ class SshRoot:
     def merge(self, older: str, newer: str, *, confirmed: bool = False) -> list[str]:
         return self._call("merge", older, newer, *(["--confirmed"] if confirmed else []))["lines"]
 
+    def marks(self, repo: str) -> list[str]:
+        try:
+            return self._call("marks", repo)["lines"]
+        except ValueError as e:
+            if "unknown verb" in str(e):    # an older mmw there: it can't say
+                return []
+            raise
+
     def narrowing(self, key: str) -> list[str]:
         try:
             return self._call("narrowing", key)["lines"]

@@ -51,12 +51,25 @@ def test_in_place_keeps_every_served_file(far):
         assert db.network_files()
 
 
-def test_a_damaged_file_refuses_its_repository(far):
+def test_a_damaged_file_is_adopted_and_marked(far):
+    import hashlib
     *_x, dest = far
+    tree = find_apply_tree(dest)
     deb = next(p for p in _tree(dest) if p.endswith(".deb"))
+    promised = tree.rows[deb]
     (dest / deb).write_bytes(b"damaged")
-    r = adopt_apply_tree(find_apply_tree(dest))
-    assert BASE in r.refused and "differs" in r.refused[BASE]
+    r = adopt_apply_tree(tree)
+    assert not r.refused and r.differs == {BASE: 1}
+    from mmw.site.home import root_home
+    with SiteDB(root_home(dest)) as db:
+        (st,) = db.repo_states()
+        marks = {}
+        for t in db.tracks(st.repo):
+            for p in db.points(t.id):
+                marks.update(db.unmatched(p))
+        assert marks == {deb: promised}
+    assert (dest / deb).read_bytes() == b"damaged"
+    assert hashlib.sha256(b"damaged").hexdigest() != promised
 
 
 def test_into_another_root(far, tmp_path):

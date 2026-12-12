@@ -121,9 +121,11 @@ applied 20261031T101500Z
 - A bundle made with history (`mmw bundle --history`, or the network's
   `history = true`) brings every point synced since the last one, not
   just each suite's newest: they join the timeline, ready to serve.
-- A file that differs inside one `Release` from what this mirror holds is
-  refused for that point alone: the bundle or the mirror is damaged
-  (`mmw site verify`).
+- A file that differs inside one `Release` from what this mirror holds
+  leaves this mirror's copy in place, and the apply says so
+  (`mmw site verify --points` shows which copy matches its `Release`). When
+  adoption marked that file as differing from its `Release` and the bundle
+  brings the clean copy, the point is repaired and the mark clears.
 
 ### A bundle from another network
 
@@ -398,13 +400,20 @@ Found 3 trees of Debian bookworm:
   A suite this mirror already has goes to that repository (`--repo LABEL`
   picks one); a new one needs `--as HOST/PATH`, where it is served.
 - Each Release's signature is checked with the keys this mirror serves, or
-  `--key FILE`. With neither, `--unverified` adopts anyway: those points say
-  "signature not checked" in `mmw site status`.
-- Every file is checked against its Release and indexes. A file that
-  differs refuses that suite alone; a missing one leaves it stored
-  incomplete. Files no index names (old pool files, traces) are listed and
-  not adopted — apt can't reach them. `by-hash/`, installer files and the
-  archive root's own keys and README are kept.
+  `--key FILE`. With neither, the trees are adopted anyway and their points
+  say "signature not checked" in `mmw site status`; a bad signature is
+  adopted too, and says "signature bad".
+- Every file is checked against its Release and indexes, and the tree is
+  adopted as it is: adopt warns, it doesn't refuse. A mirror apt serves
+  happily often holds files apt never reads that don't match (a stale
+  compressed index beside the one apt fetches, a Release older than its
+  InRelease, a truncated download in the pool). Those suites are adopted
+  and their points say "differs from its Release" in `mmw site status` and
+  the TUI's repository details, until a bundle brings a clean copy of the
+  same Release, which replaces those files. `mmw site verify --points`
+  checks every point against its Release. A missing file leaves its suite
+  stored incomplete. Files no index names (old pool files, traces, by-hash
+  files of earlier Releases) are adopted as they are, and said.
 - Files are hardlinked into the root's store when the tree is on the same
   filesystem — adopting terabytes costs hashing time, not disk — and copied
   otherwise, after a space check. Each tree becomes a point of its suite,

@@ -109,10 +109,18 @@ def test_a_host_without_mmw_says_how_to_install(site, tmp_path, monkeypatch):
 def test_the_tui_adopts_into_a_root_over_ssh(site, tmp_path):
     from mmw.tui.site.adopt_flow import AdoptChoice, _run_adopt
     make_tree(tmp_path / "www" / "debian")
-    c = AdoptChoice(str(tmp_path / "www"), "deb.debian.org/debian", None, True)
+    c = AdoptChoice(str(tmp_path / "www"), "deb.debian.org/debian", None)
     code, lines = _run_adopt(f"farhost:{site}", c, dry_run=True)
     assert code == 0, lines
     assert "On farhost:" in lines and any("Found 1 tree" in x for x in lines)
     code, lines = _run_adopt(f"farhost:{site}", c, dry_run=False)
     assert code == 0, lines
     assert (site / DEB).exists()
+
+
+def test_adopt_over_ssh_without_a_key_sends_unverified(site, tmp_path):
+    make_tree(tmp_path / "www" / "debian")
+    r = run("adopt", f"farhost:{tmp_path / 'www'}", "--root", f"farhost:{site}",
+            "--as", "deb.debian.org/debian", "--yes")
+    assert r.exit_code == 0, r.output
+    assert "--unverified" in _ssh_log(tmp_path)

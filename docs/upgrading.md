@@ -128,12 +128,15 @@ mmw site adopt /srv/mirror --as deb.debian.org/debian --key debian-archive.gpg -
 Each suite is checked against its signature (the key you give, or the keys
 under the root's `keys/`), its Release and its indexes.
 
-- **The report says which key verified each suite**, and lists what isn't
-  adopted: pool files no index names, by-hash files of earlier Releases,
-  entries listed with MD5 only, and damaged files.
-- **Installer images are checked against their `SHA256SUMS`.**
-- **With no key, `--unverified` adopts anyway.** Those points are marked
-  until `mmw site check-signatures` checks them.
+- **The report says which key verified each suite**, and warns about what
+  doesn't match: files that differ from their Release or index, installer
+  images that differ from their `SHA256SUMS`, pool files no index names,
+  by-hash files of earlier Releases, entries listed with MD5 only. Nothing
+  is refused for it: the tree is adopted as it is, and points with files
+  that differ are marked until a clean copy of the same Release replaces
+  them.
+- **With no key, or a bad signature, the trees are adopted anyway.** Those
+  points are marked until `mmw site check-signatures` checks them.
 
 ## A published tree copied to a drive
 

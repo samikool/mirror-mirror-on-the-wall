@@ -105,3 +105,20 @@ def test_site_tui_merge_action(two):
             await settle(pilot)
     asyncio.run(go())
     assert _days(home, NEW) == ["20261101", "20261103", "20261105"]
+
+
+def test_site_merge_refuses_a_path_that_differs_inside_one_release(two):
+    from mmw.site.merge import merge_site_repositories
+    home, root = two
+    with SiteDB(home) as db:
+        t = next(t for t in db.tracks(OLD) if t.name)
+        pid = next(p.id for p in db.points(t.id) if p.date[:8] == "20261103")
+        bad = db._blob_id("e" * 64, 1)
+        db._conn.execute("UPDATE point_files SET blob = ? WHERE point = ? AND path = "
+                         "(SELECT id FROM paths WHERE path = ?)",
+                         (bad, pid, f"{OLD_BASE}/dists/bookworm/main/binary-amd64/Packages.gz"))
+        db.commit()
+    with pytest.raises(ValueError, match="differs between"):
+        merge_site_repositories(home, "old", "new")
+    assert _days(home, OLD) == ["20261101", "20261103"]
+    assert _days(home, NEW) == ["20261103", "20261105"]

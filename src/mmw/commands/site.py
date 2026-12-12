@@ -624,10 +624,9 @@ def status(root: Path | None = None) -> int:
             if old:
                 print(f"  {where}{'':<36} past Valid-Until: {len(old)} (newest {old[-1]}) — apt refuses "
                       "them unless the sources line says [check-valid-until=no]")
-        unchecked = getattr(roots_by[name], "unverified", None)
-        unchecked = unchecked(s.repo) if unchecked is not None else []
-        if unchecked:
-            print(f"  {where}{'':<36} signature not checked: {', '.join(unchecked)}")
+        marks = getattr(roots_by[name], "marks", None)
+        for line in (marks(s.repo) if marks is not None else []):
+            print(f"  {where}{'':<36} {line}")
     for name in mset.missing:
         print(f"  {name:<10} MISSING — its repositories aren't shown; mount it, then: mmw site open PATH")
     return 0
@@ -1046,6 +1045,8 @@ def _adopt_apply(managed, root: Path | None, dry_run: bool, yes: bool, break_loc
         say(f'Checked {len(checked.present):,} files against the recorded manifest.')
         for what, why in checked.refused.items():
             err(f'  {what} refused: {why}')
+        for what, found in checked.differs.items():
+            say(f'  {what}: differs from the manifest: {_files(len(found))} — adopted as they are, marked')
         for what, n in checked.missing.items():
             say(f'  {what}: {n} file(s) missing from the original tree')
         for rel in checked.missing_paths[:10]:
@@ -1085,6 +1086,8 @@ def _adopt_apply(managed, root: Path | None, dry_run: bool, yes: bool, break_loc
         say(line)
     for what, why in r.refused.items():
         say(f"  {what} refused: {why}")
+    for what, n in r.differs.items():
+        say(f"  {what}: differs from the manifest: {_files(n)}")
     for what, n in r.incomplete.items():
         say(f"  {what} stored incomplete: {n} file(s) missing")
     if target is None and not complete:
@@ -1143,6 +1146,10 @@ def _adopt_host(path: Path, root: Path | None, repo: str | None) -> tuple[str, s
     return None
 
 
+def _files(n: int) -> str:
+    return f"{n} file{'s' if n != 1 else ''}"
+
+
 _HASHED = re.compile(r"^\s+.+: [\d,]+ files read \(.+\)$")      # _hash_progress's lines
 
 
@@ -1156,7 +1163,7 @@ def _adopt_over_ssh(host: str, far_path: str, far_root: str | None, repo, as_bas
     from mmw.site import ssh
     args = ["site", "adopt", far_path, *(["--root", far_root] if far_root else []),
             *(["--repo", repo] if repo else []), *(["--as", as_base] if as_base else []),
-            *(["--key", "-"] if key is not None else []), *(["--unverified"] if unverified else []),
+            *(["--key", "-"] if key is not None else []), *(["--unverified"] if key is None else []),
             *(["--break-lock"] if break_lock else [])]
     data = disk_io.ops.read_bytes(Path(key)) if key is not None else None
 
@@ -1280,19 +1287,15 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
     with tempfile.TemporaryDirectory() as tmp:
         keys = [key_bytes] if key_bytes is not None else target.network_keys() if target is not None else []
         keyring = keyring_from(keys, Path(tmp) / "keys.gpg") if keys else None
-        if keyring is None and not unverified:
-            if not (sys.stdin.isatty() and not yes):
-                err("no key to check the signatures with — pass --key FILE (upstream's public key), "
-                       "or --unverified to adopt without checking (marked 'signature not checked')")
-                return 1
-            if input("No key to check signatures with. Adopt unverified? [y/N] ").strip().lower() not in ("y", "yes"):
-                return 1
+        if keyring is None:
+            say("no key to check the signatures with — signatures not checked — "
+                "mmw site check-signatures checks them later")
         checked = []
         for t in sorted(trees, key=lambda t: min(x.date for x in t.tracks)):
             check = check_tree(t, keyring, progress=hashing(t.path))
             checked.append((t, check))
             sig = sorted(set(check.signature.values()))
-            notes = [", ".join(sig).replace("not checked", "signature not checked")]
+            notes = [", ".join(sig)]
             signers = sorted(set(check.signed_by.values()))
             if signers:                          # any key under keys/ can verify: say whose it was
                 notes.append("by " + "; ".join(signers))
@@ -1301,23 +1304,29 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
             if check.refused:
                 notes.append("refused: " + "; ".join(f"{d.rsplit('/', 1)[-1] or 'files'}: {why}"
                                                      for d, why in check.refused.items()))
+            nd = sum(len(v) for v in check.differs.values())
+            if nd:
+                notes.append(f"{_files(nd)} {'differs' if nd == 1 else 'differ'} from their Release — "
+                             "adopted as they are, marked")
+            if check.release_differs:
+                notes.append("Release and InRelease differ — adopted both; apt reads InRelease")
             say(f"  {t.path}: {' · '.join(notes)}")
+            stray = check.strays
             if check.unhashed:
                 n = sum(check.unhashed.values())
-                say(f"    not adopted: {n} index entr{'y' if n == 1 else 'ies'} with no SHA256 (MD5 only) — "
-                    "nothing to check those files by, so they stay out")
-            stray = check.strays
+                say(f"    adopted as they are: {n} index entr{'y' if n == 1 else 'ies'} with no SHA256 (MD5 only) — "
+                    "nothing to check those files by")
             if stray:
                 parts = ([f"{len(stray['pool'])} pool file(s) no index names"] if stray.get("pool") else []) + \
                         ([f"{len(stray['other'])} other file(s)"] if stray.get("other") else []) + \
-                        ([f"{len(stray['damaged'])} damaged (not what their name or SHA256SUMS says)"]
+                        ([f"{len(stray['damaged'])} not what their name or SHA256SUMS says"]
                          if stray.get("damaged") else []) + \
-                        ([f"{len(stray['unreadable'])} unreadable"] if stray.get("unreadable") else [])
+                        ([f"{len(stray['unlisted'])} by-hash file(s) of earlier Releases"]
+                         if stray.get("unlisted") else [])
                 if parts:
-                    say(f"    not adopted: {', '.join(parts)} (apt can't reach them)")
-                if stray.get("unlisted"):              # a full mirror keeps older generations' by-hash files
-                    say(f"    not adopted: {len(stray['unlisted'])} by-hash file(s) of earlier Releases — "
-                        "nothing here vouches for them (this Release doesn't list them)")
+                    say(f"    adopted as they are: {', '.join(parts)}")
+                if stray.get("unreadable"):
+                    say(f"    not adopted: {len(stray['unreadable'])} unreadable")
         if dry_run:
             return 0
         if not yes:
@@ -1354,8 +1363,10 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
                 say(f"  {r.label}  {suite} refused: {why}")
             for suite, n in r.incomplete.items():
                 say(f"  {r.label}  {suite} stored incomplete: {n} file(s) missing")
-            if r.unverified:
-                say(f"  {r.label}  signature not checked: {', '.join(r.unverified)}")
+            for suite, why in r.signature_bad.items():
+                say(f"  {r.label}  {suite} signature bad: {why}")
+            for suite, n in r.differs.items():
+                say(f"  {r.label}  {suite} differs from its Release: {_files(n)}")
     if moved:
         say(f"{path} was not changed — remove the adopted trees yourself once you're satisfied "
             "(not the ones served in place)")

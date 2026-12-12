@@ -111,10 +111,11 @@ class TreeCheck:
     expected: dict[str, tuple[str, int | None]] = field(default_factory=dict)   # rel → (sha256, size)
     present: dict[str, str] = field(default_factory=dict)       # rel → sha256 hashed (what adoption takes)
     sizes: dict[str, int] = field(default_factory=dict)         # rel → bytes, for what is present
-    mismatched: dict[str, list[str]] = field(default_factory=dict)   # rel → track dirs it refuses
+    differs: dict[str, dict[str, str]] = field(default_factory=dict)   # track dir ("" root) → {rel: promised sha256}
+    release_differs: list[str] = field(default_factory=list)         # track dirs whose Release isn't their InRelease
     missing: dict[str, list[str]] = field(default_factory=dict)      # rel → track dirs stored incomplete
     strays: dict[str, list[str]] = field(default_factory=dict)       # kind → rel paths (not imported)
-    refused: dict[str, str] = field(default_factory=dict)            # track dir → why
+    refused: dict[str, str] = field(default_factory=dict)            # track dir → why (outside the tree)
     stats: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)   # rel → (dev, ino, size, mtime)
     unhashed: dict[str, int] = field(default_factory=dict)          # track dir → index entries with no SHA256
     signed_by: dict[str, str] = field(default_factory=dict)         # track dir → "uid (fingerprint)" that verified it
@@ -272,11 +273,12 @@ def _cached_hash(path, st):
 
 def check_tree(tree: FoundTree, keyring: Path | None, progress=None) -> TreeCheck:
     """Signature, and every file against what the Release and its indexes
-    promise. A file that differs, a bad signature, a Release that isn't its
-    InRelease or a path leaving the tree refuses its suite; a file that isn't
-    there (or can't be read) leaves it incomplete; files nothing names are
-    strays (by-hash, installer files under a suite and the archive root's own
-    files are kept). `progress(rel, size)` per file hashed."""
+    promise. Only a path leaving the tree refuses a suite. A file that differs,
+    a bad signature or a Release that isn't its InRelease is reported
+    (`differs`, `signature`, `release_differs`) and the files are taken as
+    they are; a file that isn't there (or can't be read) leaves the suite
+    incomplete; files nothing names are strays, also taken (`present`) —
+    only unreadable ones stay out. `progress(rel, size)` per file hashed."""
     root = tree.path
     files = _files(root)
     check = TreeCheck()
@@ -305,11 +307,9 @@ def check_tree(tree: FoundTree, keyring: Path | None, progress=None) -> TreeChec
         check.signature[t.dir], signer = _signature_and_signer(d, keyring)
         if signer:
             check.signed_by[t.dir] = signer
-        if check.signature[t.dir].startswith("bad"):
-            check.refused[t.dir] = f"its signature is bad ({check.signature[t.dir][5:]})"
         release, inrelease = _release_text(d)
         if release is not None and inrelease is not None and release_body(inrelease) != release:
-            check.refused.setdefault(t.dir, "its Release and InRelease differ")
+            check.release_differs.append(t.dir)
         body = release if release is not None else release_body(inrelease)
         text = body.decode("utf-8", "replace")
         prefix = f"{t.dir}/" if t.dir else ""
@@ -360,9 +360,8 @@ def check_tree(tree: FoundTree, keyring: Path | None, progress=None) -> TreeChec
             continue
         bad = [tdir for tdir, (cs, _size) in by_track.items() if cs != got]
         if bad:
-            check.mismatched[rel] = sorted(bad)
             for tdir in bad:
-                check.refused.setdefault(tdir, f"{rel} differs from what its Release and indexes say")
+                check.differs.setdefault(tdir, {})[rel] = by_track[tdir][0]
         check.present[rel] = got
         check.expected[rel] = (got, by_track[owners[0]][1])
     suites = [f"{t.dir}/" for t in tree.tracks if t.dir]
@@ -370,7 +369,7 @@ def check_tree(tree: FoundTree, keyring: Path | None, progress=None) -> TreeChec
     # vouches for the installer's files in turn: path → sha256.
     installer_sums: dict[str, str] = {}
     for rel in sorted(check.present):
-        if rel.rsplit("/", 1)[-1] == "SHA256SUMS" and "/installer-" in rel and rel not in check.mismatched:
+        if rel.rsplit("/", 1)[-1] == "SHA256SUMS" and "/installer-" in rel and not any(rel in d for d in check.differs.values()):
             here = rel.rsplit("/", 1)[0]
             try:
                 text = (root / rel).read_text(errors="replace")
@@ -382,7 +381,12 @@ def check_tree(tree: FoundTree, keyring: Path | None, progress=None) -> TreeChec
                     name = parts[1][1:] if parts[1].startswith("*") else parts[1]
                     installer_sums[posixpath.normpath(f"{here}/{name}")] = parts[0].lower()
     for rel in sorted(files):
-        if rel in wants or rel in unhashed_files:
+        if rel in wants:
+            continue
+        if rel in unhashed_files:                    # MD5 only: said once as such, taken as it is
+            got = sha(rel)
+            if got is not None:
+                check.present[rel] = got
             continue
         if any(rel.startswith(s) for s in suites) or "/" not in rel:
             got = sha(rel)
@@ -392,13 +396,24 @@ def check_tree(tree: FoundTree, keyring: Path | None, progress=None) -> TreeChec
             elif "/by-hash/SHA256/" in rel and (rel.rsplit("/", 1)[-1] != got
                                                  or got not in release_hashes.get(suite, set())):
                 # Its name is its hash — and the Release must list that hash, or nothing vouches for it.
-                check.strays.setdefault("damaged" if rel.rsplit("/", 1)[-1] != got else "unlisted", []).append(rel)
+                name = rel.rsplit("/", 1)[-1]
+                check.strays.setdefault("damaged" if name != got else "unlisted", []).append(rel)
+                check.present[rel] = got
+                if name != got:
+                    check.differs.setdefault(suite or "", {})[rel] = name
             elif rel in installer_sums and installer_sums[rel] != got:
                 check.strays.setdefault("damaged", []).append(rel)
+                check.present[rel] = got
+                check.differs.setdefault(suite or "", {})[rel] = installer_sums[rel]
             else:
                 check.present[rel] = got                 # a suite's own file, or the archive root's
         else:
+            got = sha(rel)
+            if got is None:
+                check.strays.setdefault("unreadable", []).append(rel)
+                continue
             check.strays.setdefault("pool" if rel.startswith("pool/") else "other", []).append(rel)
+            check.present[rel] = got
     check.sizes = {rel: files[rel].st_size for rel in check.present}
     # Adopting needs what was promised only for files that aren't here: a full
     # Debian tree's million entries otherwise stay in memory per tree checked.
@@ -416,6 +431,8 @@ class AdoptResult:
     refused: dict[str, str] = field(default_factory=dict)      # suite → why
     incomplete: dict[str, int] = field(default_factory=dict)   # suite → files missing
     unverified: list[str] = field(default_factory=list)        # suites adopted with no signature check
+    signature_bad: dict[str, str] = field(default_factory=dict)   # suite → why its signature is bad
+    differs: dict[str, int] = field(default_factory=dict)      # suite → files marked as differing from its Release
     linked: int = 0
     copied: int = 0
     copied_bytes: int = 0
@@ -504,8 +521,9 @@ def adopt_tree(home: Path, tree: FoundTree, check: TreeCheck, *, repo: str | Non
     """Adopt a checked tree into the root of `home`: its files into the store,
     each suite a point on `repo`'s track at `base` (None: a new repository
     served at https://`base`/), then serve what its timeline chooses — the
-    newest complete point, unless pinned. A refused suite is skipped; a suite
-    with files missing is stored incomplete. The tree is not touched."""
+    newest complete point, unless pinned. A suite leaving the tree is skipped;
+    a suite with files missing is stored incomplete; files that differ from
+    their Release are adopted and marked on the point. The tree is not touched."""
     import json
 
     from mmw.core.publisher.manifest import now_stamp
@@ -551,13 +569,30 @@ def adopt_tree(home: Path, tree: FoundTree, check: TreeCheck, *, repo: str | Non
             if o.status == "conflict":
                 result.refused[suite] = o.note
                 continue
-            if o.status == "incomplete":
+            if o.status == "kept":
+                result.lines.append(f"  {suite}: kept this mirror's copy of {o.note} — "
+                                    "mmw site verify --points shows which matches its Release")
+            if o.status == "incomplete" or (o.status == "kept" and o.missing):
                 result.incomplete[suite] = o.missing
-            if d.track and d.track not in verified and o.point is not None and o.status == "new":
-                db.set_meta(unverified_key(db.point(o.point)), "1")
-                result.unverified.append(suite)
+            point = db.point(o.point) if o.point is not None else None
+            if point is not None:
+                tdir = d.track[len(base) + 1:] if d.track != base else ""
+                promised = {**check.differs.get("", {}), **check.differs.get(tdir, {})}
+                before = set(db.unmatched(point))
+                db.mark_unmatched(point, {f"{base}/{rel}": cs for rel, cs in promised.items()})
+                marked = len(set(db.unmatched(point)) - before)
+                if marked:
+                    result.differs[suite] = marked
+                if d.track and d.track not in verified and o.status == "new":
+                    sig = check.signature.get(tdir, "")
+                    if sig.startswith("bad"):
+                        db.set_meta(unverified_key(point), sig if sig.startswith("bad: ") else f"bad: {sig[3:].lstrip(': ')}")
+                        result.signature_bad[suite] = sig[5:]
+                    else:
+                        db.set_meta(unverified_key(point), "1")
+                        result.unverified.append(suite)
             result.lines.append(f"  {label}  {suite} {d.date[:4]}-{d.date[4:6]}-{d.date[6:8]} "
-                                f"{'stored, incomplete' if o.status == 'incomplete' else o.status}")
+                                f"{'stored, incomplete' if o.status == 'incomplete' or o.missing else o.status}")
         if new and state is None:
             from mmw.core.config import MirrorConfig
             unit = MirrorConfig(name=label, provider="apt-flat" if tree.flat else "apt",
@@ -682,6 +717,7 @@ class ApplyCheck:
     stats: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
     sizes: dict[str, int] = field(default_factory=dict)
     refused: dict[str, str] = field(default_factory=dict)
+    differs: dict[str, dict[str, str]] = field(default_factory=dict)    # base → {rel: manifest sha256}
     missing: dict[str, int] = field(default_factory=dict)
     missing_paths: list[str] = field(default_factory=list)
 
@@ -701,14 +737,15 @@ def check_apply_tree(tree: ApplyTree, progress=None) -> ApplyCheck:
             continue
         try:
             got = _cached_hash(tree.path / rel, st)
-        except OSError as exc:
-            check.refused.setdefault(base or 'network files', f'{rel} cannot be read: {exc}')
+        except OSError:
+            group = base or 'network files'
+            check.missing[group] = check.missing.get(group, 0) + 1
+            check.missing_paths.append(rel)
             continue
         if progress:
             progress(rel, st.st_size)
         if base is not None and got != want:
-            check.refused.setdefault(base, f"{rel} differs from the tree's manifest")
-            continue
+            check.differs.setdefault(base, {})[rel] = want
         check.present[rel], check.stats[rel], check.sizes[rel] = got, _stat_key(st), st.st_size
     return check
 
@@ -764,7 +801,7 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
     result.lines.extend(f'  missing: {rel}' for rel in check.missing_paths[:10])
     if len(check.missing_paths) > 10:
         result.lines.append(f'  … and {len(check.missing_paths) - 10:,} more missing files')
-    if in_place and (result.refused or any(base != 'network files' for base in check.missing)):
+    if in_place and any(base != 'network files' for base in check.missing):
         return result  # Leave the original manifest and served tree usable.
     if in_place:
         home = H.root_home(tree.path)
@@ -796,7 +833,7 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
         for base in bases:
             if base in result.refused:
                 continue
-            rows = {rel: cs for rel, cs in tree.rows.items() if base_of(rel) == base}
+            rows = {rel: present.get(rel, cs) for rel, cs in tree.rows.items() if base_of(rel) == base}
             known = serving.get(base)
             # A base this mirror already serves: its points join that repository.
             key, label = (known.repo, known.label) if known is not None else (ADOPTED + base, base)
@@ -807,9 +844,19 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
             keys.append(key)
             for o in outcomes:
                 suite = o.suite or "files"
+                if o.point is not None and check.differs.get(base):
+                    point = db.point(o.point)
+                    before = set(db.unmatched(point))
+                    db.mark_unmatched(point, check.differs[base])
+                    n = len(set(db.unmatched(point)) - before)
+                    if n:
+                        result.differs[base] = result.differs.get(base, 0) + n
                 if o.status == "conflict":
                     result.refused[f"{base} {suite}"] = o.note
-                elif o.status == "incomplete":
+                elif o.status == "kept":
+                    result.lines.append(f"  {base}  {suite}: kept this mirror's copy of {o.note} — "
+                                        "mmw site verify --points shows which matches its Release")
+                if o.status == "incomplete" or (o.status == "kept" and o.missing):
                     result.incomplete[f"{base} {suite}"] = o.missing
             result.lines.append(f"  {base}  {len(outcomes)} suite(s) adopted")
         mine = H.load_site(home).network

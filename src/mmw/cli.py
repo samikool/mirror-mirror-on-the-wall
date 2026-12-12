@@ -881,8 +881,9 @@ def cmd_site_adopt(path: Path = typer.Argument(..., help="A folder holding APT t
                                                                  "(deb.debian.org/debian)"),
                    key: Path = typer.Option(None, "--key", help="Upstream's public key, to check signatures with "
                                                                "(default: the keys this mirror serves)"),
-                   unverified: bool = typer.Option(False, "--unverified",
-                                                   help="Adopt without a key: marked 'signature not checked'"),
+                   unverified: bool = typer.Option(False, "--unverified", hidden=True,
+                                                   help="Ignored: adopting without a key always marks "
+                                                        "'signature not checked'"),
                    dry_run: bool = typer.Option(False, "--dry-run", help="Find and check; adopt nothing"),
                    yes: bool = _YES, break_lock: bool = _BREAK_LOCK):
     """Take over APT trees mmw didn't make: each found, checked against its

@@ -119,7 +119,7 @@ def merge_site_repositories(home: Path, older: str, newer: str, *, dry_run: bool
                 draft = PointDraft(p.tracks[t.name], point.ident, point.date, {}, files)
                 pid, status = db.import_point(tid, draft, sizes, point.stamp, point.snap_label, commit=False)
                 mapped[point.id] = pid
-                if status.startswith("conflict:"):
+                if status.startswith("kept:"):
                     db.rollback()
                     raise ValueError(f"{status.split(':', 1)[1]} differs between {o.label} and {n.label} inside one "
                                      "Release — the store or one of them is damaged; mmw site verify")

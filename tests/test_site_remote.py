@@ -143,3 +143,29 @@ def test_deleted_says_when_deleted_versions_came(hosts, tmp_path):  # noqa: F811
     ops.delete_point(home, "a", nth(home, "a", 1))
     code, out = _call(["deleted", str(r1), "a"])
     assert code == 0 and _lines(out)[-1] == {"stamps": [oldest.stamp]}
+
+
+def test_marks_verb_returns_what_ops_marks_does(tmp_path):
+    from mmw.site import ops
+    from mmw.site.adopt import adopt_tree, check_tree, find_trees
+    from mmw.site import home as H
+    from apt_tree import make_tree
+    r1 = tmp_path / "srv"
+    home = H.init_root(r1, name="main", set_id="s1", network="oak")
+    (tree,) = find_trees(make_tree(tmp_path / "t"))
+    r = adopt_tree(home, tree, check_tree(tree, None), repo=None, label="Debian", base="deb.debian.org/debian")
+    expect = ops.marks(home, r.repo)
+    assert expect and expect[0].startswith("signature not checked: stable ")
+    code, out = _call(["marks", str(r1), r.repo])
+    assert code == 0 and _lines(out)[-1] == {"lines": expect}
+
+
+def test_marks_from_an_older_mmw_is_empty(monkeypatch):
+    from mmw.site import sshroot
+    root = sshroot.SshRoot("h:/x", {"path": "/x", "name": "x", "set_id": "s", "network": "n", "members": ["x"],
+                                     "hostnames": []})
+
+    def old(*a, **k):
+        raise ValueError("unknown verb marks")
+    monkeypatch.setattr(root, "_call", old)
+    assert root.marks("r") == []

@@ -37,14 +37,14 @@ def test_import_point_is_idempotent(db):
     assert db.tracks("R")[0].suite == "bookworm"
 
 
-def test_import_point_widens_and_detects_conflict(db):
+def test_import_point_widens_and_keeps_on_clash(db):
     t = _track(db)
     pid, _ = db.import_point(t, _draft(), SIZES, "s", None)
     wider = _draft(files={f"{T}/Release": "c1", "h/debian/pool/a.deb": "c2", "h/debian/pool/b.deb": "c3"})
     assert db.import_point(t, wider, SIZES, "s", None) == (pid, "widened")
     assert set(db.point_files(pid)) == {f"{T}/Release", "h/debian/pool/a.deb", "h/debian/pool/b.deb"}
     clash = _draft(files={f"{T}/Release": "c1", "h/debian/pool/a.deb": "c9"})
-    assert db.import_point(t, clash, SIZES, "s", None) == (pid, "conflict:h/debian/pool/a.deb")
+    assert db.import_point(t, clash, SIZES, "s", None) == (pid, "kept:h/debian/pool/a.deb")
     assert db.point_files(pid)["h/debian/pool/a.deb"] == "c2"
 
 
@@ -136,3 +136,36 @@ def test_old_database_gains_tables(tmp_path):
         cols = {r[1] for r in db._conn.execute("PRAGMA table_info(versions)")}
         tables = {r[0] for r in db._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "points" in cols and {"tracks", "points", "point_files"} <= tables
+
+
+A = "h/debian/pool/a.deb"
+
+
+def test_a_clean_copy_repairs_an_adopted_point(db):
+    t = _track(db)
+    pid, _ = db.import_point(t, _draft(files={f"{T}/Release": "c1", A: "c9"}), SIZES, "s", None)
+    db.mark_unmatched(db.point(pid), {A: "c2", "not/held": "c3"})
+    assert db.unmatched(db.point(pid)) == {A: "c2"}
+    pid2, status = db.import_point(
+        t, _draft(files={f"{T}/Release": "c1", A: "c2", "h/debian/pool/b.deb": "c3"}), SIZES, "s", None)
+    assert (pid2, status) == (pid, "repaired")
+    assert db.point_files(pid)[A] == "c2" and db.point_files(pid)["h/debian/pool/b.deb"] == "c3"
+    assert db.unmatched(db.point(pid)) == {}
+    assert not db.metas("unmatched:")
+
+
+def test_a_clash_on_an_unmarked_path_keeps_this_mirrors_copy(db):
+    t = _track(db)
+    pid, _ = db.import_point(t, _draft(), SIZES, "s", None)
+    other = _draft(files={f"{T}/Release": "c1", A: "c9", "h/debian/pool/b.deb": "c3"})
+    assert db.import_point(t, other, SIZES, "s", None) == (pid, f"kept:{A}")
+    assert db.point_files(pid)[A] == "c2"
+    assert db.point_files(pid)["h/debian/pool/b.deb"] == "c3"
+
+
+def test_a_marked_path_with_a_third_checksum_is_kept_not_repaired(db):
+    t = _track(db)
+    pid, _ = db.import_point(t, _draft(files={f"{T}/Release": "c1", A: "c9"}), SIZES, "s", None)
+    db.mark_unmatched(db.point(pid), {A: "c2"})
+    assert db.import_point(t, _draft(files={f"{T}/Release": "c1", A: "c3"}), SIZES, "s", None) == (pid, f"kept:{A}")
+    assert db.unmatched(db.point(pid)) == {A: "c2"} and db.point_files(pid)[A] == "c9"

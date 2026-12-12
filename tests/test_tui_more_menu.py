@@ -18,7 +18,7 @@ PAGES = (RepositoriesPage, NetworksPage, SiteHomePage, MirrorSection, ServingSec
 
 def test_the_far_sides_more_entries():
     assert SiteHomePage.MORE == ("clean_up", "combine", "merge_into", "packages", "suite_settings", "label",
-                                 "find", "refresh")
+                                 "find", "refresh", "pypi_from_folder")
     assert MirrorSection.MORE == ("adopted", "tidy", "check_signatures")
     assert ServingSection.MORE == ("local_update",)
 

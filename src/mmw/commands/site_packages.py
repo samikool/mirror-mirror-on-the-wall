@@ -1,4 +1,5 @@
-"""`mmw site packages` — local debs a site adds to a repository it serves."""
+"""`mmw site packages` — local debs, wheels and sdists a site adds to a
+repository it serves (wheels and sdists: its PyPI mirror)."""
 import sys
 from pathlib import Path
 
@@ -59,9 +60,54 @@ def _ask(clash) -> str:
             return {"k": "keep", "d": "drop", "c": "cancel"}[a]
 
 
+def _kinds(paths) -> set[str]:
+    """"deb" and/or "dist" — what kinds of package `paths` hold."""
+    from mmw.core import disk_io
+    from mmw.site.pypi_layer import is_dist
+    kinds = set()
+    for p in map(Path, paths):
+        files = ([f for f in disk_io.ops.rglob(p, "*") if disk_io.ops.is_file(f)]
+                 if disk_io.ops.is_dir(p) else [p])
+        for f in files:
+            if f.name.endswith(".deb"):
+                kinds.add("deb")
+            elif is_dist(f.name):
+                kinds.add("dist")
+    return kinds
+
+
+def _home_for_pypi(root):
+    """The home of the root serving PyPI, else of this machine's root (the
+    drop then creates the PyPI mirror there)."""
+    try:
+        return _local(root, "pypi")[0]
+    except KeyError:
+        return _local(root)[0]
+
+
+def add_pypi(paths, *, root) -> int:
+    from mmw.site.pypi_layer import add_pypi_packages
+
+    def act():
+        for line in add_pypi_packages(_home_for_pypi(root), paths):
+            typer.echo(line)
+    return _run(act)
+
+
 def add(paths, *, repo, suite, component, resign, unsigned, on_clash, root) -> int:
     from mmw.site.db import SiteDB
     from mmw.site.layers import add_site_packages, check_site_clashes
+
+    if repo is None:
+        kinds = _kinds(paths)
+        if kinds == {"dist"}:
+            repo = "pypi"
+        else:
+            eprint("pass --repo: debs and wheels go to different repositories" if kinds == {"deb", "dist"}
+                   else "pass --repo: the repository these packages go into")
+            return 2
+    if repo.lower() == "pypi":
+        return add_pypi(paths, root=root)
 
     def act():
         if resign and unsigned:
@@ -94,7 +140,7 @@ def list_(root) -> int:
         if not rows:
             typer.echo("No local packages.")
         for label, location, name, _repo in rows:
-            typer.echo(f"{label}  {location}  {name}")
+            typer.echo(f"{label}  {location}  {name}" if location else f"{label}  {name}")
     return _run(act)
 
 

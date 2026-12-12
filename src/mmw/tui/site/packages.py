@@ -1,5 +1,6 @@
 """The far side's local packages: debs this site adds to a repository it
-serves, and how it is then signed. Every change serves the repository again
+serves, and how it is then signed — or, for its PyPI mirror, wheels and
+sdists (no signing, no suites). Every change serves the repository again
 (`ops.relayer`); the functions are the ones `mmw site packages` uses."""
 import asyncio
 from pathlib import Path
@@ -28,6 +29,16 @@ def _keys(home: Path) -> list[tuple[str, str]]:
     return [("no key", _NO_KEY), *[(n, n) for n in names]]
 
 
+def tell_lines(app, title: str, lines: list[str]) -> None:
+    """Every line an add said beyond "added …" — skipped files, clashes —
+    in one dialog: the CLI prints each, so the TUI shows each."""
+    others = [line for line in lines if not line.startswith("added ") and line != "created the PyPI mirror"]
+    if others:
+        from mmw.tui.ui.dialog import ConfirmDialog
+        app.push_screen(ConfirmDialog(title, escape("\n".join(others)), confirm_label="OK",
+                                      cancel_label="Close", confirm_variant="primary"))
+
+
 class SitePackagesPage(Page):
     TITLE = "Local packages"
 
@@ -37,8 +48,14 @@ class SitePackagesPage(Page):
         self.subtitle = repo
         self._dims: dict = {}
         self._rows: list[tuple[str, str]] = []
+        self.pypi = repo == "pypi"
 
     def compose_body(self) -> ComposeResult:
+        if self.pypi:
+            yield Label("Wheels and sdists served from this PyPI mirror, on top of every point it serves.",
+                        id="spkg-note")
+            yield ListView(id="spkg-debs")
+            return
         with SiteDB(self.home) as db:
             layer = db.layer(self.repo)
         keys = _keys(self.home)
@@ -63,10 +80,15 @@ class SitePackagesPage(Page):
     def compose_actions(self) -> ComposeResult:
         yield Button("Add…", id="btn-spkg-add", compact=True)
         yield Button("Remove", id="btn-spkg-remove", compact=True)
+        if self.pypi:
+            return
         yield Button("Sources file", id="btn-spkg-sources", compact=True)
         yield Button("Save", id="btn-spkg-save", variant="primary", compact=True)
 
     def on_mount(self) -> None:
+        if self.pypi:
+            self.run_worker(self._list(), group="spkg-load", exclusive=True, exit_on_error=False)
+            return
         self._signing_changed()
         self.run_worker(self._load(), group="spkg-load", exclusive=True, exit_on_error=False)
 
@@ -107,7 +129,7 @@ class SitePackagesPage(Page):
         listing = self.query_one("#spkg-debs", ListView)
         await listing.clear()
         for loc, name in self._rows:
-            await listing.append(ListItem(Label(f"{escape(loc)}  {escape(name)}")))
+            await listing.append(ListItem(Label(f"{escape(loc)}  {escape(name)}" if loc else escape(name))))
 
     def _choices(self) -> dict:
         return {"signing": self.query_one("#spkg-signing", Select).value,
@@ -150,6 +172,14 @@ class SitePackagesPage(Page):
 
     async def _add_flow(self) -> None:
         from mmw.tui.path_pick import PathPickPage
+        if self.pypi:
+            from mmw.site.pypi_layer import DIST_SUFFIXES
+            picked = await self.app.push_screen_wait(PathPickPage(
+                "Add packages", "A wheel or sdist, or a folder of them (a wheelhouse)", dirs_only=False,
+                suffixes=DIST_SUFFIXES))
+            if picked is not None:
+                await self.add_dists([Path(picked)])
+            return
         picked = await self.app.push_screen_wait(PathPickPage(
             "Add packages", "A .deb file, or a folder of them", dirs_only=False, suffixes=(".deb",)))
         if picked is not None:
@@ -185,6 +215,21 @@ class SitePackagesPage(Page):
             return
         await self._list()
         self.set_status(f"{' '.join(notes[-1:])} {said}", "ok")
+
+    async def add_dists(self, paths: list[Path]) -> None:
+        """Wheels and sdists into the PyPI mirror (`mmw site packages add`)."""
+        from mmw.site.pypi_layer import add_pypi_packages
+        try:
+            lines = await asyncio.to_thread(add_pypi_packages, self.home, paths)
+        except ValueError as e:
+            self.set_status(str(e), "error")
+            return
+        await self._list()
+        added = sum(line.startswith("added ") for line in lines)
+        others = [line for line in lines if not line.startswith("added ") and line != "created the PyPI mirror"]
+        self.set_status(f"{added} added." + (f" {len(others)} more to read." if others else ""),
+                        "warning" if others and not added else "ok")
+        tell_lines(self.app, "Adding packages", lines)
 
     @on(Button.Pressed, "#btn-spkg-remove")
     def _remove_pressed(self) -> None:

@@ -73,6 +73,9 @@ def build_overlay(home: Path, db, store, repo: str, version_id: int) -> OverlayR
     """The overlay that serving `version_id` of `repo` needs, built (or
     found) and stored. No layer: no overlay. A layer that cannot be built
     — debs with upstream signing, no key — is a hold, with the reason."""
+    if repo == "pypi":                    # wheels and sdists, not debs: no signing, no dists/ tree
+        from mmw.site.pypi_layer import build_pypi_overlay
+        return build_pypi_overlay(home, db, store, repo, version_id)
     from mmw.core import layers as core
     result = OverlayResult()
     layer = db.layer(repo)
@@ -217,10 +220,14 @@ def add_site_packages(home: Path, db, store, repo: str, paths, *, suite=None, co
 def remove_site_package(home: Path, repo: str, filename: str, *, location: str | None = None) -> list[Path]:
     """`location`: `suite/component`, to remove one of several of that name."""
     from mmw.core import layers as core
+    from mmw.site.pypi_layer import layer_dists
     folder = site_layer_dir(Path(home), repo)
-    found = ([p for p in disk_io.ops.rglob(folder, "*.deb") if p.name == filename
-              and (location is None or f"{p.parent.parent.name}/{p.parent.name}" == location)]
-             if disk_io.ops.is_dir(folder) else [])
+    if repo == "pypi":
+        found = [p for p in layer_dists(home, repo) if p.name == filename]
+    else:
+        found = ([p for p in disk_io.ops.rglob(folder, "*.deb") if p.name == filename
+                  and (location is None or f"{p.parent.parent.name}/{p.parent.name}" == location)]
+                 if disk_io.ops.is_dir(folder) else [])
     if not found:
         raise core.PackagesError(f"{filename} is not in {repo}'s local packages")
     for p in found:
@@ -228,11 +235,15 @@ def remove_site_package(home: Path, repo: str, filename: str, *, location: str |
     return found
 
 
-def list_site_packages(home: Path, db) -> list[tuple[str, str, str]]:
+def list_site_packages(home: Path, db) -> list[tuple[str, str, str, str]]:
+    """(label, suite/component — empty for PyPI —, filename, repository key)."""
+    from mmw.site.pypi_layer import layer_dists
     out = []
     for state in db.repo_states():
         folder = site_layer_dir(Path(home), state.repo)
-        if disk_io.ops.is_dir(folder):
+        if state.repo == "pypi":
+            out += [(state.label, "", p.name, state.repo) for p in layer_dists(home, state.repo)]
+        elif disk_io.ops.is_dir(folder):
             out += [(state.label, f"{p.parent.parent.name}/{p.parent.name}", p.name, state.repo)
                     for p in sorted(disk_io.ops.rglob(folder, "*.deb"))]
     return out

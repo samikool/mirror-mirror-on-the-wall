@@ -582,6 +582,29 @@ Moving a repository to another root (`mmw site move`) takes its local
 packages along; the new root needs the signing key too. In the TUI: `k` on a
 repository (Repositories), `K` in Serving for a root's signing keys.
 
+### Wheels and sdists: a wheelhouse
+
+Python packages brought over by hand go into the PyPI mirror the same way —
+point mmw at the files, or at a wheelhouse folder (searched all the way down):
+
+```bash
+mmw site packages add ./wheelhouse            # wheels and sdists alone go to PyPI
+mmw site packages list
+mmw site packages remove extra-1.0-py3-none-any.whl --repo pypi
+```
+
+They are served at PyPI's own paths, so `pip install` and lockfiles with
+hashes work as they would upstream, and every later bundle, hold, roll back
+and forward keeps them — no signing step, PyPI has none. A site with no PyPI
+mirror gets one from the first wheelhouse; a bundle that brings PyPI later
+joins it, with the wheels still on top. Anything in the folder that is not a
+wheel or sdist is skipped, one warning each. A file named like one the mirror
+already serves is never listed in its place: identical, it is *already
+served*; different, the mirror's stays on the project's page, with a warning.
+Debs and wheels in one call need `--repo`. In the TUI: `k` on PyPI
+(Repositories), or **New PyPI mirror from a folder…** (`P`, under More…) when
+there is none yet.
+
 ### Keys from the connected side
 
 A network can carry signing keys across:

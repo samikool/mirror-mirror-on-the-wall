@@ -986,15 +986,17 @@ def cmd_site_key_remove(name: str = typer.Argument(...), root: Path = _ROOT):
     raise typer.Exit(remove(_cfg_dir(), name, keyring, in_use))
 
 
-site_packages_app = typer.Typer(help="Local .debs this site adds to a repository it serves.",
+site_packages_app = typer.Typer(help="Local .debs, wheels and sdists this site adds to a repository it serves.",
                                 no_args_is_help=True)
 site_app.add_typer(site_packages_app, name="packages")
 
 
 @site_packages_app.command("add")
 def cmd_site_packages_add(
-    paths: list[Path] = typer.Argument(..., help=".deb files or folders of them"),
-    repo: str = typer.Option(..., "--repo", help="Repository (URL or name)"),
+    paths: list[Path] = typer.Argument(..., help=".deb files, wheels or sdists, or folders of them "
+                                             "(searched all the way down)"),
+    repo: str = typer.Option(None, "--repo", help="Repository (URL or name); wheels and sdists alone go "
+                                                  "to PyPI, which is created when there is none"),
     suite: str = typer.Option(None, "--suite", help="Default: the first it has"),
     component: str = typer.Option(None, "--component", help="Default main"),
     resign: str = typer.Option(None, "--resign", metavar="KEY", help="Re-sign with this site key"),
@@ -1002,7 +1004,8 @@ def cmd_site_packages_add(
     on_clash: str = typer.Option(None, "--on-clash", help="keep or drop a deb that clashes with upstream's"),
     root: Path = _ROOT,
 ):
-    """Add local .debs to a repository this site serves; it is served again with them."""
+    """Add local .debs to a repository this site serves, or wheels and sdists (a wheelhouse) to its
+    PyPI mirror; it is served again with them, through every bundle after."""
     from mmw.commands.site_packages import add
     if on_clash not in (None, "keep", "drop"):
         typer.echo("--on-clash is keep or drop", err=True)
@@ -1013,7 +1016,7 @@ def cmd_site_packages_add(
 
 @site_packages_app.command("list")
 def cmd_site_packages_list(root: Path = _ROOT):
-    """Every local .deb, by repository."""
+    """Every local .deb, wheel and sdist, by repository."""
     from mmw.commands.site_packages import list_
     raise typer.Exit(list_(root))
 
@@ -1021,7 +1024,7 @@ def cmd_site_packages_list(root: Path = _ROOT):
 @site_packages_app.command("remove")
 def cmd_site_packages_remove(filename: str = typer.Argument(...),
                              repo: str = typer.Option(..., "--repo"), root: Path = _ROOT):
-    """Remove a local .deb; the repository is served again without it."""
+    """Remove a local .deb, wheel or sdist; the repository is served again without it."""
     from mmw.commands.site_packages import remove
     raise typer.Exit(remove(filename, repo=repo, root=root))
 

@@ -1,5 +1,6 @@
 """Repositories: every repository the site serves, and the selected one's
 history beside it (approved layouts A and B)."""
+import asyncio
 from pathlib import Path
 import time
 
@@ -68,7 +69,9 @@ class SiteHomePage(SiteSection):
             "the selected point's sources.list line for its dated URL.\n"
             "Serving a point pins its suite there — bundles then store newer ones without\n"
             "serving them, until you forward it.\n"
-            "k: local .debs this site adds to the repository, and how it is then signed;\n"
+            "k: local .debs this site adds to the repository, and how it is then signed —\n"
+            "for PyPI, its wheels and sdists; P: a PyPI mirror made from a folder of wheels\n"
+            "and sdists, when there is none (mmw site packages add);\n"
             "K: this site's signing keys (carried ones from the connected side included);\n"
             "u: bring in the mmw instances this site serves locally (mmw site local);\n"
             "s: what the mirror keeps (and what each choice frees) and its lag; e: a suite's own keep and lag;\n"
@@ -93,8 +96,10 @@ class SiteHomePage(SiteSection):
         Binding("slash", "find", "Find package", show=False),
         Binding("l", "label", "Label…", show=False),
         Binding("ctrl+r", "refresh", "Refresh", show=False),
+        Binding("P", "pypi_from_folder", "New PyPI mirror from a folder…", show=False),
     ]
-    MORE = ("clean_up", "combine", "merge_into", "packages", "suite_settings", "label", "find", "refresh")
+    MORE = ("clean_up", "combine", "merge_into", "packages", "suite_settings", "label", "find", "refresh",
+            "pypi_from_folder")
 
     def __init__(self):
         super().__init__()
@@ -730,6 +735,45 @@ class SiteHomePage(SiteSection):
         from mmw.tui.site.packages import SitePackagesPage
         home, store = root.packages_target()
         self.app.push_screen(SitePackagesPage(home, store, repo), lambda _: self._load())
+
+    def _has_pypi(self) -> bool:
+        return any(st.repo == "pypi" for st in self._states)
+
+    def more_entries(self):
+        # Making the PyPI mirror is offered only while there is none; after,
+        # its wheels are managed under Packages (k) like any layer.
+        entries = super().more_entries()
+        return [e for e in entries if e[0] != "pypi_from_folder"] if self._has_pypi() else entries
+
+    def action_pypi_from_folder(self) -> None:
+        self.start_flow(self._pypi_from_folder)
+
+    async def _pypi_from_folder(self) -> None:
+        from mmw.site.pypi_layer import DIST_SUFFIXES
+        from mmw.tui.path_pick import PathPickPage
+        picked = await self.app.push_screen_wait(PathPickPage(
+            "New PyPI mirror from a folder", "A wheelhouse: a folder of wheels and sdists, or one file",
+            dirs_only=False, suffixes=DIST_SUFFIXES))
+        if picked is not None:
+            await self.pypi_from_paths([Path(picked)])
+
+    async def pypi_from_paths(self, paths: list[Path]) -> None:
+        """Serve `paths`' wheels and sdists from the PyPI mirror, making it
+        (`mmw site packages add`)."""
+        from mmw.site.pypi_layer import add_pypi_packages
+        root = self._local_root()
+        if root is None:
+            return
+        home, _store = root.packages_target()
+        try:
+            lines = await asyncio.to_thread(add_pypi_packages, home, paths)
+        except (ValueError, OSError) as e:
+            self.set_status(str(e), "error")
+            return
+        from mmw.tui.site.packages import tell_lines
+        added = sum(line.startswith("added ") for line in lines)
+        self._load(done=f"PyPI: {added} package{'' if added == 1 else 's'} added", kind="ok" if added else "warning")
+        tell_lines(self.app, "New PyPI mirror", lines)
 
     def action_combine(self) -> None:
         """Serve slices from different days of one suite together (re-signed)."""

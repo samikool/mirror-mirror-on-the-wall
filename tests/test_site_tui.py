@@ -12,7 +12,7 @@ from test_site_apply import env  # noqa: F401
 from test_site_ops import _three
 from test_dry_run_totals import two_mirrors  # noqa: F401
 from site_run import run_done
-from waiting import until
+from waiting import settle, until
 from site_jobs import close_job, job_named, job_view, stop_job, to_section  # noqa: F401
 
 
@@ -118,6 +118,38 @@ def test_forward_and_hold_keys(env, tmp_path):  # noqa: F811
         app.screen.query_one("#site-repos", DataTable).focus()
         await pilot.press("h")
         await until(pilot, lambda: any(r[0] == "a" and r[1].endswith("held") for r in _rows(app, "site-repos")))
+    _run(home, check)
+
+
+def test_an_older_load_landing_late_never_hides_a_newer_one(env, tmp_path, monkeypatch):  # noqa: F811
+    """Two loads of Repositories can be in flight (a job's end and a switch
+    back each start one). One that read the mirror before a hold, landing
+    after the hold's own reload, must not put the old state back on screen."""
+    import threading
+    from mmw.tui.site import home as home_page
+    cfg, home, root, trees = _three(env, tmp_path)
+    real, gate, read_first = home_page.ops.set_status, threading.Event(), threading.Event()
+    calls = []
+
+    def slow_first(mset):
+        rows = real(mset)
+        calls.append(1)
+        if len(calls) == 2:                       # the stale load: read, then held back
+            read_first.set()
+            gate.wait(30)
+        return rows
+    monkeypatch.setattr(home_page.ops, "set_status", slow_first)
+
+    async def check(app, pilot):
+        await until(pilot, lambda: any(r[0] == "a" for r in _rows(app, "site-repos")))
+        app.screen.action_refresh()               # the load that will land late
+        await until(pilot, lambda: read_first.is_set())
+        ops.hold(home, "a")
+        app.screen.action_refresh()               # the newer load: sees the hold
+        await until(pilot, lambda: any(r[0] == "a" and r[1].endswith("held") for r in _rows(app, "site-repos")))
+        gate.set()
+        await settle(pilot)
+        assert any(r[0] == "a" and r[1].endswith("held") for r in _rows(app, "site-repos"))
     _run(home, check)
 
 

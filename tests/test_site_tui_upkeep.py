@@ -103,7 +103,9 @@ def test_adopted_trees_and_checking_signatures(mirror):
     async def check(app, pilot):
         await to_section(pilot, app, "mirror")
         await pilot.press("o")
-        await until(pilot, lambda: type(app.screen).__name__ == "AdoptedPage")
+        # The screen is current before its children mount: wait for the note itself.
+        await until(pilot, lambda: type(app.screen).__name__ == "AdoptedPage"
+                    and app.screen.query("#adopted-note") and app.screen.query("#btn-adopted-close"))
         assert "Nothing adopted" in str(app.screen.query_one("#adopted-note").render())
         app.screen.query_one("#btn-adopted-close").press()
         await until(pilot, lambda: type(app.screen).__name__ == "MirrorSection")

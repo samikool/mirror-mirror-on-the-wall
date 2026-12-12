@@ -223,13 +223,18 @@ class SiteHomePage(SiteSection):
     def action_refresh(self) -> None:
         self._load()
 
-    @work(thread=True, exclusive=True, group="site-load", exit_on_error=False)
     def _load(self, done: str | None = None, kind: str = "ok") -> None:
         """Reload; `done` is an action's message, said once the list is back
         (a reload landing after it would otherwise talk over it)."""
+        self._read(self._begin_read(), done, kind)
+
+    @work(thread=True, exclusive=True, group="site-load", exit_on_error=False)
+    def _read(self, gen: int, done: str | None, kind: str) -> None:
+        """**Blocking.** Several can be in flight (a job's end and a switch
+        back each start one); only the newest begun is shown (`_landed`)."""
         said = self._said                        # a message after this one outranks the load's summary
         if self.app.mset is None:
-            self.app.call_from_thread(self._loaded, [], {}, "no mirror opened yet")
+            self.app.call_from_thread(self._loaded, gen, [], {}, "no mirror opened yet")
             return
         try:
             self.app.reopen()
@@ -257,10 +262,9 @@ class SiteHomePage(SiteSection):
             from mmw.commands.site import conversion_notices
             notices = conversion_notices(self.app.mset)
         except Exception as e:  # noqa: BLE001 — shown on the page
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self.app.call_from_thread(self._failed, gen, str(e))
             return
-        self._last_apply = last
-        self.app.call_from_thread(self._loaded, states, newest, done, root_of, kept, kind, said)
+        self.app.call_from_thread(self._loaded, gen, states, newest, done, root_of, kept, kind, said, last)
         if notices:
             self.app.call_from_thread(self._converted, notices)
 
@@ -272,10 +276,20 @@ class SiteHomePage(SiteSection):
             "Converted to timelines", _esc("\n".join(notices)),
             confirm_label="OK", cancel_label="Close", confirm_variant="primary"))
 
-    def _loaded(self, states, newest, done: str | None = None, root_of=None, kept=None,
-                kind: str = "ok", said: int | None = None) -> None:
-        if not self.is_attached:
+    def _failed(self, gen: int, message: str) -> None:
+        then = self._landed(gen)
+        if then is None or not self.is_attached:
             return
+        self.set_status(message, "error")
+        then()
+
+    def _loaded(self, gen: int, states, newest, done: str | None = None, root_of=None, kept=None,
+                kind: str = "ok", said: int | None = None, last=(None,)) -> None:
+        then = self._landed(gen)
+        if then is None or not self.is_attached:
+            return
+        if last != (None,):                      # read with the list (not when there's no mirror)
+            self._last_apply = last
         self._states = states
         self._root_of, self._kept = root_of or {}, kept or {}
         t = self.query_one("#site-repos", DataTable)
@@ -318,6 +332,7 @@ class SiteHomePage(SiteSection):
             elif said is None or said == self._said:   # nothing said since the load began
                 self.set_status(f"{len(states)} repositor{'y' if len(states) == 1 else 'ies'}")
             self._show_history(self.selected_repo())
+        then()
 
     def selected_repo(self) -> str | None:
         t = self.query_one("#site-repos", DataTable)

@@ -7,6 +7,7 @@ the shards whose projects they join, so `version ⊕ overlay` renders with
 the stock renderer and every switch — a bundle, hold, roll back or
 forward — carries the drops.
 """
+import base64
 import gzip
 import hashlib
 import json
@@ -120,19 +121,72 @@ def _candidates(paths) -> tuple[list[Path], list[str]]:
     return found, warnings
 
 
-def collect_dists(paths) -> tuple[list[Path], list[str]]:
-    """The wheels and sdists among `paths` (folders searched all the way
-    down); one warning for each other file, or dist that cannot be read."""
+def _collect(paths) -> tuple[list[DroppedDist], list[str]]:
     found, warnings = _candidates(paths)
     dists = []
     for f in found:
         try:
-            scan_dist(f)
+            dists.append(scan_dist(f))
         except ValueError as e:
             warnings.append(f"{f}: {e} — skipped")
-            continue
-        dists.append(f)
     return dists, warnings
+
+
+def collect_dists(paths) -> tuple[list[Path], list[str]]:
+    """The wheels and sdists among `paths` (folders searched all the way
+    down); one warning for each other file, or dist that cannot be read."""
+    dists, warnings = _collect(paths)
+    return [d.path for d in dists], warnings
+
+
+# ── what the layer's files were found to be, kept between switches ──────────
+# Every switch builds the overlay for the version it serves; hashing a big
+# wheelhouse each time would slow every bundle down. A file is scanned again
+# only when its size or mtime changed.
+
+def _scans_path(home: Path, repo: str) -> Path:
+    from mmw.site.layers import _work
+    return _work(Path(home), repo) / "pypi-scans.json"
+
+
+def _load_scans(home: Path, repo: str) -> dict:
+    try:
+        data = json.loads(disk_io.ops.read_bytes(_scans_path(home, repo)))
+        return data if isinstance(data, dict) and data.get("format") == PYPI_LAYER_FORMAT else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_scans(home: Path, repo: str, scans: dict) -> None:
+    path = _scans_path(home, repo)
+    disk_io.ops.mkdir(path.parent, parents=True, exist_ok=True)
+    disk_io.ops.atomic_write(path, json.dumps(dict(scans, format=PYPI_LAYER_FORMAT), sort_keys=True).encode())
+
+
+def _stat_of(path: Path) -> list[int]:
+    st = disk_io.ops.stat(path)
+    return [st.st_size, st.st_mtime_ns]
+
+
+def _remember(scans: dict, path: Path, d: DroppedDist) -> None:
+    from dataclasses import asdict
+    scans.setdefault("files", {})[str(path)] = {
+        "stat": _stat_of(path), "record": asdict(d.record), "served": d.served,
+        "metadata": base64.b64encode(d.metadata).decode() if d.metadata is not None else None}
+
+
+def _scan_cached(path: Path, scans: dict) -> DroppedDist:
+    hit = scans.get("files", {}).get(str(path))
+    if hit and hit.get("stat") == _stat_of(path):
+        try:
+            meta = hit["metadata"]
+            return DroppedDist(path, Record(**hit["record"]), base64.b64decode(meta) if meta else None,
+                               hit["served"])
+        except (KeyError, TypeError, ValueError):
+            pass                                          # an unreadable entry: scan it again
+    d = scan_dist(path)
+    _remember(scans, path, d)
+    return d
 
 
 def layer_dists(home: Path, repo: str) -> list[Path]:
@@ -150,6 +204,32 @@ def _records_of(entry: dict) -> tuple[list[Record], set[str]]:
     return recs, {f["filename"] for f in entry.get("files", []) if f.get("metadata")}
 
 
+class _Said:
+    """Warnings about a dropped file that stay true across switches (already
+    served, a clash) are said once — not again on every bundle, hold or roll
+    back — until the file or what it meets changes."""
+    KEY = "pypi-layer-said:"
+
+    def __init__(self, db, repo: str, dists):
+        self.db, self.key = db, self.KEY + repo
+        try:
+            before = {tuple(x) for x in json.loads(db.get_meta(self.key) or "[]")}
+        except (ValueError, TypeError):
+            before = set()
+        here = {d.record.sha256 for d in dists}
+        self.before = {x for x in before if len(x) == 3 and x[2] in here}     # a file removed: forgotten
+        self.now = set(self.before)
+
+    def say(self, result, kind: str, d: DroppedDist, text: str) -> None:
+        mark = (kind, d.record.filename, d.record.sha256)
+        if mark not in self.before:
+            result.warnings.append(text)
+        self.now.add(mark)
+
+    def save(self) -> None:
+        self.db.set_meta(self.key, json.dumps(sorted(self.now)))
+
+
 def build_pypi_overlay(home: Path, db, store, repo: str, version_id: int) -> OverlayResult:
     """The overlay serving `version_id` of `repo` with the site's dists."""
     result = OverlayResult()
@@ -157,15 +237,21 @@ def build_pypi_overlay(home: Path, db, store, repo: str, version_id: int) -> Ove
     label = state.label if state else repo
     dists: list[DroppedDist] = []
     seen: set[str] = set()
-    for path in layer_dists(home, repo):
+    scans = _load_scans(home, repo)
+    present = layer_dists(home, repo)
+    for path in present:
         try:
-            d = scan_dist(path)
+            d = _scan_cached(path, scans)
         except ValueError as e:
             result.warnings.append(f"{label}: {path.name}: {e} — skipped")
             continue
         if d.record.sha256 not in seen:                 # the same file twice is one file
             seen.add(d.record.sha256)
             dists.append(d)
+    kept = {str(p) for p in present}
+    scans["files"] = {k: v for k, v in scans.get("files", {}).items() if k in kept}
+    _save_scans(home, repo, scans)
+    said = _Said(db, repo, dists)
     if not dists:
         return result
     version = db.version_by_id(version_id)
@@ -189,18 +275,20 @@ def build_pypi_overlay(home: Path, db, store, repo: str, version_id: int) -> Ove
         recs, metadata = projects[name]
         same_name = next((r for r in recs if r.filename == d.record.filename), None)
         if same_name is not None and same_name.sha256 == d.record.sha256:
-            result.warnings.append(f"{label}: {d.record.filename} is already served — nothing to add")
+            said.say(result, "served", d, f"{label}: {d.record.filename} is already served — nothing to add "
+                     "(mmw site packages remove takes it out of the layer)")
             continue
         served.append(d)
         if same_name is not None:
-            result.warnings.append(
-                f"{label}: {d.record.filename} differs from the file of that name already served — "
-                "that one stays on the project's page; yours is stored but not listed")
+            said.say(result, "clash", d,
+                     f"{label}: {d.record.filename} differs from the file of that name already served — "
+                     "that one stays on the project's page; yours is stored but not listed")
             continue
         recs.append(d.record)
         if d.metadata is not None:
             metadata.add(d.record.filename)
 
+    said.save()
     digest = hashlib.sha256(json.dumps({
         "format": PYPI_LAYER_FORMAT, "version": version.digest,
         "dists": sorted((d.record.filename, d.record.sha256) for d in dists),
@@ -253,10 +341,11 @@ def add_pypi_packages(home: Path, paths) -> list[str]:
     Lines to tell: what was added, skipped or already there."""
     from mmw.site.db import SiteDB
     from mmw.site.ops import _render, _reserve, _session
+    from mmw.core.layers import PackagesError
     home = Path(home)
-    dists, lines = collect_dists(paths)
+    dists, lines = _collect(paths)
     if not dists:
-        return [*lines, "no wheels or sdists to add"]
+        raise PackagesError("\n".join([*lines, "nothing added — no wheels or sdists among those paths"]))
     with SiteDB(home) as db:
         created = db.repo_state("pypi") is None
     if created:
@@ -265,19 +354,26 @@ def add_pypi_packages(home: Path, paths) -> list[str]:
     folder = site_layer_dir(home, "pypi")
     with _session(home) as (db, roots):
         disk_io.ops.mkdir(folder, parents=True, exist_ok=True)
+        scans = _load_scans(home, "pypi")
         have = {p.name: p for p in layer_dists(home, "pypi")}
         for d in dists:
-            there = have.get(d.name)
+            name = d.path.name
+            there = have.get(name)
             if there is not None:
-                if disk_io.ops.read_bytes(there) == disk_io.ops.read_bytes(d):
-                    lines.append(f"already there: {d.name}")
-                else:
-                    lines.append(f"{d.name}: a different file of that name is already added — "
-                                 "remove it first (mmw site packages remove) to replace it")
+                try:
+                    same = _scan_cached(there, scans).record.sha256 == d.record.sha256
+                except ValueError:
+                    same = False
+                lines.append(f"already there: {name}" if same else
+                             f"{name}: a different file of that name is already added — "
+                             "remove it first (mmw site packages remove) to replace it")
                 continue
-            disk_io.ops.copy_file(d, folder / d.name)        # copied, never moved: the folder is the user's
-            have[d.name] = folder / d.name
-            lines.append(f"added {d.name}")
+            dest = folder / name
+            disk_io.ops.copy_file(d.path, dest)               # copied, never moved: the folder is the user's
+            _remember(scans, dest, d)                         # the same bytes: never hashed again
+            have[name] = dest
+            lines.append(f"added {name}")
+        _save_scans(home, "pypi", scans)
         switched = _reserve(db, roots, "pypi", again=True)
         lines += list(switched.warnings)
         if switched.held:

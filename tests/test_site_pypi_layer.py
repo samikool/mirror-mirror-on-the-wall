@@ -267,3 +267,66 @@ def test_a_later_bundle_joins_the_created_repository(second, tmp_path):  # noqa:
     root = root.resolve()
     assert (root / "pypi.org/simple/pysocks/index.html").exists()      # the bundle's point is served
     assert "extra-1.0-py3-none-any.whl" in _page(root, "extra")        # and the drop still on top
+
+
+# ── no needless work, no repeated warnings ───────────────────────────────────
+
+def _count_hashing(monkeypatch):
+    from mmw.site import pypi_layer
+    calls = []
+    real = pypi_layer.hashlib.blake2b
+
+    def counting(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(pypi_layer.hashlib, "blake2b", counting)
+    return calls
+
+
+def test_a_switch_does_not_rehash_unchanged_drops(far, tmp_path, monkeypatch):
+    home, root = far
+    _drop(home, make_wheel(tmp_path / "in", "extra", "1.0"), make_wheel(tmp_path / "in", "more", "2.0"))
+    ops.relayer(home, "pypi")
+    calls = _count_hashing(monkeypatch)
+    ops.relayer(home, "pypi")
+    newer = dict(UPSTREAM, **{"demo-1.1-py3-none-any.whl": ("demo", "1.1", b"newer-wheel" * 3)})
+    adopt_provider_tree(home, _upstream_tree(tmp_path, "20261109T120000Z", newer, folder="up2"))
+    assert calls == []
+    assert "extra-1.0-py3-none-any.whl" in _page(root, "extra")
+
+
+def test_a_changed_drop_is_hashed_again(far, tmp_path, monkeypatch):
+    import os
+    home, root = far
+    wheel = make_wheel(tmp_path / "in", "extra", "1.0")
+    _drop(home, wheel)
+    ops.relayer(home, "pypi")
+    dropped = site_layer_dir(home, "pypi") / wheel.name
+    dropped.write_bytes(make_wheel(tmp_path / "in2", "extra", "1.0", extra=b"changed").read_bytes())
+    st = dropped.stat()
+    os.utime(dropped, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    ops.relayer(home, "pypi")
+    sha = hashlib.sha256(dropped.read_bytes()).hexdigest()
+    assert f"#sha256={sha}" in _page(root, "extra")
+
+
+def test_adding_hashes_each_file_once(far, tmp_path, monkeypatch):
+    from mmw.site.pypi_layer import add_pypi_packages
+    home, root = far
+    house = _house(tmp_path, ("extra", "1.0"), ("more", "2.0"))
+    calls = _count_hashing(monkeypatch)
+    add_pypi_packages(home, [house])
+    assert len(calls) == 2
+    assert "more-2.0-py3-none-any.whl" in _page(root, "more")
+
+
+def test_already_served_is_said_once(far, tmp_path):
+    home, root = far
+    same = tmp_path / "copy" / "demo-1.0-py3-none-any.whl"
+    same.parent.mkdir()
+    same.write_bytes(UPSTREAM["demo-1.0-py3-none-any.whl"][2])
+    _drop(home, same)
+    first = ops.relayer(home, "pypi")
+    again = ops.relayer(home, "pypi")
+    assert any("already served" in w for w in first.warnings)
+    assert not any("already served" in w for w in again.warnings)

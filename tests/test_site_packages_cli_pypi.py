@@ -67,3 +67,10 @@ def test_cli_mixed_debs_and_wheels_needs_repo(served, tmp_path):
 def test_cli_debs_alone_still_need_repo(served, tmp_path):
     r = _cli(served, "add", str(make_deb(tmp_path / "debs", "tool", "1.0")))
     assert r.exit_code == 2 and "--repo" in r.output
+
+
+def test_cli_repo_pypi_with_nothing_to_add_fails(served, tmp_path):
+    deb = make_deb(tmp_path / "debs", "tool", "1.0")
+    r = _cli(served, "add", str(deb), "--repo", "pypi")
+    assert r.exit_code == 1
+    assert deb.name in r.output and "nothing added" in r.output

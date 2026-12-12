@@ -185,3 +185,99 @@ def test_json_urls_are_never_read(tmp_path):
     e = _entries(find_bandersnatch(root))
     assert e["demo-1.0-py3-none-any.whl"]["upload_time"] == "2026-10-01T08:00:00.000000Z"
     assert e["demo-1.0.tar.gz"]["upload_time"] is None
+
+
+# ── the minors left after 1.5.11 ─────────────────────────────────────────────
+
+def _page_of(root, project="Demo"):
+    return root / "web/simple" / project / "index.html"
+
+
+def test_non_file_anchors_are_ignored_quietly(tmp_path):
+    root = make_tree(tmp_path / "bs", PROJECTS, json=False)
+    page = _page_of(root)
+    page.write_text(page.read_text().replace(
+        "<body>", '<body><a href="../">Up</a><a href="/simple/">All projects</a><a href="#top">top</a>'))
+    tree = find_bandersnatch(root)
+    assert not [w for w in tree.warnings if "skipped" in w], tree.warnings
+    assert set(_entries(tree)) == {"demo-1.0-py3-none-any.whl", "demo-1.0.tar.gz"}
+
+
+def test_a_skipped_indexed_file_is_not_also_counted_unlisted(tmp_path):
+    root = make_tree(tmp_path / "bs", PROJECTS, json=False)
+    notes = root / "web/packages/ab/cd/notes.txt"
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_bytes(b"hi")
+    page = _page_of(root)
+    page.write_text(page.read_text().replace(
+        "<body>", f'<body><a href="../../packages/ab/cd/notes.txt#sha256={sha(b"hi")}">notes.txt</a>'))
+    tree = find_bandersnatch(root)
+    assert any("notes.txt" in w and "not a wheel or sdist" in w for w in tree.warnings)
+    assert not [w for w in tree.warnings if "named by no index" in w], tree.warnings
+
+
+def test_metadata_files_are_not_unlisted_nor_projects_files(tmp_path):
+    tree = find_bandersnatch(make_tree(tmp_path / "bs", PROJECTS))
+    assert SERVED + ".metadata" in tree.files
+    assert not any(name.endswith(".metadata") for name in _entries(tree))
+    assert not [w for w in tree.warnings if "no index" in w]
+
+
+def test_v1_json_wins_over_html_when_both_are_there(tmp_path):
+    root = make_tree(tmp_path / "bs", PROJECTS, json=False, v1_json=True, requires_python=">=3.11")
+    page = _page_of(root)
+    page.write_text(page.read_text().replace("&gt;=3.11", "&gt;=2.7"))
+    assert _entries(find_bandersnatch(root))["demo-1.0.tar.gz"]["requires_python"] == ">=3.11"
+
+
+def test_no_status_file_dates_by_the_newest_package(tmp_path):
+    import os
+    root = make_tree(tmp_path / "bs", PROJECTS)
+    (root / "status").unlink()
+    for f in (root / "web/packages").rglob("*"):
+        if f.is_file():
+            os.utime(f, (1_600_000_000, 1_600_000_000))
+    newest = root / "web/packages" / package_path("demo-1.0.tar.gz", SDIST)
+    os.utime(newest, (1_650_000_000, 1_650_000_000))
+    assert find_bandersnatch(root).stamp == "20220415T052000Z"
+
+
+def test_an_href_outside_packages_finds_its_file_by_name(tmp_path):
+    root = make_tree(tmp_path / "bs", PROJECTS, json=False)
+    page = _page_of(root)
+    rel = package_path("demo-1.0.tar.gz", SDIST)
+    page.write_text(page.read_text().replace(f"../../packages/{rel}", "https://mirror.example/files/demo-1.0.tar.gz"))
+    tree = find_bandersnatch(root)
+    served = "files.pythonhosted.org/packages/" + rel
+    assert served in tree.files and served not in tree.missing
+    assert _entries(tree)["demo-1.0.tar.gz"]["url"] == f"https://{served}"
+
+
+def test_the_web_directory_itself_can_be_given(tmp_path):
+    root = make_tree(tmp_path / "bs", PROJECTS)
+    tree = find_bandersnatch(root / "web")
+    assert SERVED in tree.files and tree.stamp == "20231114T221320Z"
+
+
+def test_json_enriches_what_the_served_index_leaves_out(tmp_path):
+    root = make_tree(tmp_path / "bs", PROJECTS, requires_python=">=3.9", yanked={"demo-1.0.tar.gz": "broken"})
+    page = _page_of(root)
+    page.write_text(page.read_text().replace(' data-requires-python="&gt;=3.9"', "")
+                    .replace('data-yanked="broken"', 'data-yanked=""'))
+    e = _entries(find_bandersnatch(root))
+    assert e["demo-1.0-py3-none-any.whl"]["requires_python"] == ">=3.9"   # from web/json
+    assert e["demo-1.0.tar.gz"]["yanked"] == "broken"                      # the index yanks it; json says why
+
+
+def test_a_top_level_folder_linked_elsewhere_is_followed_and_said(tmp_path):
+    real = make_tree(tmp_path / "real", PROJECTS)
+    mirror = tmp_path / "mirror"
+    (mirror / "web").mkdir(parents=True)
+    for name in ("simple", "json"):
+        (mirror / "web" / name).symlink_to(real / "web" / name, target_is_directory=True)
+    (mirror / "web" / "packages").symlink_to(real / "web" / "packages", target_is_directory=True)
+    tree = find_bandersnatch(mirror)
+    assert SERVED in tree.files
+    links = [w for w in tree.warnings if "is a link to" in w]
+    assert links == [f"web/{n} is a link to {real / 'web' / n} — followed, as part of this mirror"
+                     for n in ("json", "packages", "simple")], tree.warnings

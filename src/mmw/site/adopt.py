@@ -739,7 +739,6 @@ class ApplyCheck:
     present: dict[str, str] = field(default_factory=dict)
     stats: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
     sizes: dict[str, int] = field(default_factory=dict)
-    refused: dict[str, str] = field(default_factory=dict)
     differs: dict[str, dict[str, str]] = field(default_factory=dict)    # base or provider → {rel: manifest sha256}
     missing: dict[str, int] = field(default_factory=dict)
     missing_paths: list[str] = field(default_factory=list)
@@ -819,7 +818,22 @@ def _prepare_apply_adoption(tree, home):
             H.init_root(tree.path, name='main', set_id=H.new_set_id(), network=tree.network)
 
 
-def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None) -> AdoptResult:
+def apply_provider_tree(tree: ApplyTree, repo: str):
+    """A published tree's PyPI or VS Code part as a provider tree, for the
+    root that already serves that repository: its files where they are,
+    what the manifest promises for each, the ones it lacks."""
+    from mmw.core import disk_io
+    from mmw.site.provider_tree import ProviderTree
+    bases = apt_bases(tree.rows)
+    rows = {rel: cs for rel, cs in tree.rows.items() if provider_of(rel) == repo
+            and not any(rel.startswith(b + "/") for b in bases)}
+    files = {rel: tree.path / rel for rel in rows if disk_io.ops.is_file(tree.path / rel)}
+    return ProviderTree(repo=repo, source="mmw", path=tree.path, stamp=tree.created, files=files,
+                        expected=dict(rows), generated={}, missing=sorted(set(rows) - set(files)))
+
+
+def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None,
+                     elsewhere: dict[str, str] | None = None) -> AdoptResult:
     """Adopt a tree apply.py manages: every file its manifest lists, hashed
     against it and linked into the store; each APT base a repository
     (`adopted:<base>`, until the network's next bundle names it), its PyPI
@@ -830,14 +844,13 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
     from mmw.site.apply import place_served_file
     from mmw.site.ops import _render, _reserve, _session
     from mmw.site.provider_tree import (PROVIDER_LABELS, _gallery_image_lines, provider_bases,
-                                        register_provider, take_outcomes)
+                                        register_provider, take_outcomes, widen_bases)
     from mmw.site.timeline import import_rows
 
     from mmw.core import disk_io
     in_place = home is None
     result = AdoptResult("", tree.network)
     check = check_apply_tree(tree, progress)
-    result.refused.update(check.refused)
     # In place, a provider missing files stays the network's, as before: an
     # incomplete point would serve less than the tree does.
     held = set(held_back(check)) if in_place else set()
@@ -882,9 +895,12 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
         blob_sizes = {present[r]: sizes[r] for r in present}
         keys = []
         serving = {b: st for st in db.repo_states() for b in st.bases}
-        for base in bases:
-            if base in result.refused:
-                continue
+        elsewhere = elsewhere or {}
+        for base in (b for b in bases if b in elsewhere):
+            result.lines.append(f"  {base}: served by root {elsewhere[base]} — left out here, so two roots "
+                                f"never serve it; to add this tree's point: mmw site adopt {tree.path} "
+                                f"--root {elsewhere[base]}")
+        for base in (b for b in bases if b not in elsewhere):
             rows = {rel: present.get(rel, cs) for rel, cs in tree.rows.items() if base_of(rel) == base}
             known = serving.get(base)
             # A base this mirror already serves: its points join that repository.
@@ -923,12 +939,13 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
         if keys:
             result.lines.append("  signatures not checked here: the connected side checked them when it synced "
                                 "(check them now: mmw site check-signatures)")
-        for repo in sorted({provider(rel) for rel in tree.rows} - {None} - held):
+        for repo in sorted({provider(rel) for rel in tree.rows} - {None} - held - set(elsewhere)):
             rows = {rel: present.get(rel, cs) for rel, cs in tree.rows.items() if provider(rel) == repo}
             state = db.repo_state(repo)        # one this mirror already serves: its point joins it
             outcomes = import_rows(db, store, repo, PROVIDER_LABELS[repo], provider_bases(repo, rows), rows,
                                    {c: blob_sizes.get(c, 0) for c in rows.values()},
                                    tree.created, tree.created_label, set(), own=state is None)
+            widen_bases(db, repo, provider_bases(repo, rows))
             take_outcomes(db, repo, outcomes, check.differs.get(repo, {}), result)
             if state is None and mine != tree.network:     # another network's: as a foreign bundle records it
                 register_provider(db, roots, repo)

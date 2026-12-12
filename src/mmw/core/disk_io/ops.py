@@ -198,6 +198,7 @@ write_text = _path_method("write_text")
 write_bytes = _path_method("write_bytes")
 chmod = _path_method("chmod")
 is_symlink = _path_method("is_symlink")
+readlink = os.readlink
 walk = os.walk
 hardlink = os.link
 rmtree = shutil.rmtree

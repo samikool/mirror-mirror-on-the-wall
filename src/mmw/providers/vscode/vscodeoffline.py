@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from mmw.core import disk_io
-from mmw.site.provider_tree import ProviderTree
+from mmw.site.provider_tree import ProviderTree, link_lines
 
 UNIT = "vscodeoffline"
 # What vscodeoffline adds to a marketplace extension object
@@ -37,9 +37,9 @@ class RowsPool:
         self.dir = Path(self._tmp.name)
         self._paths: dict[str, Path] = dict(rows)
         self._sums: dict[str, str] = {}
+        disk_io.ops.mkdir(self.dir / "meta")
         for i, (rel, data) in enumerate(sorted(meta.items())):
             path = self.dir / "meta" / f"{i}.json"
-            disk_io.ops.mkdir(path.parent, exist_ok=True)
             disk_io.ops.write_bytes(path, data)
             self._paths[rel], self._sums[rel] = path, hashlib.sha256(data).hexdigest()
 
@@ -88,6 +88,9 @@ class _Reading:
     meta: dict[str, bytes] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     linked: set[Path] = field(default_factory=set)
+    unfetched: int = 0                    # versions a description lists that are not on disk
+    statistics: dict = field(default_factory=dict)
+    unfetched_in: set[str] = field(default_factory=set)
 
     def name(self, path: Path) -> str:
         return path.relative_to(self.root).as_posix()
@@ -204,8 +207,12 @@ def _read_extension(r: _Reading, d: Path, statistics: dict) -> None:
                 continue
             tried.add(key)
             where, mapped = found
-            if r.symlink(d / key[0]) or r.symlink(where) or not disk_io.ops.is_dir(where):
-                continue                # listed upstream, never downloaded (or not this tree's)
+            if r.symlink(d / key[0]) or r.symlink(where):
+                continue
+            if not disk_io.ops.is_dir(where):       # listed upstream, never downloaded: counted, said once
+                r.unfetched += 1
+                r.unfetched_in.add(ident)
+                continue
             named.add(key[0])
             # A version lacking an asset is left out whole: its catalog entry
             # would offer what clients can't fetch.
@@ -230,15 +237,27 @@ def _read_extension(r: _Reading, d: Path, statistics: dict) -> None:
         platform = v.get("targetPlatform")
         by_platform.setdefault("universal" if platform in (None, "universal") else platform, []).append(v)
     for platform, versions in by_platform.items():
-        r.meta[f".vscode-meta/extensions/{platform}/{ident}.json"] = _json_bytes({**stored, "versions": versions})
+        key = f".vscode-meta/extensions/{platform}/{ident}.json"
+        if key in r.meta:               # the same extension in another mirror read with this one: both's versions
+            have = json.loads(r.meta[key])
+            seen = {(v.get("version"), v.get("targetPlatform")) for v in have["versions"]}
+            versions = have["versions"] + [v for v in versions
+                                           if (v.get("version"), v.get("targetPlatform")) not in seen]
+            stored = {k: v for k, v in have.items() if k != "versions"}
+        r.meta[key] = _json_bytes({**stored, "versions": versions})
 
 
 def _read_extensions(r: _Reading, ext_dir: Path) -> None:
     from mmw.providers.vscode.publish import STATISTICS
-    statistics: dict = {}
+    r.unfetched, r.unfetched_in = 0, set()
     for d in sorted(p for p in disk_io.ops.iterdir(ext_dir) if disk_io.ops.is_dir(p) and not r.symlink(p)):
-        _read_extension(r, d, statistics)
-    r.meta[f"{STATISTICS}universal.json"] = _json_bytes(statistics)
+        _read_extension(r, d, r.statistics)
+    if r.unfetched:
+        n, m = r.unfetched, len(r.unfetched_in)
+        r.warnings.append(f"{n} version{'s' if n != 1 else ''} their descriptions list "
+                          f"{'are' if n != 1 else 'is'} not on disk ({m} extension{'s' if m != 1 else ''}) — "
+                          "vscodeoffline downloads only some; those are not adopted")
+    r.meta[f"{STATISTICS}universal.json"] = _json_bytes(r.statistics)
 
 
 def _installer_name(url: str, name) -> str | None:
@@ -363,18 +382,46 @@ def find_vscodeoffline(path: Path) -> ProviderTree | None:
     """The vscodeoffline artifacts directory at `path` (or its parent), or
     None when the tree is not one. Every extension version and build on disk
     comes in; anything unreadable or unsafe is skipped with a warning."""
-    from mmw.providers.vscode.provider import MALICIOUS_URL, asset_repo_path
     path = Path(path)
     root = _artifacts(path)
-    if root is None:
-        return None
-    r = _Reading(root)
-    if disk_io.ops.is_dir(root / "extensions"):
-        _read_extensions(r, root / "extensions")
-    if disk_io.ops.is_dir(root / "installers"):
-        _read_installers(r, root / "installers")
-    if disk_io.ops.is_file(root / "malicious.json") and not r.symlink(root / "malicious.json"):
-        r.files[asset_repo_path(MALICIOUS_URL)] = root / "malicious.json"
-    return ProviderTree(repo="vscode", source="vscodeoffline", path=root, stamp=_stamp(r), files=r.files,
-                        expected=r.expected, generated=_gallery(r), missing=sorted(set(r.missing)),
-                        warnings=r.warnings)
+    return None if root is None else _tree(path, [(path, root)])
+
+
+def find_vscodeoffline_many(paths: list[Path], folder: Path) -> ProviderTree:
+    """Several vscodeoffline mirrors (under `folder`) read as one VS Code
+    tree: one point and one gallery for all — never one point each, of which
+    the timeline would serve only the newest."""
+    return _tree(Path(folder), [(Path(p), _artifacts(Path(p))) for p in paths])
+
+
+def _short(part: Path, folder: Path) -> str:
+    try:
+        return part.relative_to(folder).as_posix()
+    except ValueError:
+        return str(part)
+
+
+def _tree(path: Path, mirrors) -> ProviderTree:
+    from mmw.providers.vscode.provider import MALICIOUS_URL, asset_repo_path
+    r = _Reading(mirrors[0][1])
+    stamps = []
+    for part, root in mirrors:
+        r.root = root
+        before = len(r.warnings)
+        r.warnings += link_lines(part, [root] if root != part else [])
+        r.warnings += link_lines(root, [root / "extensions", root / "installers"])
+        if disk_io.ops.is_dir(root / "extensions"):
+            _read_extensions(r, root / "extensions")
+        if disk_io.ops.is_dir(root / "installers"):
+            _read_installers(r, root / "installers")
+        if disk_io.ops.is_file(root / "malicious.json") and not r.symlink(root / "malicious.json"):
+            r.files.setdefault(asset_repo_path(MALICIOUS_URL), root / "malicious.json")
+        stamps.append(_stamp(r))
+        if len(mirrors) > 1:            # say which mirror each warning is about
+            r.warnings[before:] = [f"{_short(root, path)}: {w}" for w in r.warnings[before:]]
+    many = len(mirrors) > 1
+    return ProviderTree(repo="vscode", source="vscodeoffline", path=mirrors[0][1] if not many else path,
+                        stamp=max(stamps), files=r.files, expected=r.expected, generated=_gallery(r),
+                        missing=sorted(set(r.missing) - set(r.files)), warnings=r.warnings,
+                        parts=[root for _p, root in mirrors] if many else [],
+                        data_parts=[root for _p, root in mirrors] if many else [])

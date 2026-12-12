@@ -316,3 +316,64 @@ def test_dry_run_says_what_a_missing_extension_asset_comes_to(site, tmp_path):
     assert "acme.tool@1.0.0: missing Microsoft.VisualStudio.Services.VSIXPackage — this version not adopted" \
         in r.output, r.output
     assert "stored incomplete" not in r.output
+
+
+def test_one_tree_failing_its_check_never_stops_the_others(site, tmp_path, monkeypatch):
+    from bandersnatch_tree import make_tree as make_bs
+    from mmw.site import provider_tree
+    both = tmp_path / "both"
+    make_bs(both, PROJECTS)
+    _vscodeoffline(both)
+    real = provider_tree.check_provider_tree
+
+    def failing(tree, progress=None):
+        if tree.repo == "pypi":
+            raise OSError("web/packages/ab/cd/x.whl: Input/output error")
+        return real(tree, progress)
+    monkeypatch.setattr(provider_tree, "check_provider_tree", failing)
+    r = run("adopt", str(both), "--root", str(site), "--yes")
+    assert "Input/output error" in r.output and "not adopted" in r.output, r.output
+    assert (site / "vscode-gallery/catalog.json").exists()            # the other tree still came in
+    assert not (site / "pypi.org").exists()
+    assert r.exit_code == 1                                            # something was left out: said in the code
+
+
+def test_two_bandersnatch_mirrors_of_one_date_both_come_in(site, tmp_path):
+    from bandersnatch_tree import make_tree as make_bs
+    from mmw.site.db import SiteDB
+    top = tmp_path / "mirrors"
+    make_bs(top / "one", PROJECTS)
+    make_bs(top / "two", {"Other": [("other-2.0.tar.gz", b"other-sdist" * 3)]})   # the same status time
+    r = run("adopt", str(top), "--root", str(site), "--yes")
+    assert r.exit_code == 0, r.output
+    assert "refused" not in r.output, r.output
+    assert (site / "pypi.org/simple/demo/index.html").exists()
+    assert (site / "pypi.org/simple/other/index.html").exists()
+    with SiteDB(H.root_home(site)) as db:
+        assert [len(db.points(t.id)) for t in db.tracks("pypi")] == [1]   # one date: one point, both mirrors
+
+
+def test_two_vscodeoffline_mirrors_make_one_gallery(site, tmp_path):
+    import json
+    from vscodeoffline_tree import extension, make_tree as make_vsco, version
+    from mmw.site import adopt
+    top = tmp_path / "mirrors"
+    make_vsco(top / "a", [extension("acme", "tool", [version("acme", "tool", "1.0.0")])], [], updated=None)
+    make_vsco(top / "b", [extension("beta", "lint", [version("beta", "lint", "2.0.0")])], [], updated=None)
+    r = run("adopt", str(top), "--root", str(site), "--yes")
+    assert r.exit_code == 0, r.output
+    assert "2 mirrors: a/artifacts, b/artifacts" in r.output, r.output
+    names = sorted(e["extensionName"] for e in json.loads((site / "vscode-gallery/catalog.json").read_text()))
+    assert names == ["lint", "tool"]
+    assert sorted(o.path for o in adopt.originals(H.root_home(site))) == [top / "a/artifacts", top / "b/artifacts"]
+
+
+def test_warnings_of_several_mirrors_say_which(tmp_path):
+    from vscodeoffline_tree import extension, make_tree as make_vsco, version
+    from mmw.site.provider_tree import find_provider_trees
+    top = tmp_path / "mirrors"
+    make_vsco(top / "a", [extension("acme", "tool", [version("acme", "tool", "1.0.0")])], [], updated=None)
+    make_vsco(top / "b", [extension("beta", "lint", [version("beta", "lint", "2.0.0")])], [], updated=None)
+    (top / "b/artifacts/extensions/beta.lint/9.9.9").mkdir()               # a version folder nothing names
+    (tree,), _why = find_provider_trees(top)
+    assert any(w.startswith("b/artifacts: ") and "9.9.9" in w for w in tree.warnings), tree.warnings

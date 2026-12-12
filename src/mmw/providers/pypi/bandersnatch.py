@@ -4,13 +4,14 @@ index promises for each, and the pages mmw derives."""
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urldefrag, urlsplit
 
 from mmw.core import disk_io
-from mmw.site.provider_tree import ProviderTree
+from mmw.site.provider_tree import ProviderTree, link_lines
 
 HASH_INDEX_MESSAGE = ("bandersnatch hash-index trees aren't recognised — re-run bandersnatch without "
                       "hash-index, or serve web/simple through its rewrite rules")
@@ -96,6 +97,8 @@ def _entries_html(text: str) -> list[dict]:
     for a in parser.anchors:
         href = a.get("href") or ""
         url, _, frag = href.partition("#")
+        if not url or url.endswith("/"):
+            continue                         # navigation ("../", "/simple/", "#top"), not a file
         sha = frag.removeprefix("sha256=") if frag.startswith("sha256=") else None
         yank = a.get("data-yanked")
         meta = a.get("data-core-metadata", a.get("data-dist-info-metadata"))
@@ -159,26 +162,80 @@ def _version(filename: str) -> str | None:
         return None
 
 
+def _layout(path: Path) -> tuple[Path, Path] | None:
+    """(web, root) of the bandersnatch mirror at `path`, or None. A
+    hash-index layout raises ValueError."""
+    path = Path(path)
+    web, root = (path / "web", path) if disk_io.ops.is_dir(path / "web") else (path, path.parent)
+    if not (disk_io.ops.is_dir(web / "simple") and disk_io.ops.is_dir(web / "packages")):
+        return None
+    if _is_hash_index(web / "simple"):
+        raise ValueError(HASH_INDEX_MESSAGE)
+    return web, root
+
+
+@dataclass
+class _Read:
+    files: dict = field(default_factory=dict)
+    recs: dict = field(default_factory=dict)
+    expected: dict = field(default_factory=dict)
+    missing: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+
+
 def find_bandersnatch(path: Path) -> ProviderTree | None:
     """The bandersnatch mirror at `path` (its root, or the `web` directory),
     or None when the tree is not one. A hash-index layout raises ValueError."""
+    found = _layout(path)
+    if found is None:
+        return None
+    return _tree(Path(path), [(Path(path), *found)])
+
+
+def find_bandersnatch_many(paths: list[Path], folder: Path) -> ProviderTree:
+    """Several bandersnatch mirrors (under `folder`) read as one PyPI tree:
+    one point serving all their files — never one point each, of which the
+    timeline would serve only the newest."""
+    return _tree(Path(folder), [(Path(p), *_layout(p)) for p in paths])
+
+
+def _short(part: Path, folder: Path) -> str:
+    try:
+        return part.relative_to(folder).as_posix()
+    except ValueError:
+        return str(part)
+
+
+def _tree(path: Path, mirrors) -> ProviderTree:
+    from mmw.providers.pypi.simple import point_pages
+    acc = _Read()
+    stamps, datas = [], []
+    for part, web, root in mirrors:
+        before = len(acc.warnings)
+        _read_mirror(web, root, acc)
+        if len(mirrors) > 1:            # say which mirror each warning is about
+            acc.warnings[before:] = [f"{_short(part, path)}: {w}" for w in acc.warnings[before:]]
+        stamps.append(_stamp(root, web / "packages"))
+        datas.append(web)
+    published = set(acc.files) | set(acc.missing)
+    return ProviderTree(repo="pypi", source="bandersnatch", path=path, stamp=max(stamps),
+                        files=acc.files, expected=acc.expected, generated=point_pages(published, acc.recs),
+                        missing=sorted(set(acc.missing) - set(acc.files)), warnings=acc.warnings,
+                        data=datas[0] if len(datas) == 1 else None,
+                        parts=[m[0] for m in mirrors] if len(mirrors) > 1 else [],
+                        data_parts=datas if len(datas) > 1 else [])
+
+
+def _read_mirror(web: Path, root: Path, acc: _Read) -> None:
     import hashlib
 
     from packaging.utils import canonicalize_name
 
     from mmw.providers.pypi.records import Record
-    from mmw.providers.pypi.simple import point_pages
-
-    path = Path(path)
-    web, root = (path / "web", path) if disk_io.ops.is_dir(path / "web") else (path, path.parent)
     simple, packages = web / "simple", web / "packages"
-    if not (disk_io.ops.is_dir(simple) and disk_io.ops.is_dir(packages)):
-        return None
-    if _is_hash_index(simple):
-        raise ValueError(HASH_INDEX_MESSAGE)
-
     files: dict[str, Path] = {}
-    warnings: list[str] = []
+    warnings: list[str] = link_lines(root, [web])
+    warnings += link_lines(root, [web / "json", packages, simple])
     for dp, dirs, names in disk_io.ops.walk(packages):
         here = Path(dp)
         for name in sorted(n for n in dirs if disk_io.ops.is_symlink(here / n)):
@@ -197,12 +254,14 @@ def find_bandersnatch(path: Path) -> ProviderTree | None:
     recs: dict[str, Record] = {}
     expected: dict[str, str] = {}
     missing: list[str] = []
+    named: set[str] = set()                 # files an index names, adopted on a page or skipped
     for directory in sorted(d for d in disk_io.ops.iterdir(simple) if disk_io.ops.is_dir(d)):
         if disk_io.ops.is_symlink(directory):
             warnings.append(f"{directory.relative_to(root).as_posix()}: a symlink — not adopted")
             continue
         for e in _project_entries(web, directory, warnings):
             filename = e["filename"]
+            named.update(by_name.get(filename, []))
             version = _version(filename) if filename else None
             if version is None:
                 warnings.append(f"{directory.name}: skipped {filename or e['url']!r}, not a wheel or sdist name")
@@ -239,12 +298,16 @@ def find_bandersnatch(path: Path) -> ProviderTree | None:
                                   url=f"https://{served}", sha256=sha, size=size,
                                   requires_python=e["requires_python"], yanked=e["yanked"],
                                   metadata_sha256=meta_sha, upload_time=e["upload_time"])
-    unlisted = set(files) - set(recs) - {f"{k}.metadata" for k in recs} - set(missing)
+    unlisted = set(files) - set(recs) - {f"{k}.metadata" for k in recs} - set(missing) - named
     unlisted = {u for u in unlisted if not u.endswith(".metadata")}
     if unlisted:
         warnings.append(f"{len(unlisted)} file(s) under web/packages are named by no index — "
                         "served, but on no page")
-    published = set(files) | set(missing)
-    return ProviderTree(repo="pypi", source="bandersnatch", path=path, stamp=_stamp(root, packages),
-                        files=files, expected=expected, generated=point_pages(published, recs),
-                        missing=sorted(set(missing)), warnings=warnings, data=web)
+    for served, f in files.items():
+        acc.files.setdefault(served, f)          # PyPI paths name the content: the same path, the same file
+    for served, rec in recs.items():
+        acc.recs.setdefault(served, rec)
+    for served, want in expected.items():
+        acc.expected.setdefault(served, want)
+    acc.missing += missing
+    acc.warnings += warnings

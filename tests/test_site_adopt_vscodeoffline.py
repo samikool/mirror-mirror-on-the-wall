@@ -205,7 +205,7 @@ def test_escaping_installer_names_are_skipped_with_a_warning(tmp_path):
 def test_gallery_matches_a_sync(tmp_path, vs, monkeypatch):  # noqa: F811
     """The same marketplace objects and builds, synced and read from a
     vscodeoffline tree, give the same catalog.json and updates.json."""
-    vs.update_overrides["cli-alpine-x64"] = 204
+    vs.update_overrides["cli-alpine-x64"] = 204     # the update API has no CLI build: only the server syncs
     src = _vs(kinds=["extensions", "server"], platforms=["linux-x64"], qualities=["stable"])
     md = tmp_path / "m"
     units = _sync_vscode(md, src, vs, monkeypatch)
@@ -333,3 +333,45 @@ def test_adopting_into_a_bundle_repository_keeps_its_label_and_bases(site, tmp_p
     with SiteDB(home) as db:
         state = db.repo_state("vscode")
     assert state.label == "VS Code (oak)" and list(state.bases) == bases
+
+
+def test_versions_listed_but_not_downloaded_are_counted_once(tmp_path):
+    import shutil
+    a = _tool(version("acme", "tool", "2.0.0", stamp="2"), version("acme", "tool", "1.0.0"))
+    b = extension("acme", "other", [version("acme", "other", "3.0.0", stamp="3"), version("acme", "other", "2.0.0")])
+    art = make_tree(tmp_path, [a, b], [], updated=None)
+    shutil.rmtree(art / "extensions/acme.tool/1.0.0")
+    shutil.rmtree(art / "extensions/acme.other/2.0.0")
+    tree = find_vscodeoffline(art)
+    lines = [w for w in tree.warnings if "not on disk" in w]
+    assert lines == ["2 versions their descriptions list are not on disk (2 extensions) — "
+                     "vscodeoffline downloads only some; those are not adopted"], tree.warnings
+
+
+def test_a_top_level_folder_linked_elsewhere_is_followed_and_said(tmp_path):
+    v = version("acme", "tool", "1.0.0")
+    art = make_tree(tmp_path / "real", [_tool(v)], [], updated=None)
+    mirror = tmp_path / "mirror" / "artifacts"
+    mirror.mkdir(parents=True)
+    (mirror / "extensions").symlink_to(art / "extensions")
+    (mirror / "malicious.json").write_text('{"malicious": []}')
+    tree = find_vscodeoffline(mirror)
+    assert asset_repo_path(f"{v['assetUri']}/{VSIX}") in tree.files
+    assert [w for w in tree.warnings if "link" in w] == [
+        f"extensions is a link to {art / 'extensions'} — followed, as part of this mirror"]
+
+
+def test_a_later_tree_with_a_new_gallery_host_is_served(site, tmp_path):  # noqa: F811
+    from mmw.site.db import SiteDB
+    home, root = site
+    a = version("acme", "tool", "1.0.0")
+    adopt_provider_tree(home, find_vscodeoffline(make_tree(tmp_path / "one", [_tool(a)], [], updated="2026-11-01T00:00:00Z")))
+    b = version("beta", "lint", "2.0.0")
+    later = make_tree(tmp_path / "two", [_tool(a), extension("beta", "lint", [b])], [], updated="2026-11-05T00:00:00Z")
+    adopt_provider_tree(home, find_vscodeoffline(later))
+    served = asset_repo_path(f"{b['assetUri']}/{VSIX}")
+    assert (root / served).exists()
+    with SiteDB(home) as db:
+        assert served.split("/", 1)[0] in db.repo_state("vscode").bases
+    conf = "\n".join(p.read_text() for p in (root / "nginx").rglob("*.conf"))
+    assert "beta.gallerycdn.vsassets.io" in conf or "gallerycdn.vsassets.io" in conf

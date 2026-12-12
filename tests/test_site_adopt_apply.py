@@ -484,3 +484,52 @@ def test_another_networks_published_pypi_and_vscode_are_served_here(second, tmp_
         assert db.repo_state("pypi") is not None and db.repo_state("vscode") is not None
     conf = "\n".join(p.read_text() for p in (srv / "nginx").rglob("*.conf"))
     assert "files.pythonhosted.org" in conf and "pypi.org" in conf and "main.vscode-cdn.net" in conf
+
+
+def test_a_published_tree_never_makes_a_second_copy_of_what_another_root_serves(second, tmp_path, monkeypatch):  # noqa: F811
+    """PyPI and VS Code already in another root: the published tree's points
+    join them there. An APT base served by another root is left out, said —
+    two roots never serve one repository."""
+    from typer.testing import CliRunner
+
+    from mmw import cli
+    from mmw.site import home as H
+    from mmw.site import ops, recents
+    from mmw.site.mset import open_set
+    monkeypatch.setattr(recents, "_FILE", tmp_path / "recents.json", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    dest = _published(second, tmp_path / "far", monkeypatch)
+    main = tmp_path / "srv"
+    H.init_root(main, name="main", set_id="s1", network="oak")
+    recents.remember(str(main.resolve()))
+    other = tmp_path / "other"
+    ops.add_root(open_set(), str(other))
+    run = lambda *a: CliRunner().invoke(cli.app, ["site", "adopt", *a, "--yes"])   # noqa: E731
+    first = run(str(dest), "--root", str(other))
+    assert first.exit_code == 0, first.output
+    again = run(str(dest), "--root", str(main))
+    assert again.exit_code == 0, again.output
+    with SiteDB(H.root_home(main.resolve())) as db:
+        assert db.repo_state("pypi") is None and db.repo_state("vscode") is None, again.output
+        assert not [st for st in db.repo_states()], again.output         # nothing served twice
+    for base in apt_bases(find_apply_tree(dest).rows):
+        assert f"{base}: served by root other" in again.output, again.output
+    assert "PyPI" in again.output and "into root other" in again.output, again.output
+
+
+def test_another_networks_published_tree_then_its_next_bundle(second, tmp_path, monkeypatch):  # noqa: F811
+    from mmw.site import home as H
+    from mmw.site.apply import apply_bundle
+    from test_one_model_parity import _third
+    lab = second
+    dest = _published(lab, tmp_path / "far", monkeypatch)
+    srv = tmp_path / "srv"
+    home = H.init_root(srv, name="main", set_id="s1", network="oak")
+    adopt_apply_tree(find_apply_tree(dest), home=home)
+    _third(lab, monkeypatch)
+    b = bundle_network(lab.net, lab.cfg, lab.md, out_path=tmp_path / "next.tar")
+    assert not b.errors, b.errors
+    apply_bundle(home, str(b.out_path), say=lambda *a: None)
+    with SiteDB(home) as db:
+        for repo in ("pypi", "vscode"):
+            assert [len(db.points(t.id)) for t in db.tracks(repo)] == [2], repo

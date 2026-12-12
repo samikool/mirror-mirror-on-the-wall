@@ -1010,6 +1010,47 @@ def _hash_progress(where: Path):
     return tick
 
 
+def _served_elsewhere(mset, target, bases) -> dict:
+    """APT bases of the tree, and "pypi"/"vscode", that a root of the mirror
+    other than `target` serves → that root."""
+    from mmw.site import ops
+    roots = {r.info.name: r for r in mset.roots}
+    out = {}
+    for name, st in ops.set_status(mset):
+        if name == target.info.name:
+            continue
+        for b in st.bases:
+            if b in bases:
+                out[b] = roots[name]
+        if st.repo in ("pypi", "vscode"):
+            out[st.repo] = roots[name]
+    return out
+
+
+def _apply_providers_elsewhere(managed, elsewhere: dict, r, hashing) -> None:
+    """The tree's PyPI and VS Code points into the root that serves each
+    already (one over ssh: left out, said)."""
+    from mmw.site.adopt import apply_provider_tree, apt_bases, provider_of
+    from mmw.site.provider_tree import PROVIDER_LABELS
+    bases = apt_bases(managed.rows)
+    has = {provider_of(rel) for rel in managed.rows if not any(rel.startswith(b + "/") for b in bases)}
+    for repo in ("pypi", "vscode"):
+        other = elsewhere.get(repo)
+        if other is None or repo not in has:
+            continue
+        label = PROVIDER_LABELS[repo]
+        if not other.is_local:
+            r.lines.append(f"  {label}: served by root {other.info.name}, over ssh — left out here; adopt this "
+                           f"tree on that machine to add its point")
+            continue
+        got = other.adopt_provider_tree(apply_provider_tree(managed, repo), progress=hashing(managed.path))
+        r.lines.append(f"  {label}: into root {other.info.name}, as a point of its repository")
+        r.lines.extend(got.lines)
+        r.differs.update({f"{label} (root {other.info.name})": n for n in got.differs.values()})
+        r.incomplete.update({f"{label} (root {other.info.name})": n for n in got.incomplete.values()})
+        r.refused.update({f"{label} (root {other.info.name})": why for why in got.refused.values()})
+
+
 def _adopt_apply(managed, root: Path | None, dry_run: bool, yes: bool, break_lock: bool,
                  say=print, err=eprint, hashing=_hash_progress) -> int:
     """A tree apply.py manages: converted in place (no --root), or adopted
@@ -1025,10 +1066,12 @@ def _adopt_apply(managed, root: Path | None, dry_run: bool, yes: bool, break_loc
     for b in bases:
         say(f"  {b}  — an APT repository (named by the network's next bundle)")
     say("  the rest — the network's own files (keys, nginx, other repositories)")
-    target = None
+    target, elsewhere = None, {}
     if root is not None:
         try:
-            target = _set(root, break_lock).roots[0]
+            mset = _set(root, break_lock)
+            target = mset.roots[0]
+            elsewhere = _served_elsewhere(mset, target, bases)
         except _ERRORS as e:
             return (err(str(e).strip("'\"")) or 1)
         if not target.is_local:
@@ -1043,8 +1086,6 @@ def _adopt_apply(managed, root: Path | None, dry_run: bool, yes: bool, break_loc
         except _ERRORS as e:
             return (err(str(e)) or 1)
         say(f'Checked {len(checked.present):,} files against the recorded manifest.')
-        for what, why in checked.refused.items():
-            err(f'  {what} refused: {why}')
         held = held_back(checked) if target is None else []      # in place: files missing keep them the network's
         for what, found in checked.differs.items():
             say(f'  {what}: differs from the manifest: {_files(len(found))} — ' +
@@ -1055,7 +1096,7 @@ def _adopt_apply(managed, root: Path | None, dry_run: bool, yes: bool, break_loc
             say(f'  missing: {rel}')
         if len(checked.missing_paths) > 10:
             say(f'  … and {len(checked.missing_paths) - 10:,} more missing files')
-        if target is None and (checked.refused or blocks_in_place(checked)):
+        if target is None and blocks_in_place(checked):
             err('Not ready to upgrade — restore the named files and Look again; nothing has been changed.')
             return 1
         return 0
@@ -1074,7 +1115,9 @@ def _adopt_apply(managed, root: Path | None, dry_run: bool, yes: bool, break_loc
                 clear_lock(root_home(managed.path))
             r = adopt_apply_tree(managed, progress=hashing(managed.path))
         else:
-            r = target.adopt_apply_tree(managed, progress=hashing(managed.path))
+            r = target.adopt_apply_tree(managed, progress=hashing(managed.path),
+                                        elsewhere={g: other.info.name for g, other in elsewhere.items()})
+            _apply_providers_elsewhere(managed, elsewhere, r, hashing)
     except (*_ERRORS, LockHeld) as e:
         if target is None:
             from mmw.site.home import root_home
@@ -1239,7 +1282,7 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
     if managed is not None:
         return _adopt_apply(managed, root, dry_run, yes, break_lock, say, err, hashing)
     providers, why_not = find_provider_trees(Path(path))
-    trees = find_trees(Path(path), skip=[t.data_dir for t in providers])
+    trees = find_trees(Path(path), skip=[d for t in providers for d in t.data_dirs])
     if not trees and not providers:
         for line in why_not:
             err(f"found, but not readable: {line}")
@@ -1346,9 +1389,10 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
                 if stray.get("unreadable"):
                     say(f"    not adopted: {len(stray['unreadable'])} unreadable")
         provider_into = {}          # repo → the root holding it already (None: the target)
+        unchecked = []              # trees whose check failed: said, left out, the others still adopted
         for t in providers:
             label = PROVIDER_LABELS[t.repo]
-            say(f"Found {label} ({t.source}) at {t.path}: {_files(len(t.files))}, as of {day(t.stamp)}")
+            say(f"Found {label} ({t.source}) at {t.where()}: {_files(len(t.files))}, as of {day(t.stamp)}")
             here = None if mset is None else next(
                 (r for r in mset.roots if r.is_local and r.repo_key(t.repo)), None)
             provider_into[t.repo] = here
@@ -1357,7 +1401,9 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
             try:
                 differs = check_provider_tree(t, progress=hashing(t.path))
             except _ERRORS as e:
-                return (err(f"{t.path}: {e}") or 1)
+                err(f"{t.path}: {e} — {label} not adopted; fix that and adopt again")
+                unchecked.append(id(t))
+                continue
             notes = []
             lacking = [m for m in t.missing if m in t.expected]      # what adopting stores the point without
             if lacking:
@@ -1412,10 +1458,10 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
                 say(f"  {r.label}  {suite} signature bad: {why}")
             for suite, n in r.differs.items():
                 say(f"  {r.label}  {suite} differs from its Release: {_files(n)}")
-        for t in providers:
+        for t in (t for t in providers if id(t) not in unchecked):
             label = PROVIDER_LABELS[t.repo]
             into = provider_into.get(t.repo) or target
-            moved = moved or not serves_in_place(Path(into.info.path), Path(t.path))
+            moved = moved or any(not serves_in_place(Path(into.info.path), p) for p in t.originals)
             try:
                 r = into.adopt_provider_tree(t, progress=hashing(t.path))
             except _ERRORS as e:
@@ -1423,9 +1469,8 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
                 continue
             adopted += 1
             how = f"{r.linked} linked" + (f", {r.copied} copied" if r.copied else "")
-            say(f"adopted {label} from {t.path} ({how})")
-            if inside_root(Path(into.info.path), Path(t.path)):
-                kept_inside.append((t.path, into.info.path))
+            say(f"adopted {label} from {t.where()} ({how})")
+            kept_inside += [(p, into.info.path) for p in t.originals if inside_root(Path(into.info.path), p)]
             shown = {f"  {w}" for w in t.warnings}             # listed with what was found
             for line in r.lines:
                 if line not in shown:
@@ -1444,7 +1489,7 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
             "its files are in the store now; delete it yourself once you're satisfied")
     if not moved and not kept_inside and adopted:
         say(f"{path} is served where it is — nothing was moved or copied")
-    return 0 if adopted else 1
+    return 0 if adopted and not unchecked else 1
 
 
 _NOTHING_TO_ADOPT = (

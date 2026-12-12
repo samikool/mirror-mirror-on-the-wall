@@ -4,10 +4,10 @@ them at, what the tree's index promises is checked (a mismatch is marked, not
 refused), and the pages mmw derives come with the point."""
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mmw.core import disk_io
 from mmw.providers.vscode.publish import GALLERY_HOST, STATIC_HOSTS
 from mmw.site.adopt import AdoptResult
 
@@ -34,6 +34,15 @@ def provider_bases(repo: str, paths) -> list[str]:
 PROVIDER_LABELS = {"pypi": "PyPI", "vscode": "VS Code"}
 
 
+def widen_bases(db, repo: str, bases: list[str]) -> None:
+    """A provider repository's bases grown by a new point's hosts (a VS Code
+    publisher's gallery host it had none from): its dated trees and host
+    sharing then cover them. Hosts only add, so the union is always right."""
+    state = db.repo_state(repo)
+    if state is not None and not set(bases) <= set(state.bases):
+        db.ensure_repo(repo, state.label, sorted(sorted(set(state.bases) | set(bases)), key=len, reverse=True))
+
+
 @dataclass
 class ProviderTree:
     repo: str                    # "pypi" | "vscode"
@@ -46,10 +55,32 @@ class ProviderTree:
     missing: list[str]           # served paths the index names that the tree lacks
     warnings: list[str] = field(default_factory=list)
     data: Path | None = None     # the folder its files and indexes are in (None: path) — an APT walk skips it
+    parts: list[Path] = field(default_factory=list)       # several mirrors read as one: each one's folder
+    data_parts: list[Path] = field(default_factory=list)  # … and where each keeps its files
 
     @property
     def data_dir(self) -> Path:
         return Path(self.data if self.data is not None else self.path)
+
+    @property
+    def data_dirs(self) -> list[Path]:
+        """Every folder an APT walk must skip."""
+        return list(self.data_parts) or [self.data_dir]
+
+    @property
+    def originals(self) -> list[Path]:
+        """The folders adopted from: each of several mirrors read as one,
+        never the folder above them (removing it would take what else is there)."""
+        return list(self.parts) or [Path(self.path)]
+
+    def where(self) -> str:
+        def short(p: Path) -> str:
+            try:
+                return Path(p).relative_to(self.path).as_posix()
+            except ValueError:
+                return str(p)
+        return (f"{self.path} ({len(self.parts)} mirrors: {', '.join(short(p) for p in self.parts)})"
+                if self.parts else str(self.path))
 
 
 def _store_files(tree: ProviderTree, store, root_path: Path, result: AdoptResult, progress) -> tuple[dict, dict]:
@@ -68,14 +99,15 @@ def _store_files(tree: ProviderTree, store, root_path: Path, result: AdoptResult
     sizes: dict[str, int] = {}
     stats = {}
     for served, src in sorted(tree.files.items()):
-        st = os.stat(src)
+        st = disk_io.ops.stat(src)
         if progress:
             progress(served, st.st_size)
         rows[served] = _cached_hash(src, st)
         sizes[rows[served]] = st.st_size
         stats[served] = _stat_key(st)
     todo = {cs: served for served, cs in rows.items() if not store.has(cs)}
-    same_fs = bool(tree.files) and os.stat(next(iter(tree.files.values()))).st_dev == os.stat(store.dir).st_dev
+    same_fs = bool(tree.files) and \
+        disk_io.ops.stat(next(iter(tree.files.values()))).st_dev == disk_io.ops.stat(store.dir).st_dev
     if todo and not same_fs:
         need = sum(sizes[cs] for cs in todo)
         free = real_free(root_path)
@@ -88,7 +120,7 @@ def _store_files(tree: ProviderTree, store, root_path: Path, result: AdoptResult
         if same_fs and _linkable(src) and _link_in(src, cs, stats[served], store):
             result.linked += 1
             continue
-        with open(src, "rb") as fh:
+        with disk_io.ops.open_rb(src) as fh:
             _cs, size = store.add_stream(fh, expect=cs)
         result.copied += 1
         result.copied_bytes += size
@@ -170,18 +202,22 @@ def serves_in_place(root: Path, tree: Path) -> bool:
 
 def find_provider_trees(path: Path) -> tuple[list[ProviderTree], list[str]]:
     """The PyPI and VS Code trees other tools laid out at `path` — or, for a
-    kind not found there, in the folders directly under it — and why-not
-    lines for any found but not readable (a bandersnatch hash-index layout)."""
-    from mmw.providers.pypi.bandersnatch import find_bandersnatch
-    from mmw.providers.vscode.vscodeoffline import find_vscodeoffline
+    kind not found there, in the folders directly under it, several of one
+    kind read as one tree — and why-not lines for any found but not readable
+    (a bandersnatch hash-index layout)."""
+    from mmw.providers.pypi.bandersnatch import find_bandersnatch, find_bandersnatch_many
+    from mmw.providers.vscode.vscodeoffline import find_vscodeoffline, find_vscodeoffline_many
     path = Path(path)
     trees: list[ProviderTree] = []
     why: list[str] = []
     try:
-        subdirs = sorted(d for d in path.iterdir() if d.is_dir() and not d.name.startswith("."))
+        subdirs = sorted(d for d in disk_io.ops.iterdir(path)
+                         if disk_io.ops.is_dir(d) and not d.name.startswith("."))
     except OSError:
         subdirs = []
-    for finder in (find_bandersnatch, find_vscodeoffline):
+    for finder, many in ((find_bandersnatch, find_bandersnatch_many),
+                         (find_vscodeoffline, find_vscodeoffline_many)):
+        found: list[ProviderTree] = []
         for at in (path, *subdirs):
             try:
                 tree = finder(at)
@@ -191,9 +227,12 @@ def find_provider_trees(path: Path) -> tuple[list[ProviderTree], list[str]]:
                 if at == path:
                     break
             if tree is not None:
-                trees.append(tree)
+                found.append(tree)
                 if at == path:           # the folder is one: its own folders are its parts
                     break
+        if len(found) > 1:               # one point for all: one each would serve only the newest
+            found = [many([t.path for t in found], path)]
+        trees += found
     return trees, why
 
 
@@ -203,13 +242,21 @@ def check_provider_tree(tree: ProviderTree, progress=None) -> dict[str, str]:
     from mmw.site.adopt import _cached_hash
     differs = {}
     for served, src in sorted(tree.files.items()):
-        st = os.stat(src)
+        st = disk_io.ops.stat(src)
         if progress:
             progress(served, st.st_size)
         want = tree.expected.get(served)
         if want is not None and _cached_hash(src, st) != want:
             differs[served] = want
     return differs
+
+
+def link_lines(base: Path, tops) -> list[str]:
+    """A mirror's top-level folders that are links (a big mirror often keeps
+    one on another disk): followed, as part of the mirror, and said where
+    each points. Links further down are never followed (each reader warns)."""
+    return [f"{Path(p).relative_to(base).as_posix()} is a link to {disk_io.ops.readlink(p)} — followed, "
+            "as part of this mirror" for p in tops if disk_io.ops.is_symlink(p)]
 
 
 def adopt_provider_tree(home: Path, tree: ProviderTree, *, progress=None) -> AdoptResult:
@@ -238,7 +285,8 @@ def adopt_provider_tree(home: Path, tree: ProviderTree, *, progress=None) -> Ado
                 sizes.setdefault(rows[served], 0)
         if rows:
             outcomes = import_rows(db, store, repo, label, bases, rows, sizes, tree.stamp, None, set(),
-                                   own=state is None)       # a bundle's repository keeps its label and bases
+                                   own=state is None)       # a bundle's repository keeps its label…
+            widen_bases(db, repo, bases)                    # … and gains the new point's hosts
         else:       # nothing yet (a drop folder's first point): split_tracks makes no draft of no rows
             draft = PointDraft("", content_ident({}), tree.stamp, {}, {})
             if state is None:
@@ -252,7 +300,9 @@ def adopt_provider_tree(home: Path, tree: ProviderTree, *, progress=None) -> Ado
         _render(roots, db)
         if repo == "vscode":
             result.lines.extend(_gallery_image_lines(Path(root_cfg.path)))
-        if tree.files and not serves_in_place(Path(root_cfg.path), Path(tree.path)):
-            _note_original(db, tree.path, tree.stamp, sorted(result.refused))
+        if tree.files:
+            for part in tree.originals:
+                if not serves_in_place(Path(root_cfg.path), part):
+                    _note_original(db, part, tree.stamp, sorted(result.refused))
     result.lines.extend(f"  {w}" for w in tree.warnings)
     return result

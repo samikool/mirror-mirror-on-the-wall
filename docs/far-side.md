@@ -438,6 +438,34 @@ Found 3 trees of Debian bookworm:
   HOST:/PATH --install mmw-<version>-<arch>.tar`). In the TUI, Mirror → Adopt… on a
   mirror over ssh does the same: the folder is on its host.
 
+### PyPI and VS Code mirrors
+
+`mmw site adopt` also takes the PyPI and VS Code mirrors other tools keep,
+as repositories with history, the same way:
+
+```bash
+mmw site adopt /srv/bandersnatch --yes     # web/simple and web/packages
+mmw site adopt /srv/vscodeoffline --yes    # artifacts/ with extensions/ or installers/
+```
+
+- A **bandersnatch** mirror (give its folder, or `web/`) becomes a point of
+  the PyPI repository: its files at PyPI's own paths, its pages rebuilt from
+  the served simple index (`index.v1_json`, else `index.html`), enriched
+  from `web/json`. A `hash-index` layout isn't recognised, and adopt says so.
+- A **vscodeoffline** artifacts folder becomes a point of the VS Code
+  repository: every extension version and build on disk, the malicious list,
+  and the gallery data. Versions the descriptions list but vscodeoffline
+  never downloaded are counted in one line, not adopted.
+- Several mirrors of one kind in the folder given (two bandersnatch mirrors,
+  say) are read as **one** point, so all their packages are served — not one
+  point each, of which only the newest would be.
+- Files that differ from their index are adopted and marked; links inside
+  the tree are never followed. A top folder that is a link (`web/packages`
+  on another disk) is followed as part of the mirror, and adopt says where
+  it points.
+- If another root of this mirror already serves PyPI or VS Code, the point
+  joins that repository there — never a second copy.
+
 ### A far side apply.py manages
 
 A tree `apply.py` keeps (it holds `.mmw/manifest.jsonl`, every file it

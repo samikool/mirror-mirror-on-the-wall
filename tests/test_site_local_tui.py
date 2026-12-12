@@ -110,12 +110,12 @@ def test_remove_asks_then_says_what_stays(opened, instance):  # noqa: F811
         page = await _local_page(app, pilot)
         assert _rows(page) == [("local", str(instance.resolve()))]
         page.query_one("#btn-local-remove").press()
-        await until(pilot, lambda: isinstance(app.screen, ConfirmDialog))
-        said = " ".join(str(s.render()) for s in app.screen.query(Static))
-        assert "what it brought stays served" in said
+        def said():                                  # the dialog current AND its words mounted
+            return isinstance(app.screen, ConfirmDialog) and \
+                " ".join(str(s.render()) for s in app.screen.query(Static))
+        await until(pilot, lambda: "what it brought stays served" in (said() or ""))
         app.screen.dismiss(True)
-        await until(pilot, lambda: app.screen is page and _rows(page) == [])
-        assert "removed local" in _status(app)
+        await until(pilot, lambda: app.screen is page and _rows(page) == [] and "removed local" in _status(app))
     _run(mset, check)
     assert "No local instances." in local_cli(s, "list").output
 

@@ -1,5 +1,6 @@
-"""Adopting from the far-side TUI: a folder of APT trees mmw didn't make
-(or a tree apply.py manages), looked at and checked first — what was found,
+"""Adopting from the far-side TUI: a folder of APT trees mmw didn't make,
+PyPI and VS Code mirrors (bandersnatch, vscodeoffline), or a tree apply.py
+manages, looked at and checked first — what was found,
 where it goes, what isn't adopted — then adopted. The same steps as
 `mmw site adopt`; the trees themselves are never changed."""
 from __future__ import annotations
@@ -65,6 +66,8 @@ class AdoptPage(Page):
             "already has joins it; a new one needs where it is served (deb.debian.org/debian).\n"
             "Files that differ, bad signatures and strays are adopted as they are and marked;\n"
             "`mmw site verify --points` checks them (`check-signatures` too, once a key is here).\n"
+            "A bandersnatch (PyPI) or vscodeoffline (VS Code) mirror becomes a point of that\n"
+            "repository, its files checked against its index; no Served at needed.\n"
             "A mirror over ssh adopts there: the folder is on its host, the key file on this one.")
 
     def __init__(self, root: str | None):
@@ -76,7 +79,7 @@ class AdoptPage(Page):
         if root is None:
             self.subtitle = "Make the mirror folder you have an mmw mirror, in place"
             self.HELP = ("Choose the existing mirror folder: an apply.py mirror, a copied published tree,\n"
-                         "or one another tool keeps (apt-mirror, debmirror, rsync). It becomes this machine's\n"
+                         "or one another tool keeps (apt-mirror, debmirror, rsync, bandersnatch, vscodeoffline). It becomes this machine's\n"
                          "mirror: the files stay where they are, served as they are — no bundle needed.\n"
                          "A tree under its host (…/deb.debian.org/debian) is served there; else say where.\n"
                          "Stop what writes to it first. Look checks the files; Adopt converts them.")

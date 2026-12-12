@@ -72,14 +72,19 @@ def _is_flat(d: Path, names: list[str]) -> bool:
                                                       for n in names)
 
 
-def find_trees(path: Path) -> list[FoundTree]:
+def find_trees(path: Path, skip=()) -> list[FoundTree]:
     """Every archive root under `path` (itself included): a directory whose
     `dists/*/` holds a Release or InRelease, or a flat repository (a Release
-    beside its Packages). Symlinks are never followed."""
+    beside its Packages). Symlinks are never followed, nor folders in `skip`
+    entered (another tool's PyPI or VS Code tree: millions of files)."""
     path = Path(path)
+    skip = {Path(p).absolute() for p in skip}
     found: list[FoundTree] = []
     for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
         d = Path(dirpath)
+        if d.absolute() in skip:
+            dirnames[:] = []
+            continue
         dists = d / "dists"
         if "dists" in dirnames and not dists.is_symlink():
             tracks = [t for sub in sorted(dists.iterdir()) if sub.is_dir() and not sub.is_symlink()
@@ -711,15 +716,51 @@ def apt_bases(rows: dict[str, str]) -> list[str]:
     return sorted(bases, key=lambda b: (-len(b), b))
 
 
+def provider_of(rel: str) -> str | None:
+    """The provider repository ("pypi" | "vscode") a published tree's file
+    belongs to — what a bundle carries in that provider's point: its hosts'
+    files and the pages it derives (`pypi-data/`, `vscode-gallery/`). The
+    gallery's image is the network's, as a bundle carries it; None for it and
+    for every other file."""
+    from mmw.providers.vscode import image as gallery_image
+    from mmw.providers.vscode.publish import EXACT_HOSTS, GALLERY_DIR, GALLERY_HOST
+    top = rel.split("/", 1)[0]
+    if top in ("pypi-data", "files.pythonhosted.org"):
+        return "pypi"
+    if top == GALLERY_DIR:
+        return None if rel == f"{GALLERY_DIR}/{gallery_image.TAR_NAME}" else "vscode"
+    if top in EXACT_HOSTS or GALLERY_HOST.fullmatch(top):     # the hosts provider_bases names
+        return "vscode"
+    return None
+
+
 @dataclass
 class ApplyCheck:
     present: dict[str, str] = field(default_factory=dict)
     stats: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
     sizes: dict[str, int] = field(default_factory=dict)
     refused: dict[str, str] = field(default_factory=dict)
-    differs: dict[str, dict[str, str]] = field(default_factory=dict)    # base → {rel: manifest sha256}
+    differs: dict[str, dict[str, str]] = field(default_factory=dict)    # base or provider → {rel: manifest sha256}
     missing: dict[str, int] = field(default_factory=dict)
     missing_paths: list[str] = field(default_factory=list)
+
+
+def blocks_in_place(check: ApplyCheck) -> list[str]:
+    """The APT bases missing files, which stop an in-place conversion (the
+    original manifest and tree stay usable). Missing network, PyPI or VS Code
+    files never do: those are kept as the network's files."""
+    return [g for g in check.missing if g not in ('network files', 'pypi', 'vscode')]
+
+
+def held_back(check: ApplyCheck) -> list[str]:
+    """The providers ("pypi", "vscode") missing files: converted in place,
+    each stays the network's files, as before — an incomplete point would
+    serve less than the tree does."""
+    return [repo for repo in ('pypi', 'vscode') if repo in check.missing]
+
+
+HELD_BACK = ("kept as this network's files, as before; its next bundle (or adopting a complete copy) "
+             "makes it a repository")
 
 
 def check_apply_tree(tree: ApplyTree, progress=None) -> ApplyCheck:
@@ -728,24 +769,21 @@ def check_apply_tree(tree: ApplyTree, progress=None) -> ApplyCheck:
     files = _files(tree.path, skip_control=True)
     bases = apt_bases(tree.rows)
     for rel, want in sorted(tree.rows.items()):
-        base = next((b for b in bases if rel.startswith(b + '/')), None)
+        group = next((b for b in bases if rel.startswith(b + '/')), None) or provider_of(rel)
         st = files.get(rel)
-        if st is None:
-            group = base or 'network files'
-            check.missing[group] = check.missing.get(group, 0) + 1
-            check.missing_paths.append(rel)
-            continue
         try:
-            got = _cached_hash(tree.path / rel, st)
+            got = None if st is None else _cached_hash(tree.path / rel, st)
         except OSError:
-            group = base or 'network files'
+            got = None
+        if got is None:
+            group = group or 'network files'
             check.missing[group] = check.missing.get(group, 0) + 1
             check.missing_paths.append(rel)
             continue
         if progress:
             progress(rel, st.st_size)
-        if base is not None and got != want:
-            check.differs.setdefault(base, {})[rel] = want
+        if group is not None and got != want:
+            check.differs.setdefault(group, {})[rel] = want
         check.present[rel], check.stats[rel], check.sizes[rel] = got, _stat_key(st), st.st_size
     return check
 
@@ -784,12 +822,15 @@ def _prepare_apply_adoption(tree, home):
 def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None) -> AdoptResult:
     """Adopt a tree apply.py manages: every file its manifest lists, hashed
     against it and linked into the store; each APT base a repository
-    (`adopted:<base>`, until the network's next bundle names it), the rest the
+    (`adopted:<base>`, until the network's next bundle names it), its PyPI
+    and VS Code each a point of that provider's repository, the rest the
     network's files. `home` None: in place — the tree becomes a root, its
     served files linked, never changed."""
     from mmw.site import home as H
     from mmw.site.apply import place_served_file
     from mmw.site.ops import _render, _reserve, _session
+    from mmw.site.provider_tree import (PROVIDER_LABELS, _gallery_image_lines, provider_bases,
+                                        register_provider, take_outcomes)
     from mmw.site.timeline import import_rows
 
     from mmw.core import disk_io
@@ -797,11 +838,14 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
     result = AdoptResult("", tree.network)
     check = check_apply_tree(tree, progress)
     result.refused.update(check.refused)
-    result.incomplete.update(check.missing)
+    # In place, a provider missing files stays the network's, as before: an
+    # incomplete point would serve less than the tree does.
+    held = set(held_back(check)) if in_place else set()
+    result.incomplete.update({g: n for g, n in check.missing.items() if g not in held})
     result.lines.extend(f'  missing: {rel}' for rel in check.missing_paths[:10])
     if len(check.missing_paths) > 10:
         result.lines.append(f'  … and {len(check.missing_paths) - 10:,} more missing files')
-    if in_place and any(base != 'network files' for base in check.missing):
+    if in_place and blocks_in_place(check):
         return result  # Leave the original manifest and served tree usable.
     if in_place:
         home = H.root_home(tree.path)
@@ -815,7 +859,15 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
         return next((b for b in bases if rel.startswith(b + "/")), None)
 
     present, stats, sizes = check.present, check.stats, check.sizes
-    network = {rel: cs for rel, cs in present.items() if base_of(rel) is None}
+    for repo in sorted(held):
+        result.lines.append(f"  {PROVIDER_LABELS[repo]}: {check.missing[repo]:,} file(s) missing — {HELD_BACK}")
+
+    def provider(rel: str) -> str | None:
+        """As check_apply_tree groups it: a row under an APT base is that base's."""
+        return None if base_of(rel) is not None else provider_of(rel)
+
+    network = {rel: cs for rel, cs in present.items()
+               if base_of(rel) is None and provider(rel) in (None, *held)}
     with _session(home) as (db, roots):
         if in_place:
             journal = home / 'adoption.json'
@@ -871,10 +923,23 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
         if keys:
             result.lines.append("  signatures not checked here: the connected side checked them when it synced "
                                 "(check them now: mmw site check-signatures)")
+        for repo in sorted({provider(rel) for rel in tree.rows} - {None} - held):
+            rows = {rel: present.get(rel, cs) for rel, cs in tree.rows.items() if provider(rel) == repo}
+            state = db.repo_state(repo)        # one this mirror already serves: its point joins it
+            outcomes = import_rows(db, store, repo, PROVIDER_LABELS[repo], provider_bases(repo, rows), rows,
+                                   {c: blob_sizes.get(c, 0) for c in rows.values()},
+                                   tree.created, tree.created_label, set(), own=state is None)
+            take_outcomes(db, repo, outcomes, check.differs.get(repo, {}), result)
+            if state is None and mine != tree.network:     # another network's: as a foreign bundle records it
+                register_provider(db, roots, repo)
+            keys.append(repo)
         for key in keys:
             switched = _reserve(db, roots, key)
-            result.lines.extend(f"  {key[len(ADOPTED):]}  {w}" for w in switched.warnings)
+            label = PROVIDER_LABELS.get(key) or key.removeprefix(ADOPTED)
+            result.lines.extend(f"  {label}  {w}" for w in switched.warnings)
         _render(roots, db)
+        if "vscode" in keys:
+            result.lines.extend(_gallery_image_lines(Path(root_cfg.path)))
         if in_place:
             if not any(stamp == tree.created and kind == 'adopted' for stamp, _, kind, _ in db.applied()):
                 db.record_applied(tree.created, None, 'adopted')

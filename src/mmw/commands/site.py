@@ -1017,7 +1017,7 @@ def _adopt_apply(managed, root: Path | None, dry_run: bool, yes: bool, break_loc
     import sys
 
     from mmw.site import recents
-    from mmw.site.adopt import apt_bases, check_apply_tree
+    from mmw.site.adopt import HELD_BACK, apt_bases, blocks_in_place, check_apply_tree, held_back
     from mmw.site.lock import LockHeld
     bases = apt_bases(managed.rows)
     say(f"An apply.py tree of {managed.network} at {managed.path} (as of {managed.created}): "
@@ -1045,15 +1045,17 @@ def _adopt_apply(managed, root: Path | None, dry_run: bool, yes: bool, break_loc
         say(f'Checked {len(checked.present):,} files against the recorded manifest.')
         for what, why in checked.refused.items():
             err(f'  {what} refused: {why}')
+        held = held_back(checked) if target is None else []      # in place: files missing keep them the network's
         for what, found in checked.differs.items():
-            say(f'  {what}: differs from the manifest: {_files(len(found))} — adopted as they are, marked')
+            say(f'  {what}: differs from the manifest: {_files(len(found))} — ' +
+                ('kept as they are, with the rest of it' if what in held else 'adopted as they are, marked'))
         for what, n in checked.missing.items():
-            say(f'  {what}: {n} file(s) missing from the original tree')
+            say(f'  {what}: {n} file(s) missing from the original tree' + (f' — {HELD_BACK}' if what in held else ''))
         for rel in checked.missing_paths[:10]:
             say(f'  missing: {rel}')
         if len(checked.missing_paths) > 10:
             say(f'  … and {len(checked.missing_paths) - 10:,} more missing files')
-        if target is None and (checked.refused or any(b != 'network files' for b in checked.missing)):
+        if target is None and (checked.refused or blocks_in_place(checked)):
             err('Not ready to upgrade — restore the named files and Look again; nothing has been changed.')
             return 1
         return 0
@@ -1193,8 +1195,10 @@ def _adopt_over_ssh(host: str, far_path: str, far_root: str | None, repo, as_bas
 def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base: str | None = None,
           key: Path | None = None, unverified: bool = False, dry_run: bool = False, yes: bool = False,
           break_lock: bool = False, say=print, err=eprint, hashing=_hash_progress, said=None) -> int:
-    """Take over the APT trees under `path`: report them by suite, check each,
-    and adopt them — the trees themselves are never changed. `hashing(where)`:
+    """Take over the APT trees under `path` and the PyPI and VS Code trees
+    other tools laid out there (bandersnatch, vscodeoffline): report them —
+    APT trees by suite — check each, and adopt them; the trees themselves are
+    never changed. `hashing(where)`:
     a `(rel, size)` callback per file read (default: a line on stderr now and then).
 
     Adopting links the files into a root's store, so it runs where the files
@@ -1205,6 +1209,13 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
     import tempfile
 
     from mmw.site.adopt import check_tree, find_apply_tree, find_trees, keyring_from, new_repo_key
+    from mmw.site.provider_tree import (
+        PROVIDER_LABELS,
+        check_provider_tree,
+        find_provider_trees,
+        inside_root,
+        serves_in_place,
+    )
     from mmw.site.versionref import day
     try:
         far = _adopt_host(Path(path), root, repo)
@@ -1227,10 +1238,17 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
         return (err(str(exc)) or 1)
     if managed is not None:
         return _adopt_apply(managed, root, dry_run, yes, break_lock, say, err, hashing)
-    trees = find_trees(Path(path))
-    if not trees:
-        err(f"no APT trees under {path} (an archive root has dists/*/Release, or a Release beside Packages)")
+    providers, why_not = find_provider_trees(Path(path))
+    trees = find_trees(Path(path), skip=[t.data_dir for t in providers])
+    if not trees and not providers:
+        for line in why_not:
+            err(f"found, but not readable: {line}")
+        err(_NOTHING_TO_ADOPT.format(path=path))
         return 1
+    for line in why_not:
+        err(f"found, but not readable: {line}")
+    if as_base and not trees:
+        say("--as applies to APT trees; PyPI and VS Code serve at their own hosts")
     try:
         new_at = _new_mirror_at(Path(path), root, repo)
         if new_at is not None:                 # no mirror yet: the folder becomes one, in place
@@ -1287,7 +1305,7 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
     with tempfile.TemporaryDirectory() as tmp:
         keys = [key_bytes] if key_bytes is not None else target.network_keys() if target is not None else []
         keyring = keyring_from(keys, Path(tmp) / "keys.gpg") if keys else None
-        if keyring is None:
+        if keyring is None and trees:
             say("no key to check the signatures with — signatures not checked — "
                 "mmw site check-signatures checks them later")
         checked = []
@@ -1327,6 +1345,32 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
                     say(f"    adopted as they are: {', '.join(parts)}")
                 if stray.get("unreadable"):
                     say(f"    not adopted: {len(stray['unreadable'])} unreadable")
+        provider_into = {}          # repo → the root holding it already (None: the target)
+        for t in providers:
+            label = PROVIDER_LABELS[t.repo]
+            say(f"Found {label} ({t.source}) at {t.path}: {_files(len(t.files))}, as of {day(t.stamp)}")
+            here = None if mset is None else next(
+                (r for r in mset.roots if r.is_local and r.repo_key(t.repo)), None)
+            provider_into[t.repo] = here
+            say(f"→ {label} (already here, in {here.info.name}: this tree is a new point of it)" if here
+                else f"→ a new repository, {label}")
+            try:
+                differs = check_provider_tree(t, progress=hashing(t.path))
+            except _ERRORS as e:
+                return (err(f"{t.path}: {e}") or 1)
+            notes = []
+            lacking = [m for m in t.missing if m in t.expected]      # what adopting stores the point without
+            if lacking:
+                notes.append(f"{len(lacking)} file(s) its index names are missing — stored incomplete")
+            if differs:
+                notes.append(f"{_files(len(differs))} {'differs' if len(differs) == 1 else 'differ'} from its "
+                             "index — adopted as they are, marked")
+            if notes:
+                say(f"  {t.path}: {' · '.join(notes)}")
+            for w in t.warnings[:10]:
+                say(f"    {w}")
+            if len(t.warnings) > 10:
+                say(f"    … and {len(t.warnings) - 10:,} more")
         if dry_run:
             return 0
         if not yes:
@@ -1342,7 +1386,8 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
                 return (err(str(e).strip("'\"")) or 1)
             say(f"{new_at} is now an mmw mirror (no network yet: the first bundle applied here claims it)")
             dest = {k: (*v[:3], into_new) for k, v in dest.items()}
-        adopted, moved = 0, False
+            target = into_new
+        adopted, moved, kept_inside = 0, False, []
         for t, check in checked:
             key_here, label, base, into = dest[t.identity()]
             moved = moved or not in_place(t, base)
@@ -1367,12 +1412,48 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
                 say(f"  {r.label}  {suite} signature bad: {why}")
             for suite, n in r.differs.items():
                 say(f"  {r.label}  {suite} differs from its Release: {_files(n)}")
+        for t in providers:
+            label = PROVIDER_LABELS[t.repo]
+            into = provider_into.get(t.repo) or target
+            moved = moved or not serves_in_place(Path(into.info.path), Path(t.path))
+            try:
+                r = into.adopt_provider_tree(t, progress=hashing(t.path))
+            except _ERRORS as e:
+                err(f"{t.path}: {e}")
+                continue
+            adopted += 1
+            how = f"{r.linked} linked" + (f", {r.copied} copied" if r.copied else "")
+            say(f"adopted {label} from {t.path} ({how})")
+            if inside_root(Path(into.info.path), Path(t.path)):
+                kept_inside.append((t.path, into.info.path))
+            shown = {f"  {w}" for w in t.warnings}             # listed with what was found
+            for line in r.lines:
+                if line not in shown:
+                    say(line)
+            for _repo, why in r.refused.items():
+                say(f"  {label} refused: {why}")
+            for _repo, n in r.incomplete.items():
+                say(f"  {label} stored incomplete: {n} file(s) missing")
+            for _repo, n in r.differs.items():
+                say(f"  {label} differs from its index: {_files(n)}")
     if moved:
         say(f"{path} was not changed — remove the adopted trees yourself once you're satisfied "
             "(not the ones served in place)")
-    elif adopted:
+    for tree_at, root_at_ in kept_inside:
+        say(f"{tree_at} is inside the mirror at {root_at_}: kept as it is, not offered for removal — "
+            "its files are in the store now; delete it yourself once you're satisfied")
+    if not moved and not kept_inside and adopted:
         say(f"{path} is served where it is — nothing was moved or copied")
     return 0 if adopted else 1
+
+
+_NOTHING_TO_ADOPT = (
+    "nothing mmw can adopt under {path} — it looks for:\n"
+    "  an APT archive: dists/*/Release (or a Release beside its Packages), at any depth\n"
+    "  a mirror apply.py or a publish keeps: .mmw/manifest.jsonl at its top\n"
+    "  a bandersnatch mirror: web/simple and web/packages (give its folder, or the one above it)\n"
+    "  a vscodeoffline mirror: artifacts/ with extensions/ or installers/ (give its folder, or the one above it)\n"
+    "Give the folder that holds them — or copy the mirror onto this machine whole first, then adopt that.")
 
 
 def _new_mirror_at(path: Path, root: Path | None, repo: str | None) -> Path | None:

@@ -20,6 +20,8 @@ PROXIED_HOSTS = ("marketplace.visualstudio.com", "update.code.visualstudio.com",
 WILDCARDS = ("*.gallerycdn.vsassets.io", "*.gallery.vsassets.io")
 HOSTS = (*PROXIED_HOSTS, *STATIC_HOSTS, *WILDCARDS)
 EXACT_HOSTS = tuple(h for h in HOSTS if not h.startswith("*."))
+# A per-publisher gallery host: what WILDCARDS stand for.
+GALLERY_HOST = re.compile(r"[a-z0-9-]+\.(?:gallerycdn|gallery)\.vsassets\.io")
 _NUMBERS = dict(enumerate(("no", "one", "two", "three", "four", "five", "six", "seven")))
 
 
@@ -258,7 +260,7 @@ def publisher_hosts(catalogue) -> list[str]:
     hosts = set()
     for origin in origins:
         host = urlsplit(origin).hostname or ''
-        if re.fullmatch(r'[a-z0-9-]+\.(?:gallerycdn|gallery)\.vsassets\.io', host):
+        if GALLERY_HOST.fullmatch(host):
             hosts.add(host)
     return sorted(hosts)
 

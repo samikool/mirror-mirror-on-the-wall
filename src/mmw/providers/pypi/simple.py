@@ -79,3 +79,18 @@ def project_pages(name: str, records: list[Record], *, metadata: set[str]) -> di
 
 def root_pages(names: list[str]) -> dict[str, bytes]:
     return pypi_render.root_pages({canonicalize_name(n) for n in names})
+
+
+def point_pages(published: set[str], recs: dict[str, Record]) -> dict[str, bytes]:
+    """The shards for every record whose path is in `published`, and the
+    renderer: what a point's pages are made of."""
+    from mmw.resources import pypi_render_bytes
+    with_metadata = {path.rsplit("/", 1)[1].removesuffix(".metadata")
+                     for path in published if path.endswith(".metadata")}
+    by_project: dict[str, list[Record]] = {}
+    for path, rec in recs.items():
+        if path in published:
+            by_project.setdefault(rec.project, []).append(rec)
+    files = shards([entry_of(p, by_project[p], with_metadata) for p in sorted(by_project)])
+    files[RENDERER] = pypi_render_bytes()
+    return files

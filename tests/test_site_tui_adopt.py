@@ -140,3 +140,44 @@ def test_first_launch_converts_apply_py_in_place_without_a_transfer(far, tmp_pat
     with SiteDB(H.root_home(dest)) as db:
         assert db.tracks('adopted:archive.ubuntu.com/ubuntu')
         assert db.get_meta('timeline') == '1'
+
+
+def test_tui_adopt_lists_and_adopts_provider_trees(tmp_path, monkeypatch):
+    from textual.widgets import DataTable
+
+    from bandersnatch_tree import make_tree as make_bs
+    from mmw.site.mset import open_set
+    from mmw.tui.site.app import SiteApp
+    from test_site_adopt_cli import PROJECTS, _vscodeoffline
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    root = tmp_path / "srv"
+    H.init_root(root, name="main", set_id="s1", network="oak")
+    recents.remember(str(root))
+    both = tmp_path / "both"
+    make_bs(both, PROJECTS)
+    _vscodeoffline(both)
+
+    def repos(app) -> str:
+        if not app.screen.query("#site-repos"):
+            return ""
+        table = app.screen.query_one("#site-repos", DataTable)
+        return " ".join(str(c) for i in range(table.row_count) for c in table.get_row_at(i))
+
+    async def go():
+        app = SiteApp(open_set())
+        async with app.run_test(size=(120, 40)) as pilot:
+            await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage")
+            await to_section(pilot, app, "mirror")
+            await pilot.press("A")
+            await until(pilot, lambda: type(app.screen).__name__ == "AdoptPage" and app.screen.query("#adopt-path"))
+            app.screen.query_one("#adopt-path", Input).value = str(both)
+            app.screen.query_one("#btn-adopt-look").press()
+            await until(pilot, lambda: "VS Code (vscodeoffline)" in str(app.screen.query_one("#adopt-report").render()))
+            assert "PyPI (bandersnatch)" in str(app.screen.query_one("#adopt-report").render())
+            app.screen.query_one("#btn-adopt-go").press()
+            await until(pilot, lambda: job_named(app, "AdoptRun") and job_view(app).finished)
+            assert "adopted" in str(job_view(app).query_one("#run-done").render())
+            await close_job(pilot, app)
+            await until(pilot, lambda: "PyPI" in repos(app) and "VS Code" in repos(app))
+    asyncio.run(go())
+    assert (root.resolve() / "pypi.org/simple/demo/index.html").exists()

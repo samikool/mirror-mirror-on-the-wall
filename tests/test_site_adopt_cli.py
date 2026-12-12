@@ -110,7 +110,7 @@ def test_cli_strays_are_listed(site, tmp_path):
 def test_cli_nothing_found(site, tmp_path):
     (tmp_path / "empty").mkdir()
     r = run("adopt", str(tmp_path / "empty"), "--root", str(site))
-    assert r.exit_code == 1 and "no APT trees" in r.output
+    assert r.exit_code == 1 and "nothing mmw can adopt under" in r.output
 
 
 def test_cli_check_signatures(site, tmp_path, upstream):  # noqa: F811
@@ -157,3 +157,162 @@ def test_cli_md5_only_entries_are_adopted_as_they_are(site, tmp_path):
     assert r.exit_code == 0, r.output
     assert "adopted as they are: 1 index entry with no SHA256 (MD5 only)" in r.output
     assert "not adopted: 1 index" not in r.output
+
+
+# ── PyPI and VS Code trees other tools laid out ──────────────────────────────
+
+WHEEL = b"wheel-bytes" * 5
+PROJECTS = {"Demo": [("demo-1.0-py3-none-any.whl", WHEEL)]}
+
+
+def _vscodeoffline(at):
+    from vscodeoffline_tree import extension, make_tree as make_vsco, version
+    return make_vsco(at, [extension("acme", "tool", [version("acme", "tool", "1.0.0")])], [],
+                     updated="2026-11-05T12:00:00")
+
+
+def test_cli_adopts_a_bandersnatch_mirror(site, tmp_path):
+    from bandersnatch_tree import make_tree as make_bs
+    make_bs(tmp_path / "bs", PROJECTS)
+    r = run("adopt", str(tmp_path / "bs"), "--root", str(site), "--yes")
+    assert r.exit_code == 0, r.output
+    assert "PyPI (bandersnatch)" in r.output and "2 files" in r.output     # the wheel and its .metadata
+    assert "demo-1.0-py3-none-any.whl" in (site / "pypi.org/simple/demo/index.html").read_text()
+
+
+def test_cli_dry_run_lists_provider_trees(site, tmp_path):
+    from bandersnatch_tree import make_tree as make_bs
+    from mmw.site.db import SiteDB
+    both = tmp_path / "both"
+    make_bs(both, PROJECTS)
+    _vscodeoffline(both)
+    r = run("adopt", str(both), "--root", str(site), "--dry-run")
+    assert r.exit_code == 0, r.output
+    assert "PyPI (bandersnatch)" in r.output and "VS Code (vscodeoffline)" in r.output
+    assert not (site / "pypi.org").exists() and not (site / "vscode-gallery").exists()
+    with SiteDB(H.root_home(site)) as db:
+        assert not db.repo_states()
+
+
+def test_cli_adopts_both_kinds_found_under_one_folder(site, tmp_path):
+    from bandersnatch_tree import make_tree as make_bs
+    make_bs(tmp_path / "www" / "pypi", PROJECTS)
+    _vscodeoffline(tmp_path / "www" / "vscode")
+    r = run("adopt", str(tmp_path / "www"), "--root", str(site), "--yes")
+    assert r.exit_code == 0, r.output
+    assert (site / "pypi.org/simple/demo/index.html").exists()
+    assert (site / "vscode-gallery/catalog.json").exists()
+    adopted = run("adopted", "--root", str(site)).output
+    assert str((tmp_path / "www" / "pypi").resolve()) in adopted
+
+
+def test_cli_on_an_empty_machine(tmp_path, monkeypatch):
+    from bandersnatch_tree import make_tree as make_bs
+    from mmw.site import adopt
+    from mmw.site.mset import root_at
+    monkeypatch.setattr(recents, "_FILE", tmp_path / "recents.json", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    bs = make_bs(tmp_path / "bs", PROJECTS).resolve()
+    r = run("adopt", str(bs), "--yes")
+    assert r.exit_code == 0, r.output
+    found = root_at(str(bs))
+    assert found is not None and found.info.network is None
+    assert (bs / "pypi.org/simple/demo/index.html").exists()
+    assert (bs / "web/simple/Demo/index.html").exists()          # the tree itself is untouched
+    assert not adopt.originals(found.home)                       # it is what's served: never offered for removal
+    assert "removing it frees" not in run("adopted", "--root", str(bs)).output
+
+
+def test_nothing_recognised_names_every_kind(site, tmp_path):
+    (tmp_path / "empty").mkdir()
+    r = run("adopt", str(tmp_path / "empty"), "--root", str(site))
+    assert r.exit_code == 1
+    for marker in ("dists/*/Release", ".mmw/manifest.jsonl", "web/simple", "web/packages",
+                   "extensions/", "installers/"):
+        assert marker in r.output, (marker, r.output)
+    assert "the folder that holds them" in r.output
+
+
+def test_a_hash_index_tree_says_why(site, tmp_path):
+    from bandersnatch_tree import make_tree as make_bs
+    from mmw.providers.pypi.bandersnatch import HASH_INDEX_MESSAGE
+    make_bs(tmp_path / "bs", PROJECTS, hash_index=True)
+    r = run("adopt", str(tmp_path / "bs"), "--root", str(site), "--yes")
+    assert r.exit_code == 1 and HASH_INDEX_MESSAGE in r.output.replace("\n", " "), r.output
+    assert r.output.startswith("found, but not readable:"), r.output
+
+
+def test_a_provider_tree_joins_its_repository_in_another_root(site, tmp_path):
+    from bandersnatch_tree import make_tree as make_bs
+    from mmw.site import ops
+    from mmw.site.db import SiteDB
+    from mmw.site.mset import open_set
+    recents.remember(str(site))
+    second = tmp_path / "second"
+    ops.add_root(open_set(), str(second))
+    make_bs(tmp_path / "bs1", PROJECTS, mtime=1_700_000_000)
+    make_bs(tmp_path / "bs2", {"Demo": [("demo-2.0.tar.gz", b"two")]}, mtime=1_700_100_000)
+    r = run("adopt", str(tmp_path / "bs1"), "--root", str(second), "--yes")
+    assert r.exit_code == 0, r.output
+    r = run("adopt", str(tmp_path / "bs2"), "--root", str(site), "--yes")      # names the other root
+    assert r.exit_code == 0, r.output
+    assert "already here" in r.output
+    with SiteDB(H.root_home(site)) as db:
+        assert db.repo_state("pypi") is None                                    # no second PyPI
+    with SiteDB(H.root_home(second.resolve())) as db:
+        (track,) = db.tracks("pypi")
+        assert len(db.points(track.id)) == 2
+
+
+def test_as_is_for_apt_trees_only(site, tmp_path):
+    from bandersnatch_tree import make_tree as make_bs
+    make_bs(tmp_path / "bs", PROJECTS)
+    r = run("adopt", str(tmp_path / "bs"), "--root", str(site), "--as", "x.example/pypi", "--dry-run")
+    assert r.exit_code == 0, r.output
+    assert "--as applies to APT trees; PyPI and VS Code serve at their own hosts" in r.output
+
+
+def test_trees_inside_the_new_mirror_are_not_recorded_for_removal(tmp_path, monkeypatch):
+    """An empty machine, a folder holding pypi/ and vscode/: the folder
+    becomes the mirror, so the trees are inside it — never recorded as
+    removable (removing a tree inside a root is refused), and not called so."""
+    from bandersnatch_tree import make_tree as make_bs
+    from mmw.site import adopt
+    from mmw.site.mset import root_at
+    monkeypatch.setattr(recents, "_FILE", tmp_path / "recents.json", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    www = (tmp_path / "www").resolve()
+    make_bs(www / "pypi", PROJECTS)
+    _vscodeoffline(www / "vscode")
+    r = run("adopt", str(www), "--yes")
+    assert r.exit_code == 0, r.output
+    found = root_at(str(www))
+    assert (www / "pypi.org/simple/demo/index.html").exists() and (www / "vscode-gallery/catalog.json").exists()
+    assert adopt.originals(found.home) == []
+    assert "remove the adopted trees yourself" not in r.output
+    for tree in (www / "pypi", www / "vscode" / "artifacts"):
+        assert f"{tree} is inside the mirror at {www}: kept as it is, not offered for removal" in r.output, r.output
+
+
+def test_an_apt_walk_does_not_enter_a_provider_tree(site, tmp_path):
+    from bandersnatch_tree import make_tree as make_bs
+    www = tmp_path / "www"
+    make_tree(www / "debian", day=1)
+    bs = make_bs(www / "pypi", PROJECTS)
+    planted = make_tree(bs / "web" / "packages" / "aa", day=2)       # an APT-looking folder among the packages
+    vsco = _vscodeoffline(www / "vscode")
+    make_tree(vsco / "extensions" / "acme.tool" / "1.0.0" / "x", day=3)
+    r = run("adopt", str(www), "--root", str(site), "--as", "deb.debian.org/debian", "--unverified", "--dry-run")
+    assert r.exit_code == 0, r.output
+    assert "Found 1 tree of Debian bookworm" in r.output, r.output
+    assert str(www / "debian") in r.output and str(planted) not in r.output and "acme.tool/1.0.0/x" not in r.output
+
+
+def test_dry_run_says_what_a_missing_extension_asset_comes_to(site, tmp_path):
+    vsco = _vscodeoffline(tmp_path / "vsco")
+    (vsco / "extensions/acme.tool/1.0.0/Microsoft.VisualStudio.Services.VSIXPackage").unlink()
+    r = run("adopt", str(tmp_path / "vsco"), "--root", str(site), "--dry-run")
+    assert r.exit_code == 0, r.output
+    assert "acme.tool@1.0.0: missing Microsoft.VisualStudio.Services.VSIXPackage — this version not adopted" \
+        in r.output, r.output
+    assert "stored incomplete" not in r.output

@@ -386,17 +386,7 @@ class PypiProvider(BaseProvider):
         """The pages are derived (spec §5.0): only their data (the shards)
         and the renderer go through the sink; render_derived makes pypi.org/
         from them."""
-        from mmw.resources import pypi_render_bytes
-        published = {row[0] for row in rows}
-        with_metadata = {path.rsplit("/", 1)[1].removesuffix(".metadata")
-                         for path in published if path.endswith(".metadata")}
-        by_project: dict[str, list] = {}
-        for path, rec in recs.items():
-            if path in published:
-                by_project.setdefault(rec.project, []).append(rec)
-        files = simple.shards([simple.entry_of(p, by_project[p], with_metadata) for p in sorted(by_project)])
-        files[simple.RENDERER] = pypi_render_bytes()
-        return files
+        return simple.point_pages({row[0] for row in rows}, recs)
 
     def pages(self, ctx, units) -> dict[str, bytes]:
         rows, recs = pypub.published_rows(ctx.pool, units, ctx.network, ctx.today())

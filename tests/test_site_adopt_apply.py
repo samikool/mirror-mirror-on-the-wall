@@ -8,6 +8,9 @@ from mmw.site.adopt import adopt_apply_tree, apt_bases, find_apply_tree
 from mmw.site.db import SiteDB
 
 from test_bundle_snapshots import _tree, states  # noqa: F401
+from test_one_model_parity import second  # noqa: F401  (fixture)
+from test_provider_points import vs  # noqa: F401  (fixture)
+from test_vscode_publish import docker  # noqa: F401  (fixture)
 
 BASE = "archive.ubuntu.com/ubuntu"
 
@@ -278,3 +281,206 @@ def test_apply_tree_then_foreign_bundle_claims_it(far, tmp_path):
     r = apply_to_set(open_set([str(dest)]), b, say=lambda *_: None, deploy={"ubuntu-archive"})
     with SiteDB(root_home(dest)) as db:
         assert len(db.repo_states()) == 1
+
+
+# ── a published tree's PyPI and VS Code ──────────────────────────────────────
+
+def test_provider_of():
+    from mmw.site.adopt import provider_of
+    assert provider_of("pypi-data/shards/a.json.gz") == "pypi"
+    assert provider_of("files.pythonhosted.org/packages/x.whl") == "pypi"
+    assert provider_of("vscode-gallery/catalog.json") == "vscode"
+    assert provider_of("main.vscode-cdn.net/x") == "vscode"
+    assert provider_of("ms-python.gallerycdn.vsassets.io/x.vsix") == "vscode"
+    assert provider_of("vscode-gallery/python-3.13-slim-linux-amd64.tar") is None    # the network's image
+    assert provider_of("PYPI.md") is None and provider_of("keys/a.gpg") is None
+    assert provider_of("pypi.org/simple/index.html") is None
+    assert provider_of("archive.ubuntu.com/ubuntu/dists/jammy/Release") is None
+
+
+def _published(lab, root, monkeypatch):
+    """`lab` published to `root` on 2 Nov, after that day's syncs."""
+    from mmw.core.publisher import manifest, publish_network
+    monkeypatch.setattr(manifest, "now_stamp", lambda: "20261102T140000Z")
+    r = publish_network(lab.net.model_copy(update={"root": root}), lab.cfg, lab.md)
+    assert not r.errors, r.errors
+    return root
+
+
+def test_published_pypi_and_vscode_become_points(second, tmp_path, monkeypatch):  # noqa: F811
+    from mmw.site.home import root_home
+    from test_deployment_parity import _files
+    from test_one_model_parity import _diff
+    lab = second
+    dest = _published(lab, tmp_path / "far", monkeypatch)
+    tree = find_apply_tree(dest)
+    r = adopt_apply_tree(tree)
+    assert not r.refused and not r.incomplete, (r.refused, r.incomplete)
+    with SiteDB(root_home(dest)) as db:
+        for repo in ("pypi", "vscode"):
+            (track,) = db.tracks(repo)
+            (point,) = db.points(track.id)
+            assert point.date == tree.created
+        assert not [p for p in db.network_files()
+                    if p.startswith(("pypi-data/", "files.pythonhosted.org/", "vscode-gallery/"))
+                    and not p.endswith(".tar")]
+    here = _published(lab, tmp_path / "fresh", monkeypatch)
+    assert _files(dest) == _files(here), _diff(_files(dest), _files(here))
+
+
+def test_a_later_bundle_joins_those_repositories(second, tmp_path, monkeypatch):  # noqa: F811
+    from mmw.core.publisher import publish_as_of
+    from mmw.site.apply import apply_bundle
+    from mmw.site.home import root_home
+    from test_deployment_parity import _files
+    from test_one_model_parity import _diff, _third
+    lab = second
+    dest = _published(lab, tmp_path / "far", monkeypatch)
+    adopt_apply_tree(find_apply_tree(dest))
+    _third(lab, monkeypatch)
+    b = bundle_network(lab.net, lab.cfg, lab.md, out_path=tmp_path / "next.tar")
+    assert not b.errors, b.errors
+    apply_bundle(root_home(dest), str(b.out_path), say=lambda *a: None)
+    with SiteDB(root_home(dest)) as db:
+        for repo in ("pypi", "vscode"):
+            assert [len(db.points(t.id)) for t in db.tracks(repo)] == [2], repo
+    here = tmp_path / "3"
+    assert not publish_as_of(lab.net, lab.cfg, lab.md, "2026-11-03", root=here).errors
+    assert _files(dest) == _files(here), _diff(_files(dest), _files(here))
+
+
+def test_a_damaged_published_wheel_is_adopted_and_marked(second, tmp_path, monkeypatch):  # noqa: F811
+    from mmw.site.home import root_home
+    dest = _published(second, tmp_path / "far", monkeypatch)
+    tree = find_apply_tree(dest)
+    whl = next(p for p in tree.rows if p.endswith(".whl"))
+    (dest / whl).unlink()                                     # a publish links: break the link, then damage
+    (dest / whl).write_bytes(b"damaged")
+    r = adopt_apply_tree(tree)
+    assert not r.refused and r.differs == {"pypi": 1}
+    with SiteDB(root_home(dest)) as db:
+        (track,) = db.tracks("pypi")
+        (point,) = db.points(track.id)
+        assert db.unmatched(point) == {whl: tree.rows[whl]}
+    assert (dest / whl).read_bytes() == b"damaged"
+
+
+def _missing_a_wheel(second, tmp_path, monkeypatch):  # noqa: F811
+    dest = _published(second, tmp_path / "far", monkeypatch)
+    whl = next(p for p in find_apply_tree(dest).rows if p.endswith(".whl"))
+    (dest / whl).unlink()
+    return dest, whl
+
+
+def test_in_place_a_published_tree_missing_a_pypi_file_converts_and_keeps_it_the_networks(
+        second, tmp_path, monkeypatch):  # noqa: F811
+    from mmw.site.home import root_home
+    from test_deployment_parity import _files
+    dest, whl = _missing_a_wheel(second, tmp_path, monkeypatch)
+    before = _files(dest)
+    r = adopt_apply_tree(find_apply_tree(dest))
+    assert r.converted and not r.refused
+    assert any("PyPI: 1 file(s) missing — kept as this network's files" in ln for ln in r.lines), r.lines
+    assert _files(dest) == before                             # every file still here, byte for byte
+    with SiteDB(root_home(dest)) as db:
+        assert db.repo_state("pypi") is None and db.repo_state("vscode") is not None
+        files = db.network_files()
+        assert any(p.startswith("pypi-data/") for p in files)
+        assert any(p.startswith("files.pythonhosted.org/") for p in files) and whl not in files
+
+
+def test_dry_run_is_ready_with_a_pypi_file_missing(second, tmp_path, monkeypatch):  # noqa: F811
+    from typer.testing import CliRunner
+
+    from mmw import cli
+    dest, whl = _missing_a_wheel(second, tmp_path, monkeypatch)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    r = CliRunner().invoke(cli.app, ["site", "adopt", str(dest), "--dry-run"])
+    assert r.exit_code == 0, r.output
+    assert "Not ready to upgrade" not in r.output and "pypi: 1 file(s) missing" in r.output
+
+
+def test_into_another_root_a_published_tree_missing_a_pypi_file_stores_it_incomplete(
+        second, tmp_path, monkeypatch):  # noqa: F811
+    from mmw.site import home as H
+    dest, whl = _missing_a_wheel(second, tmp_path, monkeypatch)
+    home = H.init_root(tmp_path / "srv", name="main", set_id="s1", network="lab")
+    r = adopt_apply_tree(find_apply_tree(dest), home=home)
+    assert r.incomplete.get("pypi") == 1 and not r.refused
+    with SiteDB(home) as db:
+        (track,) = db.tracks("pypi")
+        assert len(db.points(track.id)) == 1
+
+
+def test_provider_of_agrees_with_provider_bases():
+    from mmw.site.adopt import provider_of
+    from mmw.site.provider_tree import provider_bases
+    for host in ("ms-python.gallerycdn.vsassets.io", "a.b.gallerycdn.vsassets.io", "x.gallery.vsassets.io",
+                 "UPPER.gallerycdn.vsassets.io", "main.vscode-cdn.net"):
+        bases = provider_bases("vscode", [f"{host}/x"])
+        assert (provider_of(f"{host}/x") == "vscode") == (host in bases), host
+
+
+def test_in_place_a_held_back_provider_is_not_also_stored_incomplete(second, tmp_path, monkeypatch):  # noqa: F811
+    from typer.testing import CliRunner
+
+    from mmw import cli
+    from mmw.site.adopt import provider_of
+    dest, whl = _missing_a_wheel(second, tmp_path, monkeypatch)
+    other = next(p for p in find_apply_tree(dest).rows
+                 if provider_of(p) == "pypi" and p.startswith("files.pythonhosted.org/") and p != whl)
+    (dest / other).unlink()
+    (dest / other).write_bytes(b"damaged")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    look = CliRunner().invoke(cli.app, ["site", "adopt", str(dest), "--dry-run"])
+    assert look.exit_code == 0, look.output
+    assert not any(ln.lstrip().startswith("pypi:") and "adopted as they are, marked" in ln
+                   for ln in look.output.splitlines()), look.output
+    assert "kept as this network's files" in look.output
+    r = CliRunner().invoke(cli.app, ["site", "adopt", str(dest), "--yes"])
+    assert r.exit_code == 0, r.output
+    assert "kept as this network's files" in r.output and "stored incomplete" not in r.output, r.output
+
+
+def test_a_held_back_provider_is_not_in_the_result_incomplete(second, tmp_path, monkeypatch):  # noqa: F811
+    dest, _whl = _missing_a_wheel(second, tmp_path, monkeypatch)
+    r = adopt_apply_tree(find_apply_tree(dest))
+    assert r.converted and "pypi" not in r.incomplete
+
+
+def test_rows_under_an_apt_base_are_never_a_providers(tmp_path):
+    import hashlib
+
+    from mmw.site import home as H
+    from mmw.site.adopt import ApplyTree
+    files = {"files.pythonhosted.org/apt/Release": b"Origin: odd\nSuite: flat\n",
+             "files.pythonhosted.org/apt/Packages": b"",
+             "files.pythonhosted.org/packages/ab/cd/demo-1.0.tar.gz": b"sdist"}
+    src = tmp_path / "tree"
+    for rel, data in files.items():
+        (src / rel).parent.mkdir(parents=True, exist_ok=True)
+        (src / rel).write_bytes(data)
+    rows = {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()}
+    home = H.init_root(tmp_path / "srv", name="main", set_id="s1", network="oak")
+    tree = ApplyTree(src, "lab", "20261102T140000Z", None, rows)
+    assert apt_bases(rows) == ["files.pythonhosted.org/apt"]
+    adopt_apply_tree(tree, home=home)
+    with SiteDB(home) as db:
+        (track,) = db.tracks("pypi")
+        (point,) = db.points(track.id)
+        assert not [p for p in db.point_files(point.id) if p.startswith("files.pythonhosted.org/apt/")]
+
+
+def test_another_networks_published_pypi_and_vscode_are_served_here(second, tmp_path, monkeypatch):  # noqa: F811
+    from mmw.site import home as H
+    dest = _published(second, tmp_path / "far", monkeypatch)
+    srv = tmp_path / "srv"
+    home = H.init_root(srv, name="main", set_id="s1", network="oak")
+    r = adopt_apply_tree(find_apply_tree(dest), home=home)
+    assert not r.refused and not r.incomplete, (r.refused, r.incomplete)
+    assert (srv / "pypi.org/simple/index.html").exists()
+    assert (srv / "vscode-gallery/catalog.json").exists()
+    with SiteDB(home) as db:
+        assert db.repo_state("pypi") is not None and db.repo_state("vscode") is not None
+    conf = "\n".join(p.read_text() for p in (srv / "nginx").rglob("*.conf"))
+    assert "files.pythonhosted.org" in conf and "pypi.org" in conf and "main.vscode-cdn.net" in conf

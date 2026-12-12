@@ -96,7 +96,7 @@ def test_a_host_path_into_a_root_on_another_machine_is_refused(site, tmp_path):
 def test_a_missing_folder_says_so(site, tmp_path):
     r = run("adopt", str(tmp_path / "nowhere"), "--root", str(site), "--unverified", "--yes")
     assert r.exit_code == 1 and "doesn't exist on this machine" in r.output
-    assert "no APT trees" not in r.output
+    assert "nothing mmw can adopt" not in r.output
 
 
 def test_a_host_without_mmw_says_how_to_install(site, tmp_path, monkeypatch):

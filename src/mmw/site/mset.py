@@ -317,6 +317,10 @@ class LocalRoot:
         from mmw.site.adopt import adopt_apply_tree
         return adopt_apply_tree(tree, home=self.home, **kw)
 
+    def adopt_provider_tree(self, tree, **kw):
+        from mmw.site.provider_tree import adopt_provider_tree
+        return adopt_provider_tree(self.home, tree, **kw)
+
     def adoption_match(self, tree, repo_key: str | None = None) -> tuple[str, str, str] | None:
         """(repository, label, base) this tree's suite joins here, if any."""
         from mmw.site.adopt import matching_repo

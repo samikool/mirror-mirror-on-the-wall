@@ -336,8 +336,9 @@ def combine(home: Path, ref: str, suite: str, whens: list[str], key: str, progre
             draft = PointDraft(t.name, ident, sources[0].date, _fields(release.decode("utf-8", "replace")), files)
             phase("storing the combined point")
             try:
+                said: list[str] = []
                 (outcome,) = import_points(db, store, repo, st.label, st.bases, [(draft, stamp, None)],
-                                           sizes, set())
+                                           sizes, set(), said)
                 if outcome.point is None or outcome.status in ("conflict", "kept"):
                     raise ValueError(f"the combined point was refused: {outcome.note} — nothing was changed; "
                                      "mmw site verify --points shows which slice differs")
@@ -357,6 +358,7 @@ def combine(home: Path, ref: str, suite: str, whens: list[str], key: str, progre
             phase("dated trees and pages")
             _render(roots, db)
             lines = [f"  {st.label}  {suite}: {w}" for w in (*warnings, *switched.warnings)]
+            lines += [f"  {line}" for line in said]
             pinned = db.track(t.id).pinned
             if pinned is not None and pinned != outcome.point:
                 lines.append(f"  {st.label}  {suite} is pinned to {day(db.point(pinned).date)} — serve the "

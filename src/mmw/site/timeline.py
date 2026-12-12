@@ -8,11 +8,13 @@ kept, reported incomplete, and not served until they come.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from types import SimpleNamespace
 
 from mmw.core import disk_io
 from mmw.core.snapshots import repo_digests
-from mmw.site.tracks import split_tracks
+from mmw.core.apt_index import release_body
+from mmw.site.tracks import _fields, placeholder_blob, release_date, release_ident, split_tracks
 
 
 @dataclass
@@ -61,13 +63,13 @@ def _suite(fields: dict[str, str], track: str) -> str | None:
 def import_rows(db, store, repo: str, label: str, bases: list[str], rows: dict[str, str],
                 sizes: dict[str, int], stamp: str, snap_label: str | None,
                 arrived: set[str], *, own: bool = True,
-                network: str | None = None) -> list[TrackOutcome]:
+                network: str | None = None, said: list[str] | None = None) -> list[TrackOutcome]:
     """Split one repository's complete file list into points and add each
     to its track. `own` allows updates to the repository's label and bases.
     `network` records presence when these rows are a network's selection."""
     out: list[TrackOutcome] = []
     here: list[int] = []                 # complete in the store itself, not only by what arrived
-    drafts = split_tracks(rows, bases, _reader(store, rows), stamp)
+    drafts = [_named(store, d) for d in split_tracks(rows, bases, _reader(store, rows), stamp)]
     try:
         if own or db.repo_state(repo) is None:
             db.ensure_repo(repo, label, bases, commit=False)
@@ -93,47 +95,142 @@ def import_rows(db, store, repo: str, label: str, bases: list[str], rows: dict[s
         raise
     for pid in here:                     # its files had landed: marked only now the import is in
         db.set_complete(pid, True)
+    upgrade_placeholders(db, store, repo)
+    lines = check_pending_releases(db, store, repo)
+    if said is not None:
+        said.extend(lines)
     return out
+
+
+def _read_blob(store, cs: str) -> bytes:
+    with disk_io.ops.open_rb(store.path(cs)) as fh:
+        return fh.read()
 
 
 def _release_matches(store, draft) -> bool | None:
     """Whether a `release:` point's Release is the one its ident names —
     True / False, or None when it can't be told yet (its InRelease isn't
-    here). A Release's ident is its own checksum; an InRelease's is read."""
-    from mmw.site.tracks import release_ident
+    here). A Release's ident is its own checksum; an InRelease's is read.
+    A placeholder (its InRelease unread where it was made) names its
+    InRelease's checksum."""
     want = draft.ident.split(":", 1)[1]
     release, inrelease = f"{draft.track}/Release", f"{draft.track}/InRelease"
+    blob = placeholder_blob(draft.ident)
+    if blob is not None:
+        return draft.files.get(inrelease) == blob
     if release in draft.files:
         return draft.files[release] == want
     if inrelease in draft.files:
         cs = draft.files[inrelease]
         if not store.has(cs):
             return None
-        with disk_io.ops.open_rb(store.path(cs)) as fh:
-            return release_ident(None, fh.read()) == draft.ident
+        return release_ident(None, _read_blob(store, cs)) == draft.ident
     return False
 
 
+def real_ident(store, draft) -> str:
+    """The draft's ident — for a placeholder whose InRelease is in the
+    store, the real one, read from it."""
+    return _named(store, draft).ident
+
+
+def _release_of(store, blob: str, fallback: str) -> tuple[str, str, dict[str, str], bool]:
+    """(ident, date, fields, dated) of the Release in an InRelease blob —
+    dated by its Date:, else `fallback` (dated False)."""
+    data = _read_blob(store, blob)
+    text = release_body(data).decode("utf-8", "replace")
+    date, why = release_date(text, fallback)
+    return release_ident(None, data), date, _fields(text), why is None
+
+
+def _named(store, draft):
+    """The draft, a placeholder whose InRelease is in the store named, dated
+    and described by its Release."""
+    blob = placeholder_blob(draft.ident)
+    if blob is None or not store.has(blob):
+        return draft
+    ident, date, fields, dated = _release_of(store, blob, draft.date)
+    warnings = tuple(w for w in draft.warnings if not w.endswith("ordered by when it arrived")) if dated \
+        else draft.warnings
+    return replace(draft, ident=ident, date=date, fields=fields or draft.fields, warnings=warnings)
+
+
+def upgrade_placeholders(db, store, repo: str) -> int:
+    """Name each of the repository's placeholder points whose InRelease is
+    now in the store by its real Release (dated by it, its track described
+    by it) — joining that Release's point when the track has it. How many
+    were renamed."""
+    n = 0
+    for t in db.tracks(repo):
+        for p in db.points(t.id, stubs=True):
+            blob = placeholder_blob(p.ident)
+            if blob is not None and store.has(blob):
+                ident, date, fields, _ = _release_of(store, blob, p.date)
+                db.ensure_track(repo, t.name, fields, commit=False)
+                db.reident_point(p.id, ident, date=date)
+                n += 1
+    return n
+
+
+UNCHECKED = "release-unchecked:"     # meta key prefix; + f"{track id}:{ident}"
+
+
+def check_pending_releases(db, store, repo: str) -> list[str]:
+    """Check each point of the repository whose Release couldn't be checked
+    when it arrived (its InRelease wasn't in the store), now its InRelease
+    is. A point whose Release isn't the one it was recorded with is marked
+    (it shows as differing from its Release); either way the mark is
+    cleared. Lines to say."""
+    marked = db.metas(UNCHECKED)
+    if not marked:
+        return []
+    state = db.repo_state(repo)
+    label = state.label if state else repo
+    lines: list[str] = []
+    for t in db.tracks(repo):
+        for p in db.points(t.id, stubs=True):
+            key = f"{UNCHECKED}{p.track}:{p.ident}"
+            if key not in marked:
+                continue
+            draft = SimpleNamespace(ident=p.ident, track=t.name, files=db.point_files(p.id))
+            ok = _release_matches(store, draft)
+            if ok is None:
+                continue                          # its InRelease still isn't here
+            if ok is False:
+                db.mark_unmatched(p, {f"{t.name}/InRelease": p.ident}, commit=False)
+                lines.append(f"{label} {t.suite or t.codename or t.name.rsplit('/', 1)[-1]} "
+                             f"{p.date[:4]}-{p.date[4:6]}-{p.date[6:8]}: its Release isn't the one it was "
+                             "recorded with — marked; mmw site verify --points")
+            db.delete_meta(key)
+    db.commit()
+    return lines
+
+
 def import_points(db, store, repo: str, label: str, bases: list[str], points, sizes: dict[str, int],
-                  arrived: set[str]) -> list[TrackOutcome]:
+                  arrived: set[str], said: list[str] | None = None) -> list[TrackOutcome]:
     """Points that arrive already split (a far side's export, format 3):
     each checked — a Release point must carry the Release its ident names,
     else it alone is refused — then added to its track. Never retires a
     suite. `points`: [(PointDraft, stamp, snap_label)]."""
     out: list[TrackOutcome] = []
     here: list[int] = []                 # complete in the store itself, not only by what arrived
+    unchecked: list[str] = []            # points whose Release can't be checked until its InRelease is here
     try:
         if db.repo_state(repo) is None:
             db.ensure_repo(repo, label, bases, commit=False)
         for d, stamp, snap_label in points:
-            suite = _suite(d.fields, d.track)
-            if d.ident.startswith("release:") and _release_matches(store, d) is False:
-                out.append(TrackOutcome(d.track, suite, None, d.date, "conflict",
+            matches = _release_matches(store, d) if d.ident.startswith("release:") else True
+            if matches is False:
+                out.append(TrackOutcome(d.track, _suite(d.fields, d.track), None, d.date, "conflict",
                                         note="its Release does not match its digest"))
                 continue
+            d = _named(store, d)
+            suite = _suite(d.fields, d.track)
             tid = db.ensure_track(repo, d.track, d.fields, commit=False)
             pid, status = db.import_point(tid, d, sizes, stamp, snap_label, commit=False,
                                            available=lambda cs: store.has(cs) or cs in arrived)
+            if matches is None:
+                unchecked.append(f"{UNCHECKED}{tid}:{d.ident}")
             note = ""
             if status.startswith("kept:"):
                 note, status = status.split(":", 1)[1], "kept"
@@ -149,6 +246,12 @@ def import_points(db, store, repo: str, label: str, bases: list[str], points, si
         raise
     for pid in here:                     # its files had landed: marked only now the import is in
         db.set_complete(pid, True)
+    for key in unchecked:
+        db.set_meta(key, "1")
+    upgrade_placeholders(db, store, repo)
+    lines = check_pending_releases(db, store, repo)
+    if said is not None:
+        said.extend(lines)
     return out
 
 

@@ -12,7 +12,7 @@ from mmw.site.db import SiteDB
 from mmw.site.mset import open_set
 from mmw.site.roots import Roots
 from mmw.site.switch import switch_in
-from mmw.site.timeline import choose, ensure_state, import_rows
+from mmw.site.timeline import UNCHECKED, choose, ensure_state, import_rows
 from mmw.site.tracks import split_tracks
 
 from test_dry_run_totals import two_mirrors  # noqa: F401
@@ -183,3 +183,26 @@ def test_review_counts_points(env, tmp_path):  # noqa: F811
     (row,) = plan.rows
     assert row.points == 2 and not row.unchanged and row.files_sent == len(blobs) and row.bytes_sent > 0
     assert _row_text(row, "/srv").startswith("a  +2 point(s)")
+
+
+def test_a_later_bundle_triggers_the_check(env, tmp_path):  # noqa: F811
+    cfg, net, md, home = env
+    a = _key(cfg, "a")
+    _apply(home, _bundle(cfg, net, md, tmp_path / "b1", from_ref=None))
+    base = "example.com/a"
+    r = Repo(base)
+    r.deb("x.deb")
+    r.suite("stable", DAYS[2], ["x.deb"], flat=True, release=False)
+    (d,) = split_tracks(r.rows, [base], r.read, "20261102T000000Z")
+    ir = r.rows[f"{base}/InRelease"]
+    first = {c: b for c, b in r.blobs.items() if c != ir}
+    point = [(d, "20261102T120000Z", None)]
+    apply_bundle(home, write_format3(tmp_path / "f1.tar", net.name, {a: ("a", [base], point)}, first, created="20261116T000000Z"),
+                 say=lambda *x: None)
+    with SiteDB(home) as db:
+        assert len(db.metas(UNCHECKED)) == 1
+    res = apply_bundle(home, write_format3(tmp_path / "f2.tar", net.name, {a: ("a", [base], point)}, {ir: r.blobs[ir]},
+                                 created="20261117T000000Z"), say=lambda *x: None)
+    with SiteDB(home) as db:
+        assert db.metas(UNCHECKED) == {}
+    assert not [x for x in res.lines if "isn't the one it was recorded with" in x]

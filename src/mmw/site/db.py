@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from mmw.site.tracks import PointDraft
+
 DB_FILE = "site.db"
 
 SCHEMA = """
@@ -314,7 +316,7 @@ class SiteDB:
         c.execute("DELETE FROM versions WHERE repo = ?", (repo,))
         c.execute("DELETE FROM repos WHERE repo = ?", (repo,))
         for (tid,) in c.execute("SELECT id FROM tracks WHERE repo = ?", (repo,)).fetchall():
-            for prefix in ("unmatched", "unverified"):         # its points' marks go with them
+            for prefix in ("unmatched", "unverified", "release-unchecked"):         # its points' marks go with them
                 c.execute("DELETE FROM meta WHERE key LIKE ?", (f"{prefix}:{tid}:%",))
         c.execute("DELETE FROM point_files WHERE point IN (SELECT p.id FROM points p JOIN tracks t "
                   "ON t.id = p.track WHERE t.repo = ?)", (repo,))
@@ -545,6 +547,59 @@ class SiteDB:
             c.rollback()
             raise
         return pid, status
+
+    def reident_point(self, point_id: int, ident: str, *, date: str | None = None,
+                      commit: bool = True) -> int:
+        """Name a point `ident` (its marks go with it; dated `date` when
+        given — that Release's Date:). When its track already
+        has a point of `ident`, the point joins that one as a second recording
+        of it would (`import_point`; a stub's files are not here, so a held
+        point takes none of them), dated by the older arrival, named, pinned
+        and served in its place. That point's id, else `point_id`."""
+        c = self._conn
+        point = self.point(point_id)
+        if point is None or point.ident == ident:
+            return point_id
+        into = self.point_by_ident(point.track, ident)
+        old_keys = {kind: f"{kind}:{point.track}:{point.ident}" for kind in ("unmatched", "unverified", "release-unchecked")}
+        try:
+            if into is None:
+                c.execute("UPDATE points SET ident = ?, date = COALESCE(?, date) WHERE id = ?",
+                          (ident, date, point_id))
+                for kind, key in old_keys.items():
+                    c.execute("UPDATE meta SET key = ? WHERE key = ?", (f"{kind}:{point.track}:{ident}", key))
+            else:
+                files = self.point_files(point_id)
+                if point.held or not into.held:
+                    draft = PointDraft(point.track, ident, into.date, {}, files)
+                    self.import_point(point.track, draft, self.blob_sizes(files.values()), into.stamp,
+                                      None, commit=False)
+                    if not point.held:          # two stubs stay one stub
+                        c.execute("UPDATE points SET held = 0 WHERE id = ?", (into.id,))
+                c.execute("UPDATE points SET stamp = MIN(stamp, ?), snap_label = COALESCE(snap_label, ?) "
+                          "WHERE id = ?", (point.stamp, point.snap_label, into.id))
+                marked = self.unmatched(point)
+                if marked:
+                    self.mark_unmatched(self.point(into.id), marked, commit=False)
+                for kind in ("unverified", "release-unchecked"):
+                    c.execute("INSERT OR IGNORE INTO meta (key, value) SELECT ?, value FROM meta WHERE key = ?",
+                              (f"{kind}:{point.track}:{ident}", old_keys[kind]))
+                c.executemany("DELETE FROM meta WHERE key = ?", [(k,) for k in old_keys.values()])
+                for col in ("pinned", "previous"):
+                    c.execute(f"UPDATE tracks SET {col} = ? WHERE {col} = ?", (into.id, point_id))
+                for vid, raw in c.execute("SELECT id, points FROM versions WHERE points IS NOT NULL").fetchall():
+                    ids = json.loads(raw)
+                    if point_id in ids:
+                        self.set_state_points(vid, [into.id if p == point_id else p for p in ids], commit=False)
+                c.execute("DELETE FROM point_files WHERE point = ?", (point_id,))
+                c.execute("DELETE FROM points WHERE id = ?", (point_id,))
+                point_id = into.id
+            if commit:
+                c.commit()
+        except BaseException:
+            c.rollback()
+            raise
+        return point_id
 
     @staticmethod
     def unmatched_key(point) -> str:

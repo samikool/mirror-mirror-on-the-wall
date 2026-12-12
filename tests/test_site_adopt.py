@@ -578,3 +578,27 @@ def test_a_move_carries_the_marks(site, tmp_path):
         point = db.points(t.id)[0]
         assert db.unmatched(point) == {path: promised}
         assert db.get_meta(f"unverified:{t.id}:{point.ident}")
+
+
+def test_adopt_says_when_a_pending_release_turns_out_wrong(site, tmp_path):
+    from mmw.site.timeline import UNCHECKED, import_points
+    from mmw.site.tracks import PointDraft
+    home, root = site
+    src = make_tree(tmp_path / "old", day=1)
+    inrelease = (src / "dists/bookworm/InRelease")
+    inrelease.write_bytes((src / "dists/bookworm/Release").read_bytes())      # unsigned, but its own blob
+    cs = hashlib.sha256(inrelease.read_bytes()).hexdigest()
+    track = f"{BASE}/dists/bookworm"
+    with SiteDB(home) as db:
+        from mmw.site.home import load_site
+        from mmw.site.roots import Roots
+        roots = Roots(load_site(home))
+        store = roots.store(roots.primary)
+        wrong = PointDraft(track, "release:" + "ab" * 32, "20261031T000000Z", {"Suite": "bookworm"},
+                           {f"{track}/InRelease": cs})
+        import_points(db, store, "R", "Debian", [BASE], [(wrong, "20261031T000000Z", None)], {cs: 1}, set())
+        assert len(db.metas(UNCHECKED)) == 1
+    r = _adopt(home, src, repo="R")
+    assert any("its Release isn't the one it was recorded with" in line for line in r.lines)
+    with SiteDB(home) as db:
+        assert db.metas(UNCHECKED) == {}

@@ -29,6 +29,8 @@ _VARIANTS = ("", ".xz", ".gz", ".bz2", ".lzma")
 _DECOMPRESS = {"": lambda b: b, ".xz": lzma.decompress, ".lzma": lzma.decompress,
                ".gz": gzip.decompress, ".bz2": bz2.decompress}
 _INDEX_STEMS = ("Packages", "Sources")
+# A Release named before its only InRelease could be read: by that file's checksum.
+PLACEHOLDER_PREFIX = "release:inrelease-"
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,11 @@ def release_ident(release: bytes | None, inrelease: bytes | None) -> str:
     holds `Release`, `InRelease`, or both."""
     text = release if release is not None else release_body(inrelease or b"")
     return "release:" + hashlib.sha256(text).hexdigest()
+
+
+def placeholder_blob(ident: str) -> str | None:
+    """The InRelease checksum a placeholder ident names, else None."""
+    return ident[len(PLACEHOLDER_PREFIX):] if ident.startswith(PLACEHOLDER_PREFIX) else None
 
 
 def release_date(release_text: str, fallback: str) -> tuple[str, str | None]:
@@ -213,7 +220,8 @@ def split_tracks(rows: dict[str, str], bases: list[str],
         inrelease = read(inrelease_path) if inrelease_path in rows and release is None else None
         if release is None and inrelease is None:
             # Not readable here: still one Release, named by its row.
-            ident = "release:" + (rows[release_path] if release_path in rows else "inrelease-" + rows[inrelease_path])
+            ident = ("release:" + rows[release_path] if release_path in rows
+                     else PLACEHOLDER_PREFIX + rows[inrelease_path])
             text = ""
             unreadable.append(release_path if release_path in rows else inrelease_path)
         else:

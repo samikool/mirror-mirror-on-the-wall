@@ -567,8 +567,10 @@ def adopt_tree(home: Path, tree: FoundTree, check: TreeCheck, *, repo: str | Non
                   if d.track not in refused_dirs]
         if new and state is None:
             db.ensure_repo(repo, label, [base])
+        said: list[str] = []
         outcomes = import_points(db, store, repo, label, [base], [(d, stamp, None) for d in drafts],
-                                 sizes, set())
+                                 sizes, set(), said)
+        result.lines.extend(f"  {line}" for line in said)
         verified = {f"{base}/{d}".rstrip("/") for d, s in check.signature.items() if s == "verified"}
         for d, o in zip(drafts, outcomes):
             suite = _suite_name(d.track[len(base) + 1:] if d.track != base else "", d.fields) if d.track else "files"
@@ -908,9 +910,11 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
             # A base this mirror already serves: its points join that repository.
             key, label = (known.repo, known.label) if known is not None else (ADOPTED + base, base)
             bases_of = list(known.bases) if known is not None else [base]
+            said: list[str] = []
             outcomes = import_rows(db, store, key, label, bases_of, rows,
                                    {c: blob_sizes.get(c, 0) for c in rows.values()},
-                                   tree.created, tree.created_label, set(), own=known is None)
+                                   tree.created, tree.created_label, set(), own=known is None, said=said)
+            result.lines.extend(f"  {line}" for line in said)
             keys.append(key)
             for o in outcomes:
                 suite = o.suite or "files"
@@ -944,9 +948,11 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
         for repo in sorted({provider(rel) for rel in tree.rows} - {None} - held - set(elsewhere)):
             rows = {rel: present.get(rel, cs) for rel, cs in tree.rows.items() if provider(rel) == repo}
             state = db.repo_state(repo)        # one this mirror already serves: its point joins it
+            said = []
             outcomes = import_rows(db, store, repo, PROVIDER_LABELS[repo], provider_bases(repo, rows), rows,
                                    {c: blob_sizes.get(c, 0) for c in rows.values()},
-                                   tree.created, tree.created_label, set(), own=state is None)
+                                   tree.created, tree.created_label, set(), own=state is None, said=said)
+            result.lines.extend(f"  {line}" for line in said)
             widen_bases(db, repo, provider_bases(repo, rows))
             take_outcomes(db, repo, outcomes, check.differs.get(repo, {}), result)
             if state is None and mine != tree.network:     # another network's: as a foreign bundle records it

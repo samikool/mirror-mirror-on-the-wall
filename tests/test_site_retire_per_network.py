@@ -185,3 +185,28 @@ def test_timeline_upgrade_keeps_older_suite_retired(site, tmp_path, network):
     _apply(site, tmp_path, "oak", 3, "bookworm", selection=None, direct=True)
 
     assert not (root / TRIXIE).exists()
+
+
+def test_move_keeps_a_pending_release_check(site, tmp_path):
+    from mmw.site.home import load_site
+    from mmw.site.roots import Roots
+    from mmw.site.timeline import UNCHECKED, import_points
+    from mmw.site.tracks import PointDraft
+    home, _root = site
+    _apply(site, tmp_path, "oak", 1, "bookworm")
+    track = f"{BASE}/dists/sid"
+    draft = PointDraft(track, "release:" + "cd" * 32, "20261101T000000Z", {"Suite": "sid"},
+                       {f"{track}/InRelease": "e" * 64})
+    roots = Roots(load_site(home))
+    with SiteDB(home) as db:
+        (o,) = import_points(db, roots.store(roots.primary), REPO, "Debian", [BASE],
+                             [(draft, "20261101T000000Z", None)], {"e" * 64: 1}, set())
+        db.stub_point(o.point)        # a held point's blobs are copied by a move; its InRelease is not here
+        assert len(db.metas(UNCHECKED)) == 1
+    other = tmp_path / "other"
+    ops.add_root(open_set(), str(other))
+    ops.move_repo(open_set(), REPO, "other")
+    with SiteDB(other / ".mmw" / "site") as db:
+        (p,) = [p for t in db.tracks(REPO) for p in db.points(t.id, stubs=True)
+                if p.ident == draft.ident]
+        assert list(db.metas(UNCHECKED)) == [f"{UNCHECKED}{p.track}:{p.ident}"]

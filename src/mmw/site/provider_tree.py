@@ -285,14 +285,18 @@ def adopt_provider_tree(home: Path, tree: ProviderTree, *, progress=None) -> Ado
                 rows[served] = tree.expected[served]
                 sizes.setdefault(rows[served], 0)
         if rows:
+            said: list[str] = []
             outcomes = import_rows(db, store, repo, label, bases, rows, sizes, tree.stamp, None, set(),
-                                   own=state is None)       # a bundle's repository keeps its label…
+                                   own=state is None, said=said)       # a bundle's repository keeps its label…
+            result.lines.extend(f"  {line}" for line in said)
             widen_bases(db, repo, bases)                    # … and gains the new point's hosts
         else:       # nothing yet (a drop folder's first point): split_tracks makes no draft of no rows
             draft = PointDraft("", content_ident({}), tree.stamp, {}, {})
             if state is None:
                 db.ensure_repo(repo, label, bases)
-            outcomes = import_points(db, store, repo, label, bases, [(draft, tree.stamp, None)], sizes, set())
+            said = []
+            outcomes = import_points(db, store, repo, label, bases, [(draft, tree.stamp, None)], sizes, set(), said)
+            result.lines.extend(f"  {line}" for line in said)
         take_outcomes(db, repo, outcomes, promised, result)
         if state is None:
             register_provider(db, roots, repo)

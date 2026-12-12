@@ -439,15 +439,19 @@ class RootApply:
             rows = dict(plan["rows"])
             known = {c: _size(store, c, sizes) for c in set(rows.values()) if c in sizes or store.has(c)}
             if "points" in plan:
+                checked = []
                 outcomes = import_points(db, store, repo, meta["label"], meta["bases"], plan["points"], known,
-                                         arrived)
+                                         arrived, checked)
+                result.lines.extend(f"  {line}" for line in checked)
                 if header.selection:
                     db.set_present(repo, {d.track for d, _st, _lb in plan["points"]}, network=header.network)
                 _take_names(db, repo, plan["names"])
             else:
+                checked = []
                 outcomes = import_rows(db, store, repo, meta["label"], meta["bases"], rows, known,
                                        header.created, header.created_label, arrived, own=not self.foreign,
-                                       network=header.network if not self.foreign else None)
+                                       network=header.network if not self.foreign else None, said=checked)
+                result.lines.extend(f"  {line}" for line in checked)
             recorded[repo] = outcomes
             label = meta["label"]
             for o in outcomes:

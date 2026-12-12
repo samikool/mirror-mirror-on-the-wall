@@ -17,7 +17,7 @@ from mmw.site.lock import SiteLock
 from mmw.site.store import Store
 from mmw.site.roots import Roots
 from mmw.site.switch import SwitchResult, resume_switches, switch_in
-from mmw.site.timeline import migrate
+from mmw.site.timeline import UNCHECKED, migrate
 
 
 def resolve_repo(db: SiteDB, ref: str) -> str:
@@ -1114,6 +1114,7 @@ def move_out_info(home: Path, key: str) -> dict:
                 rows.append({"ident": pt.ident, "date": pt.date, "stamp": pt.stamp, "snap_label": pt.snap_label,
                              "held": pt.held, "serving": pt.id in served,
                              "unmatched": db.unmatched(pt), "unverified": db.get_meta(unverified_key(pt)),
+                             "unchecked": db.get_meta(f"{UNCHECKED}{pt.track}:{pt.ident}"),
                              "files": [(rel, c, sizes.get(c, 0)) for rel, c in files.items()]})
             tracks.append({"name": t.name, "suite": t.suite, "codename": t.codename, "points": rows,
                            "pinned": byid.get(t.pinned), "previous": byid.get(t.previous),
@@ -1171,6 +1172,8 @@ def move_in(home: Path, key: str, info: dict) -> bool:
                 if pt.get("unverified"):
                     from mmw.site.adopt import unverified_key
                     db.set_meta(unverified_key(moved), pt["unverified"])
+                if pt.get("unchecked"):
+                    db.set_meta(f"{UNCHECKED}{moved.track}:{moved.ident}", pt["unchecked"])
                 if pt.get("serving"):
                     serving_points.append(pid)
             db.set_pin(tid, ids.get(t.get("pinned")))

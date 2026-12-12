@@ -6,6 +6,44 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.11]
+
+The far side takes over the PyPI and VS Code mirrors it already has, with
+history, and serves Python packages you bring over by hand.
+
+### Added
+
+- **Adopt PyPI and VS Code mirrors.** `mmw site adopt` and the far-side TUI
+  take bandersnatch mirrors, vscodeoffline artifact folders, and the PyPI and
+  VS Code parts of mmw's own published trees as repositories with history.
+  Before, a published tree's PyPI and VS Code parts became plain network
+  files, and other tools' mirrors weren't recognised. Files that differ from
+  their index are adopted and marked; links inside the tree are never
+  followed; a VS Code version missing a file is left out of the gallery, with
+  a warning saying which.
+- **A wheelhouse, served from the PyPI mirror.** `mmw site packages add`
+  takes wheels and sdists, or a folder of them: they are served at PyPI's own
+  paths (so hashes and lockfiles keep working), through every bundle, hold
+  and roll back after. A far side with no PyPI mirror gets one from the first
+  wheelhouse, and a bundle that brings PyPI later joins it. In
+  `mmw site manage`: Packages on PyPI, or Repositories → More… →
+  **New PyPI mirror from a folder…**.
+- Repository details in the far-side TUI and `mmw site status` say which
+  points differ from their Release, or have an unchecked or bad signature.
+
+### Changed
+
+- **Adopt takes trees as they are.** Suites whose files don't match their
+  Release, whose signature is bad, or that have no key to check them with are
+  adopted with warnings, and marked until a clean copy of the same Release
+  replaces the files that differ. `--unverified` is no longer needed.
+
+### Fixed
+
+- The far-side Repositories list no longer goes back to an older state when
+  two reloads overlap, for example a job finishing just as you hold a
+  repository.
+
 ## [1.5.10]
 
 The far side now stands on its own. It can adopt the mirror you already

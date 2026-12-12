@@ -47,7 +47,8 @@ def instance_networks(path: Path) -> list[str]:
     try:
         cfg = config.load(path)
     except (FileNotFoundError, ValueError) as e:
-        raise ValueError(f"no mmw instance at {path} ({e})") from None
+        raise ValueError(f"no mmw instance at {path} ({e}) — give the folder an mmw instance lives in "
+                         "(where its mmw.toml is)") from None
     return [n.name for n in cfg.networks]
 
 
@@ -66,7 +67,8 @@ def remove(home: Path, network: str) -> None:
     from mmw.site.db import SiteDB
     with SiteDB(home) as db:
         if not db.get_meta(f"{_META}{network}"):
-            raise ValueError(f"no local instance for network {network!r}")
+            raise ValueError(f"no local instance for network {network!r} — "
+                             "mmw site local list shows the ones this site serves")
         db.set_meta(f"{_META}{network}", "")
 
 

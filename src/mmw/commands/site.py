@@ -16,7 +16,9 @@ def _set(root: Path | None, break_lock: bool = False, *, convert: bool = True):
     if root is not None:
         found = root_at(str(root))
         if found is None:
-            raise FileNotFoundError(f"no mirror at {root}")
+            raise FileNotFoundError(f"no mirror at {root} — to make one there: "
+                                    f"mmw site apply BUNDLE --root '*'={root}; "
+                                    "to use a mirror elsewhere: mmw site open PATH")
         recents.remember(str(root))
         set_id = found.info.set_id
     mset = open_set(set_id=set_id)
@@ -1277,6 +1279,9 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
         key_bytes = None
     try:
         managed = find_apply_tree(Path(path))
+    except ValueError as exc:                  # a damaged manifest never stops adopt: go by what is in the folder
+        say(f"{exc} — the manifest can't be read; adopting the folder by what is in it instead")
+        managed = None
     except _ERRORS as exc:
         return (err(str(exc)) or 1)
     if managed is not None:
@@ -1510,7 +1515,9 @@ def _new_mirror_at(path: Path, root: Path | None, repo: str | None) -> Path | No
         if root_at(str(root)) is not None:
             return None
         if repo is not None:
-            raise FileNotFoundError(f"no mirror at {root}")
+            raise FileNotFoundError(f"no mirror at {root} — to make one there: "
+                                    f"mmw site apply BUNDLE --root '*'={root}; "
+                                    "to use a mirror elsewhere: mmw site open PATH")
         return Path(root).expanduser().resolve()
     if repo is not None:
         return None

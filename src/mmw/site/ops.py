@@ -80,7 +80,8 @@ def _targets(db: SiteDB, repo: str, when: str, track: str | None, *,
             out.append((t, p))
     if not out:
         raise LookupError(f"{label}: no point {when!r} here"
-                          + (" — nothing that old" if dated else ""))
+                          + (" — nothing that old" if dated else "")
+                          + f" — mmw site history {label} lists the points kept here")
     return out
 
 
@@ -772,7 +773,8 @@ def package_history(home: Path, ref: str, name: str) -> list:
             out += [PackageEvent(state.label, suite_of(t), p.date, v, p.id)
                     for p, v in package_events(name, kept, packages)]
     if not out:
-        raise LookupError(f"{name} isn't in any kept point")
+        raise LookupError(f"{name} isn't in any kept point — check the name; "
+                          "mmw site history REPO --package NAME searches one repository")
     return out
 
 

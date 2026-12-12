@@ -122,7 +122,8 @@ def switch_repo(db, store, root: Path, repo: str, to_id: int, *, progress=None,
     """Serve version `to_id` of `repo` at `root`. Held afterwards as `held`
     says; None: when it is not the newest version here."""
     if db.version_by_id(to_id) is None:
-        raise ValueError(f"version {to_id} of {repo} is not here")
+        raise ValueError(f"version {to_id} of {repo} is not here — "
+                         f"mmw site history {repo} lists what is kept here")
     state = db.repo_state(repo)
     from_id = state.serving.id if state and state.serving else None
     # A site layer goes on top of the version first; one that cannot be

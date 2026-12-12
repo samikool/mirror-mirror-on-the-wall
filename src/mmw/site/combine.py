@@ -317,7 +317,8 @@ def combine(home: Path, ref: str, suite: str, whens: list[str], key: str, progre
             base = next((b for b in sorted(st.bases, key=len, reverse=True)
                          if t.name.startswith(b + "/") or t.name == b), None)
             if base is None:
-                raise ValueError(f"{suite} isn't under any base of {st.label}")
+                raise ValueError(f"{suite} isn't under any base of {st.label} — "
+                                 f"pick a suite it serves (mmw site history {st.label})")
             files = {**pool, **suite_files}
             sizes = {}
             stored = [cs for cs in (hashlib.sha256(b).hexdigest() for b in (release, inrelease, detached, public))
@@ -338,7 +339,8 @@ def combine(home: Path, ref: str, suite: str, whens: list[str], key: str, progre
                 (outcome,) = import_points(db, store, repo, st.label, st.bases, [(draft, stamp, None)],
                                            sizes, set())
                 if outcome.point is None or outcome.status in ("conflict", "kept"):
-                    raise ValueError(f"the combined point was refused: {outcome.note}")
+                    raise ValueError(f"the combined point was refused: {outcome.note} — nothing was changed; "
+                                     "mmw site verify --points shows which slice differs")
             except BaseException:
                 keep = roots.referenced(db, roots.of(st))
                 for cs in stored:                                 # what this left in the store, unowned

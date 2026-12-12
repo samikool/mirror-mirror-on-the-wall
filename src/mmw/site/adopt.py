@@ -475,7 +475,8 @@ def _ingest(src_root: Path, present: dict[str, str], stats: dict, sizes: dict[st
         if need > free:
             from mmw.core.format import fmt_size
             raise ValueError(f"{src_root} is on another filesystem: adopting it copies {fmt_size(need)}, "
-                             f"and {root_path} has {fmt_size(free)} free")
+                             f"and {root_path} has {fmt_size(free)} free"
+                             " — free that much there, or put the tree on the root's filesystem first (then it is linked, not copied)")
     disk_io.ops.mkdir(store.tmp, parents=True, exist_ok=True)
     for cs, rel in sorted(todo.items(), key=lambda kv: kv[1]):
         src = src_root / rel
@@ -887,7 +888,8 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
             if not disk_io.ops.exists(journal):
                 raise ValueError(f'{tree.path} is already an mmw mirror — nothing to convert')
             if json.loads(disk_io.ops.read_text(journal)) != _adoption_identity(tree):
-                raise ValueError('unfinished adoption belongs to another manifest')
+                raise ValueError('unfinished adoption belongs to another manifest — finish that one (adopt the '
+                                 f'folder it came from again), or delete {journal} to start this one over')
         root_cfg = roots.primary
         roots.check_mounted(root_cfg)
         store = roots.store(root_cfg)

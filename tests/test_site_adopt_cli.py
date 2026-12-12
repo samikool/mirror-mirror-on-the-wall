@@ -377,3 +377,52 @@ def test_warnings_of_several_mirrors_say_which(tmp_path):
     (top / "b/artifacts/extensions/beta.lint/9.9.9").mkdir()               # a version folder nothing names
     (tree,), _why = find_provider_trees(top)
     assert any(w.startswith("b/artifacts: ") and "9.9.9" in w for w in tree.warnings), tree.warnings
+
+
+def _damaged_manifest(tmp_path):
+    import json
+    www = tmp_path / "www"
+    make_tree(www / "debian")
+    (www / ".mmw").mkdir()
+    header = {"network": "oak", "created": "20261101T000000Z", "previous": None, "full": True}
+    (www / ".mmw/manifest.jsonl").write_text(
+        json.dumps(header) + "\n" + json.dumps({"p": "../escape", "c": "0" * 64}) + "\n")
+    return www
+
+
+def test_bad_manifest_adopts_by_contents(site, tmp_path):
+    www = _damaged_manifest(tmp_path)
+    r = run("adopt", str(www), "--root", str(site), "--as", "deb.debian.org/debian", "--unverified", "--yes")
+    assert r.exit_code == 0, r.output
+    assert "can't be read" in r.output
+    assert "adopting the folder by what is in it instead" in r.output
+    assert (site / "deb.debian.org/debian/dists/bookworm/Release").exists()
+
+
+def test_bad_manifest_dry_run_says_so_too(site, tmp_path):
+    www = _damaged_manifest(tmp_path)
+    r = run("adopt", str(www), "--root", str(site), "--as", "deb.debian.org/debian", "--unverified",
+            "--dry-run")
+    assert r.exit_code == 0, r.output
+    assert "can't be read" in r.output
+    assert "adopting the folder by what is in it instead" in r.output
+    assert not (site / "deb.debian.org").exists()
+
+
+def test_bad_manifest_tree_adopted_in_place_keeps_its_manifest_and_stays_in_its_folder(tmp_path, monkeypatch):
+    state = tmp_path / "state-dir"
+    state.mkdir()
+    monkeypatch.setattr(recents, "_FILE", state / "recents.json", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(state / "xdg"))
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    www = _damaged_manifest(parent)
+    record = www / ".mmw/manifest.jsonl"
+    before = record.read_bytes()
+    listing = sorted(p.name for p in parent.iterdir())
+    r = run("adopt", str(www), "--as", "deb.debian.org/debian", "--unverified", "--yes")
+    assert r.exit_code == 0, r.output
+    assert "can't be read" in r.output and "adopting the folder by what is in it instead" in r.output
+    assert record.read_bytes() == before
+    assert sorted(p.name for p in parent.iterdir()) == listing
+    assert (www / "deb.debian.org/debian/dists/bookworm/Release").exists()

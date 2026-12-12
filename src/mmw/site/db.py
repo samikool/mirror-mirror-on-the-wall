@@ -248,7 +248,9 @@ class SiteDB:
         if found is not None:
             if found.digest != digest:
                 raise ValueError(f"{label} as of {found.stamp[:4]}-{found.stamp[4:6]}-{found.stamp[6:8]} here "
-                                 "differs from the one in this bundle")
+                                 "differs from the one in this bundle — one of them is damaged: mmw site verify "
+                                 "--points; to take the bundle's, delete that point here (mmw site delete) "
+                                 "and apply again")
             return found.id
         c = self._conn
         try:

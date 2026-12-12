@@ -114,7 +114,8 @@ def _store_files(tree: ProviderTree, store, root_path: Path, result: AdoptResult
         if need > free:
             from mmw.core.format import fmt_size
             raise ValueError(f"{tree.path} is on another filesystem: adopting it copies {fmt_size(need)}, "
-                             f"and {root_path} has {fmt_size(free)} free")
+                             f"and {root_path} has {fmt_size(free)} free"
+                             " — free that much there, or put the tree on the root's filesystem first (then it is linked, not copied)")
     for cs, served in sorted(todo.items(), key=lambda kv: kv[1]):
         src = tree.files[served]
         if same_fs and _linkable(src) and _link_in(src, cs, stats[served], store):

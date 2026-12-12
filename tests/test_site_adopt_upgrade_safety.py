@@ -192,13 +192,14 @@ def test_changed_manifest_cannot_resume_over_partial_adoption(old_far, monkeypat
     assert (dest / '.mmw/manifest.jsonl').exists()
 
 
-def test_bad_manifest_is_a_readable_cli_error_without_writes(far):  # noqa: F811
+def test_bad_manifest_is_said_and_the_look_goes_on_without_writes(far):  # noqa: F811
     *_rest, dest = far
     record = dest / '.mmw/manifest.jsonl'
     record.write_bytes(b'{"no": "header"}\n')
     before = fingerprint(dest)
     result = cli(dest, '--dry-run')
-    assert result.exit_code == 1 and 'cannot read mirror manifest' in result.output
+    assert result.exit_code == 0 and 'cannot read mirror manifest' in result.output
+    assert 'adopting the folder by what is in it instead' in result.output
     assert fingerprint(dest) == before
 
 
@@ -231,14 +232,14 @@ def test_tui_look_says_what_differs_and_adopt_completes(old_far):
     {'p': 'h/file', 'c': None},
     [],
 ])
-def test_invalid_manifest_rows_do_not_create_a_site(far, row):  # noqa: F811
+def test_invalid_manifest_rows_are_said_and_do_not_create_a_site(far, row):  # noqa: F811
     *_rest, dest = far
     record = dest / '.mmw/manifest.jsonl'
     first = record.read_bytes().splitlines()[0]
     record.write_bytes(first + b'\n' + json.dumps(row).encode() + b'\n')
     before = fingerprint(dest)
     result = cli(dest, '--dry-run')
-    assert result.exit_code == 1
+    assert result.exit_code == 0 and "can't be read" in result.output
     assert fingerprint(dest) == before
     assert not H.root_home(dest).exists()
 
@@ -300,7 +301,7 @@ def test_tui_can_retry_after_an_io_failure_without_leaving_the_workflow(old_far,
 
 
 @pytest.mark.parametrize('changed', [dict(network=None), dict(created='not-a-stamp'), dict(created_label=[])])
-def test_invalid_header_values_are_rejected_by_look_without_writes(far, changed):  # noqa: F811
+def test_invalid_header_values_are_said_by_look_without_writes(far, changed):  # noqa: F811
     *_rest, dest = far
     record = dest / '.mmw/manifest.jsonl'
     lines = record.read_bytes().splitlines()
@@ -309,7 +310,8 @@ def test_invalid_header_values_are_rejected_by_look_without_writes(far, changed)
     record.write_bytes(json.dumps(head).encode() + b'\n' + b'\n'.join(lines[1:]) + b'\n')
     before = fingerprint(dest)
     result = cli(dest, '--dry-run')
-    assert result.exit_code == 1 and 'cannot read mirror manifest' in result.output
+    assert result.exit_code == 0 and 'cannot read mirror manifest' in result.output
+    assert 'adopting the folder by what is in it instead' in result.output
     assert fingerprint(dest) == before
 
 

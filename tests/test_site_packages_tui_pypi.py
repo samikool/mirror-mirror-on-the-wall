@@ -38,8 +38,11 @@ def test_tui_add_wheelhouse_to_pypi(tmp_path):
                 assert not page.query(absent), absent
             assert page.query("#btn-spkg-add") and page.query("#btn-spkg-remove")
             page.start_flow(lambda: page.add_dists([house]))
-            await until(pilot, lambda: len(page.query_one("#spkg-debs", ListView).children) == 1)
-            assert wheel.name in str(page.query_one("#spkg-debs", ListView).children[0].query_one("Label").render())
+            def listed():
+                items = page.query_one("#spkg-debs", ListView).children
+                return len(items) == 1 and items[0].query("Label") and \
+                    wheel.name in str(items[0].query_one("Label").render())
+            await until(pilot, listed)                    # the item and its label, mounted
             await until(pilot, lambda: "1 added" in str(page.query_one("#page-status").render()))
     asyncio.run(scenario())
     assert wheel.name in (tmp_path / "srv").resolve().joinpath("pypi.org/simple/extra/index.html").read_text()

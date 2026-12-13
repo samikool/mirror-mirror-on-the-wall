@@ -8,6 +8,7 @@ ones (stubs) never go — they are said instead.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -101,11 +102,11 @@ def export_blobs(home: Path, target: str, plans: list[RepoExport], mode: str) ->
 
 # ── one root's part, as plain data (the same over ssh) ──────────────────────
 
-def root_export_plan(home: Path, target: str, *, repos: list[str] | None, mode: str,
-                     since: str | None) -> dict:
-    """What this root sends `target`: its repositories' points with their
-    files, the files to carry (checksum → size, from the store itself), each
-    exported repository's keys/LABEL/ files, and this mirror's settings."""
+def iter_root_export_plan(home: Path, target: str, *, repos: list[str] | None, mode: str,
+                         since: str | None) -> Iterator[dict]:
+    """What this root sends `target`, in pieces: `{"head": {settings,
+    extra_mirrors, keys, sizes, send}}` first, then one `{"repo": {...}}` per
+    repository, its points inline. Over ssh each is one line."""
     import json
     plans = plan_root_export(home, target, repos=set(repos) if repos else None, mode=mode, since=since)
     wanted = export_blobs(home, target, plans, mode)
@@ -123,13 +124,41 @@ def root_export_plan(home: Path, target: str, *, repos: list[str] | None, mode: 
         # disk space from the manifest.
         every = {c for rx in plans for _t, _p, files in rx.points for c in files.values()} | set(keys.values())
         sizes = db.blob_sizes(every)
-    return {"settings": settings, "extra_mirrors": extra, "keys": keys, "sizes": sizes, "send": sorted(wanted),
-            "repos": [{"key": rx.key, "label": rx.label, "bases": rx.bases, "skipped": rx.skipped,
-                       "points": [{"track": t.name, "ident": p.ident, "date": p.date, "stamp": p.stamp,
-                                   "snap_label": p.snap_label,
-                                   "fields": {k: v for k, v in (("Suite", t.suite), ("Codename", t.codename)) if v},
-                                   "files": files} for t, p, files in rx.points]}
-                      for rx in plans]}
+    yield {"head": {"settings": settings, "extra_mirrors": extra, "keys": keys, "sizes": sizes,
+                    "send": sorted(wanted)}}
+    for rx in plans:
+        yield {"repo": {"key": rx.key, "label": rx.label, "bases": rx.bases, "skipped": rx.skipped,
+                        "points": [{"track": t.name, "ident": p.ident, "date": p.date, "stamp": p.stamp,
+                                    "snap_label": p.snap_label,
+                                    "fields": {k: v for k, v in (("Suite", t.suite), ("Codename", t.codename)) if v},
+                                    "files": files} for t, p, files in rx.points]}}
+
+
+def assemble_plan(parts: Iterable[dict]) -> dict:
+    """The plan `root_export_plan` returns, from the pieces `iter_root_export_plan` yields."""
+    plan: dict = {}
+    repos: list[dict] = []
+    for part in parts:
+        if "head" in part:
+            if plan or repos:
+                raise ValueError("an export plan has one head, first")
+            plan.update(part["head"])
+        else:
+            if not plan:
+                raise ValueError("an export plan begins with its head")
+            repos.append(part["repo"])
+    if not plan:
+        raise ValueError("an export plan begins with its head")
+    plan["repos"] = repos
+    return plan
+
+
+def root_export_plan(home: Path, target: str, *, repos: list[str] | None, mode: str,
+                     since: str | None) -> dict:
+    """What this root sends `target`: its repositories' points with their
+    files, the files to carry (checksum → size, from the store itself), each
+    exported repository's keys/LABEL/ files, and this mirror's settings."""
+    return assemble_plan(iter_root_export_plan(home, target, repos=repos, mode=mode, since=since))
 
 
 # ── the whole mirror's export ────────────────────────────────────────────────

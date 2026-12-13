@@ -276,6 +276,10 @@ class LocalRoot:
         from mmw.site.export import root_export_plan
         return root_export_plan(self.home, target, repos=repos, mode=mode, since=since)
 
+    def export_plan_lines(self, target: str, repos: list[str] | None, mode: str, since: str | None):
+        from mmw.site.export import iter_root_export_plan
+        return iter_root_export_plan(self.home, target, repos=repos, mode=mode, since=since)
+
     def export_targets(self) -> list[str]:
         from mmw.site.db import SiteDB
         with SiteDB(self.home) as db:

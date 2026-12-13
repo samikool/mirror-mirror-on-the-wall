@@ -258,6 +258,12 @@ def _import(root, args, stdin, stdout) -> int:
     return 0
 
 
+def _export_plan_lines(root, args, stdin, stdout) -> int:
+    for part in root.export_plan_lines(**_json_in(stdin)):
+        _emit(stdout, part)
+    return 0
+
+
 def _json_in(stdin) -> dict:
     return json.loads(stdin.read().decode() or "{}")
 
@@ -310,6 +316,7 @@ _VERBS = {
     "set-identity": _simple(lambda r, a, i: r.set_identity(**_json_in(i)) or {"ok": True}),
     "keep-versions": _simple(lambda r, a, i: {"keep": r.keep_setting()}),
     "history": _simple(_history),
+    "export-plan-lines": _export_plan_lines,
     "export-plan": _simple(lambda r, a, i: r.export_plan(**_json_in(i))),
     "export-targets": _simple(lambda r, a, i: r.export_targets()),
     "record-export": _simple(lambda r, a, i: r.record_export(**_json_in(i)) or {"ok": True}),

@@ -807,13 +807,19 @@ def _prepare_apply_adoption(tree, home):
     with SiteLock(home):
         pending = disk_io.ops.exists(journal)
         if pending and json.loads(disk_io.ops.read_text(journal)) != _adoption_identity(tree):
-            raise ValueError('unfinished adoption belongs to another manifest — refusing to overwrite it')
+            raise ValueError('unfinished adoption belongs to another manifest — refusing to overwrite it — '
+                             'finish that one (adopt the folder it came from again), or delete '
+                             f'{journal} to start this one over')
         if disk_io.ops.exists(home / H.SETTINGS):
             if H.load_site(home).network != tree.network:
-                raise ValueError('this root belongs to another network — refusing to overwrite it')
+                raise ValueError('this root belongs to another network — refusing to overwrite it; to keep '
+                                 f"this tree's points, adopt it into a mirror elsewhere: "
+                                 f'mmw site adopt {tree.path} --root PATH (PATH: a root of that mirror)')
             if not pending:
                 with SiteDB(home) as db:
-                    if db.applied() or db.repo_states():
+                    # Only a recorded apply means converted: repository states with none are what a
+                    # stopped conversion leaves, and starting it over (journal deleted) must work.
+                    if db.applied():
                         raise ValueError(f'{tree.path} is already an mmw mirror — nothing to convert')
         if not pending:
             disk_io.ops.atomic_write(journal, json.dumps(_adoption_identity(tree), sort_keys=True).encode())

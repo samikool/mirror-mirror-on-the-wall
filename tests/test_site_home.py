@@ -20,9 +20,13 @@ def test_init_refuses_existing(tmp_path):
         H.init_site(tmp_path / "h", tmp_path / "root")
 
 
-def test_load_missing_says_init(tmp_path):
-    with pytest.raises(FileNotFoundError, match="mmw site init"):
-        H.load_site(tmp_path / "nope")
+def test_load_missing_says_a_fix_that_exists(tmp_path):
+    root = tmp_path / "srv"
+    with pytest.raises(FileNotFoundError, match="no site at") as e:
+        H.load_site(H.root_home(root))
+    assert "site init" not in str(e.value)
+    assert str(e.value).endswith(f" — to make one there: mmw site apply BUNDLE --root '*'={root}; "
+                                 "to use a mirror elsewhere: mmw site open PATH")
 
 
 def test_resolve_home_env_and_error(tmp_path, monkeypatch):

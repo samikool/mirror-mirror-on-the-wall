@@ -200,7 +200,9 @@ def check_pending_releases(db, store, repo: str) -> list[str]:
                 db.mark_unmatched(p, {f"{t.name}/InRelease": p.ident}, commit=False)
                 lines.append(f"{label} {t.suite or t.codename or t.name.rsplit('/', 1)[-1]} "
                              f"{p.date[:4]}-{p.date[4:6]}-{p.date[6:8]}: its Release isn't the one it was "
-                             "recorded with — marked; mmw site verify --points")
+                             "recorded with — marked: its recorded Release and its InRelease disagree; delete "
+                             "that point here (mmw site delete) and bring it again (a bundle with that point, "
+                             "or adopt a good copy)")
             db.delete_meta(key)
     db.commit()
     return lines

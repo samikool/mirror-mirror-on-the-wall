@@ -250,9 +250,12 @@ class SiteDB:
         if found is not None:
             if found.digest != digest:
                 raise ValueError(f"{label} as of {found.stamp[:4]}-{found.stamp[4:6]}-{found.stamp[6:8]} here "
-                                 "differs from the one in this bundle — one of them is damaged: mmw site verify "
-                                 "--points; to take the bundle's, delete that point here (mmw site delete) "
-                                 "and apply again")
+                                 "differs from the one being moved in — this root already holds another version "
+                                 "under that date, and nothing was switched (what was copied stays); "
+                                 "mmw site verify --points on this root shows whether its copy is damaged "
+                                 "(a point it lists as differing or missing); a copy that checks clean here "
+                                 "means this root already serves a different repository under that name, "
+                                 "so leave the repository where it is")
             return found.id
         c = self._conn
         try:
@@ -308,6 +311,13 @@ class SiteDB:
         c.execute("DELETE FROM versions WHERE id = ?", (version_id,))
         c.commit()
 
+    def _forget_changes(self, point_ids) -> None:
+        """Drop the cached `changes:<before>:<after>` texts that name a deleted
+        point: ids are reused, and a new point must not show an old one's."""
+        for pid in point_ids:
+            self._conn.execute("DELETE FROM meta WHERE key LIKE ? OR key LIKE ?",
+                               (f"changes:%:{int(pid)}", f"changes:{int(pid)}:%"))
+
     def drop_repo(self, repo: str) -> None:
         """Forget a repository here, every version of it (it moved to another root)."""
         c = self._conn
@@ -318,6 +328,8 @@ class SiteDB:
         for (tid,) in c.execute("SELECT id FROM tracks WHERE repo = ?", (repo,)).fetchall():
             for prefix in ("unmatched", "unverified", "release-unchecked"):         # its points' marks go with them
                 c.execute("DELETE FROM meta WHERE key LIKE ?", (f"{prefix}:{tid}:%",))
+        self._forget_changes(pid for (pid,) in c.execute(
+            "SELECT p.id FROM points p JOIN tracks t ON t.id = p.track WHERE t.repo = ?", (repo,)).fetchall())
         c.execute("DELETE FROM point_files WHERE point IN (SELECT p.id FROM points p JOIN tracks t "
                   "ON t.id = p.track WHERE t.repo = ?)", (repo,))
         c.execute("DELETE FROM points WHERE track IN (SELECT id FROM tracks WHERE repo = ?)", (repo,))
@@ -492,7 +504,8 @@ class SiteDB:
         "same" when that Release is here with these files; "widened" when it
         gained files (another selection of the same Release); "refilled" for
         a stub brought back; "repaired" when every clashing path was marked
-        unmatched and the incoming file is the one its Release promised
+        unmatched and the incoming file is the one its Release promised (or
+        the point is a deleted stub whose mark names its Release, not a file)
         (the mark clears; `available(checksum)`, when given, must say the file is
         here or arriving); "kept:<path>" when a path it has comes with another
         checksum — this mirror's copy stays, any extra files are added."""
@@ -510,8 +523,11 @@ class SiteDB:
                 pid, have = point.id, self.point_files(point.id)
                 marked = self.unmatched(point)
                 clashing = {p: cs for p, cs in sorted(draft.files.items()) if p in have and have[p] != cs}
-                repair = bool(clashing) and all(marked.get(p) == cs and (available is None or available(cs))
-                                                for p, cs in clashing.items())
+                # A mark holding a Release ident (not a checksum) is a wrong InRelease: a point
+                # deleted here (a stub) and brought again takes the file list it arrives with.
+                wrong = not point.held and any(v.startswith("release:") for v in marked.values())
+                repair = bool(clashing) and (wrong or all(marked.get(p) == cs for p, cs in clashing.items())) \
+                    and all(available is None or available(cs) for cs in clashing.values())
                 kept = next(iter(clashing), None) if clashing and not repair else None
                 extra = {p: cs for p, cs in draft.files.items() if p not in have}
                 self._add_point_files(pid, extra, sizes)
@@ -593,6 +609,7 @@ class SiteDB:
                         self.set_state_points(vid, [into.id if p == point_id else p for p in ids], commit=False)
                 c.execute("DELETE FROM point_files WHERE point = ?", (point_id,))
                 c.execute("DELETE FROM points WHERE id = ?", (point_id,))
+                self._forget_changes([point_id])
                 point_id = into.id
             if commit:
                 c.commit()

@@ -665,7 +665,7 @@ def marks(home: Path, repo: str) -> list[str]:
     from mmw.site.adopt import unverified_key
     with SiteDB(home) as db:
         marked = db.metas("unverified:")
-        unchecked, bad, differs = [], [], []
+        unchecked, bad, differs, disagree = [], [], [], []
         for t in db.tracks(repo):
             for p in db.points(t.id):
                 when = f"{suite_of(t)} {p.date[:4]}-{p.date[4:6]}-{p.date[6:8]}"
@@ -675,13 +675,19 @@ def marks(home: Path, repo: str) -> list[str]:
                         bad.append(f"{when} ({sig[4:].strip()})")
                     else:
                         unchecked.append(when)
-                n = len(db.unmatched(p))
+                marked_files = db.unmatched(p)
+                if any(v.startswith("release:") for v in marked_files.values()):
+                    disagree.append(when)          # an ident, not a checksum: no copy of a file clears it
+                n = sum(not v.startswith("release:") for v in marked_files.values())
                 if n:
                     differs.append(f"{when} ({n} file{'s' if n != 1 else ''})")
     return ([f"signature not checked: {', '.join(unchecked)}"] if unchecked else []) \
         + ([f"signature bad: {', '.join(bad)}"] if bad else []) \
         + ([f"differs from its Release: {', '.join(differs)} — a clean copy of the same Release replaces them"]
-           if differs else [])
+           if differs else []) \
+        + ([f"recorded Release and its InRelease disagree: {', '.join(disagree)} — delete that point here "
+            "(mmw site delete) and bring it again (a bundle with that point, or adopt a good copy)"]
+           if disagree else [])
 
 
 def narrowing(home: Path, ref: str) -> list[str]:
@@ -773,8 +779,8 @@ def package_history(home: Path, ref: str, name: str) -> list:
             out += [PackageEvent(state.label, suite_of(t), p.date, v, p.id)
                     for p, v in package_events(name, kept, packages)]
     if not out:
-        raise LookupError(f"{name} isn't in any kept point — check the name; "
-                          "mmw site history REPO --package NAME searches one repository")
+        raise LookupError(f"{name} isn't in any kept point — check the name (as apt shows it); "
+                          f"mmw site history {state.label} lists the points kept here")
     return out
 
 

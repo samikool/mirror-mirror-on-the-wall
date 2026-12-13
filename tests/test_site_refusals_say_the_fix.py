@@ -25,6 +25,7 @@ from test_site_adopt_apply import far  # noqa: F401
 from test_snapshot_repo_versions import _key
 from test_site_adopt_upgrade_safety import old_far  # noqa: F401
 from test_site_provider_tree import _tree as _provider_tree
+from test_site_set_apply import hosts  # noqa: F401
 
 
 @pytest.fixture
@@ -76,11 +77,13 @@ def test_a_date_before_the_first_point_says_nothing_that_old_and_the_fix(env, tm
 
 
 def test_a_package_in_no_point_says_how_to_search(env, tmp_path):  # noqa: F811
-    _cfg, home, _root, _ = _three(env, tmp_path)
+    cfg, home, _root, _ = _three(env, tmp_path)
+    with SiteDB(home) as db:
+        label = db.repo_state(_key(cfg, "a")).label
     with pytest.raises(LookupError, match="zeta isn't in any kept point") as e:
         ops.package_history(home, "a", "zeta")
     assert str(e.value).endswith(
-        " — check the name; mmw site history REPO --package NAME searches one repository")
+        f" — check the name (as apt shows it); mmw site history {label} lists the points kept here")
 
 
 def test_missing_blob_names_verify_repair():
@@ -172,29 +175,65 @@ def test_provider_tree_on_another_filesystem_says_how_to_avoid_the_copy(home, tm
     assert str(e.value).endswith(FREE_IT)
 
 
-def test_unfinished_adoption_says_how_to_start_over(old_far, monkeypatch):  # noqa: F811
+def _half_converted(dest, monkeypatch):
+    """A real adoption that stopped after its points were imported."""
     from mmw.site import adopt as A
-    tree = A.find_apply_tree(old_far)
-    home = H.root_home(old_far)
-    prepare = A._prepare_apply_adoption
+    real = ops._render
 
-    def prepared_then_another_started(t, h):
-        prepare(t, h)
-        (h / "adoption.json").write_text('{"other": 1}')
-    monkeypatch.setattr(A, "_prepare_apply_adoption", prepared_then_another_started)
+    def stopped(*args, **kwargs):
+        real(*args, **kwargs)
+        raise OSError("stopped after importing points")
+    with monkeypatch.context() as patch:
+        patch.setattr(ops, "_render", stopped)
+        with pytest.raises(OSError, match="stopped after importing points"):
+            A.adopt_apply_tree(A.find_apply_tree(dest))
+    assert (H.root_home(dest) / "adoption.json").exists()
+
+
+def test_unfinished_adoption_says_how_to_start_over_and_following_it_works(old_far, monkeypatch):  # noqa: F811
+    from mmw.site import adopt as A
+    dest = old_far
+    home = H.root_home(dest)
+    _half_converted(dest, monkeypatch)
+    (home / "adoption.json").write_text('{"other": 1}')          # another manifest's journal
     with pytest.raises(ValueError, match="unfinished adoption belongs to another manifest") as e:
-        A.adopt_apply_tree(tree)
+        A.adopt_apply_tree(A.find_apply_tree(dest))
     assert str(e.value).endswith(" — finish that one (adopt the folder it came from again), "
                                  f"or delete {home / 'adoption.json'} to start this one over")
+    (home / "adoption.json").unlink()                              # the advice
+    result = A.adopt_apply_tree(A.find_apply_tree(dest))
+    assert result.converted and not (home / "adoption.json").exists()
+    with SiteDB(home) as db:
+        assert len(db.applied()) == 1 and db.repo_states()[0].serving
 
 
-def test_bundle_version_that_differs_says_to_verify_and_replace(tmp_path):
-    with SiteDB(tmp_path) as db:
-        db.add_version("R", "a", 1, "d1", "20261001T000000Z", None, ["h/a"], [("h/a/x", "c1", 1)])
-        with pytest.raises(ValueError, match="differs from the one in this bundle") as e:
-            db.add_version("R", "a", 1, "other", "20261001T000000Z", None, ["h/a"], [("h/a/x", "c1", 1)])
-    assert str(e.value).endswith(" — one of them is damaged: mmw site verify --points; to take the bundle's, "
-                                 "delete that point here (mmw site delete) and apply again")
+def test_a_root_of_another_network_says_where_to_adopt_instead(old_far):  # noqa: F811
+    from mmw.site import adopt as A
+    dest = old_far
+    tree = A.find_apply_tree(dest)
+    H.init_root(dest, name="main", set_id="s1", network="not-" + tree.network)
+    with pytest.raises(ValueError, match="this root belongs to another network") as e:
+        A.adopt_apply_tree(tree)
+    assert str(e.value).endswith("refusing to overwrite it; to keep this tree's points, adopt it into a mirror "
+                                 f"elsewhere: mmw site adopt {dest} --root PATH (PATH: a root of that mirror)")
+
+
+def test_a_move_onto_a_different_version_says_what_happened_and_what_to_check(hosts, tmp_path):  # noqa: F811
+    from test_site_set_ops import _split
+    from mmw.site.mset import open_set
+    _split(hosts, tmp_path)
+    src, key = ops.on_repo(open_set(), "b")
+    with SiteDB(src.home) as db:
+        (v, *_) = db.versions(key)
+    dst = next(r for r in open_set().roots if r.info.name == "r1")
+    with SiteDB(dst.home) as db:                     # r1 already holds another version under that number
+        db.add_version(key, v.label, v.number, "another-digest", v.stamp, None, ["h/b"], [])
+    with pytest.raises(ValueError, match="differs from the one being moved in") as e:
+        ops.move_repo(open_set(), "b", "r1")
+    msg = str(e.value)
+    assert "bundle" not in msg and "mmw site delete" not in msg and "apply again" not in msg
+    assert "nothing was switched" in msg and "mmw site verify --points" in msg
+    assert ("r2", "b") in [(r, st.label) for r, st in ops.set_status(open_set())]      # still served where it was
 
 
 def test_no_mirror_says_init_or_open(tmp_path, monkeypatch):

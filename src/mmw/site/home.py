@@ -164,7 +164,10 @@ def save_settings(home: Path, settings: SiteSettings) -> None:
 def load_site(home: Path) -> SiteSettings:
     path = Path(home) / SETTINGS
     if not disk_io.ops.exists(path):
-        raise FileNotFoundError(f"no site at {home} — `mmw site init` first")
+        home_ = Path(home)
+        root = home_.parent.parent if home_ == root_home(home_.parent.parent) else home_
+        raise FileNotFoundError(f"no site at {home} — to make one there: mmw site apply BUNDLE --root '*'={root}; "
+                                "to use a mirror elsewhere: mmw site open PATH")
     data = tomllib.loads(disk_io.ops.read_text(path))
     if "keep_versions" in data:                        # before `keep`: a number was an opt-in to clean
         data.setdefault("keep", data["keep_versions"])

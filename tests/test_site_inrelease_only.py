@@ -240,9 +240,54 @@ def test_a_wrong_inrelease_arriving_marks_the_point(site):
         _add(store, _inrelease(repo)[1])
         (line,) = check_pending_releases(db, store, REPO)
         assert "Debian bookworm 2026-11-01" in line
-        assert "its Release isn't the one it was recorded with — marked; mmw site verify --points" in line
+        assert "its Release isn't the one it was recorded with — marked" in line
+        assert "mmw site delete" in line and "verify --points" not in line
         assert db.metas(UNCHECKED) == {}
         assert db.unmatched(db.point(o.point)) == {f"{TRACK}/InRelease": other_ident}
+
+
+def _wrong_inrelease_point(site):
+    """A point recorded as `other`'s Release whose stored InRelease is `repo`'s,
+    found out when that InRelease arrived: (db args, point id, the good draft)."""
+    home, store = site
+    repo, other = _repo(), _dated_repo()
+    other_ident = release_ident(None, _inrelease(other)[1])
+    with SiteDB(home) as db:
+        (o,) = import_points(db, store, REPO, "Debian", [BASE],
+                             [(_unchecked_draft(repo, other_ident), STAMP, None)], _sizes(repo), set())
+        from mmw.site.timeline import check_pending_releases
+        _add(store, _inrelease(repo)[1])
+        (line,) = check_pending_releases(db, store, REPO)
+    (good,) = [d for d in split_tracks(other.rows, [BASE], other.read, STAMP) if d.track == TRACK]
+    return o.point, line, good, other
+
+
+def test_a_wrong_inrelease_mark_says_to_delete_and_bring_the_point_again(site):
+    from mmw.site import ops
+    home, _store = site
+    _pid, line, _good, _other = _wrong_inrelease_point(site)
+    assert "recorded Release and its InRelease disagree" in line
+    assert "mmw site delete" in line and "a clean copy" not in line
+    said = ops.marks(home, REPO)
+    assert any("Release and its InRelease disagree: bookworm 2026-11-01" in m and "mmw site delete" in m
+               for m in said)
+    assert not any("clean copy" in m for m in said)
+
+
+def test_deleting_the_wrong_inrelease_point_and_bringing_it_again_clears_the_mark(site):
+    from mmw.site import ops
+    home, store = site
+    pid, _line, good, other = _wrong_inrelease_point(site)
+    ops.delete_point(home, REPO, "2026-11-01", force=True)
+    for blob in other.blobs.values():          # the bundle brings them
+        _add(store, blob)
+    with SiteDB(home) as db:
+
+        (o,) = import_points(db, store, REPO, "Debian", [BASE], [(good, STAMP, None)], _sizes(other), set())
+        point = db.point(o.point)
+        assert o.point == pid and db.unmatched(point) == {}
+        assert db.point_files(pid)[f"{TRACK}/InRelease"] == good.files[f"{TRACK}/InRelease"]
+    assert ops.marks(home, REPO) == []
 
 
 def test_pending_mark_moves_with_a_renamed_point(tmp_path):
@@ -255,3 +300,24 @@ def test_pending_mark_moves_with_a_renamed_point(tmp_path):
         db.reident_point(p, "release:b")
         assert list(db.metas("release-unchecked:")) == [f"release-unchecked:{t}:release:b"]
 
+
+
+def test_a_merged_point_leaves_no_changes_cache_naming_it(tmp_path):
+    """Point ids are reused, so a stale `changes:` text must not outlive the
+    point it described."""
+    from mmw.site.tracks import PointDraft
+    sizes = {"c1": 1, "c2": 2}
+    with SiteDB(tmp_path) as db:
+        t = db.ensure_track("R", TRACK, {"Suite": "bookworm"})
+        p, _ = db.import_point(t, PointDraft(TRACK, "release:r", STAMP, {}, {f"{TRACK}/InRelease": "c1"}),
+                               sizes, "20261103T000000Z", None)
+        q, _ = db.import_point(t, PointDraft(TRACK, "release:inrelease-c1", STAMP, {},
+                                             {f"{TRACK}/InRelease": "c1", f"{BASE}/pool/b.deb": "c2"}),
+                               sizes, "20261102T000000Z", None)
+        r, _ = db.import_point(t, PointDraft(TRACK, "release:s", STAMP, {}, {f"{TRACK}/InRelease": "c2"}),
+                               sizes, "20261104T000000Z", None)
+        for key in (f"changes:{q}:{r}", f"changes:{p}:{q}", f"changes:{p}:{r}"):
+            db.set_meta(key, "[]")
+        assert db.reident_point(q, "release:r") == p
+        assert db.point(q) is None
+        assert set(db.metas("changes:")) == {f"changes:{p}:{r}"}

@@ -138,6 +138,10 @@ class SshRoot:
     def hosts_at(self) -> str:
         return self._call("info").get("hosts_at", "")
 
+    def foreign_repos(self) -> set[str]:
+        """Deployed from another network (an older remote says none)."""
+        return set(self._call("info").get("foreign", ()))
+
     def set_identity(self, *, members=None, hosts=None) -> None:
         self._call("set-identity", input=json.dumps({k: v for k, v in (("members", members), ("hosts", hosts))
                                                       if v is not None}).encode())

@@ -14,6 +14,26 @@ class NoSuchRoot(Exception):
     """A root the set names isn't present on this machine."""
 
 
+def keys_served(db) -> tuple[dict[str, str], set[str]]:
+    """(path → checksum of what a site serves under keys/: its network files
+    and the repositories not deployed from another network; the keys/ paths
+    those deployed repositories serve now)."""
+    import json
+    deployed = set(json.loads(db.get_meta("foreign_mirrors") or "{}"))
+    served = {p: c for p, c in db.network_files().items() if p.startswith("keys/")}
+    own: set[str] = set()
+    for st in db.repo_states():
+        if st.serving is None:
+            continue
+        keys = {p: c for p, c in db.served_files(st.serving.id, db.repo_overlay(st.repo)).items()
+                if p.startswith("keys/")}
+        if st.repo in deployed:
+            own.update(keys)
+        else:
+            served.update(keys)
+    return served, own
+
+
 class LocalRoot:
     """A root on a filesystem this machine mounts — the local kind of root
     (an `SshRoot` is reached over ssh)."""
@@ -89,6 +109,20 @@ class LocalRoot:
     def hosts_at(self) -> str:
         from mmw.site.home import load_site
         return load_site(self.home).hosts_at
+
+    def served_keys(self) -> tuple[dict[str, str], set[str]]:
+        """What this root serves under keys/ (see `keys_served`)."""
+        from mmw.site.db import SiteDB
+        with SiteDB(self.home) as db:
+            return keys_served(db)
+
+    def foreign_repos(self) -> set[str]:
+        """The repositories deployed here from another network."""
+        import json
+
+        from mmw.site.db import SiteDB
+        with SiteDB(self.home) as db:
+            return set(json.loads(db.get_meta("foreign_mirrors") or "{}"))
 
     def set_identity(self, *, members: list[str] | None = None, hosts: dict[str, str] | None = None) -> None:
         import time

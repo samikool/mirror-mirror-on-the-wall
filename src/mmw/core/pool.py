@@ -417,9 +417,20 @@ CREATE TABLE IF NOT EXISTS recordings_seeded (network TEXT PRIMARY KEY);
 -- When snapshots were seeded as recordings (the upgrade): a date before it
 -- reads the snapshot before it, not every sync.
 CREATE TABLE IF NOT EXISTS recordings_seeded_at (network TEXT PRIMARY KEY, stamp TEXT NOT NULL);
+-- Small facts keyed by name: `walk-fingerprint:{network}` (what a sync's
+-- recording of the network walked, `core/points.walk_fingerprint`).
+CREATE TABLE IF NOT EXISTS pool_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 _CHUNK = 900
+_NETWORK_META = ("walk-fingerprint:", "walk-warnings:")     # pool_meta keys, one per network: `{prefix}{name}`
+
+
+def _forget_network_meta(conn, *networks: str) -> None:
+    """Called under the pool's write lock: a renamed or forgotten network's
+    facts go — a fingerprint stands for one name's own last recording."""
+    conn.executemany("DELETE FROM pool_meta WHERE key = ?",
+                     [(prefix + n,) for n in networks for prefix in _NETWORK_META])
 # The orphan query's "but these points are released" clause, one per kind of
 # point-held row: its callers pass the released ids once for each.
 _RELEASED = "p.id NOT IN (SELECT value FROM json_each(?))"
@@ -2395,6 +2406,7 @@ class Pool:
             # rows of a walk nothing linked: they mean nothing without it.
             for table in _POINT_NETWORK_TABLES:
                 self._conn.execute(f"DELETE FROM {table} WHERE network = ?", (new,))
+            _forget_network_meta(self._conn, old, new)
             for table in ("snapshots", "bundles", "published", "repo_versions", "full_next",
                           "layer_views", *_POINT_NETWORK_TABLES):
                 self._conn.execute(f"UPDATE {table} SET network = ? WHERE network = ?",
@@ -2426,8 +2438,29 @@ class Pool:
             self._conn.execute("DELETE FROM layer_views WHERE network = ?", (network,))
             for table in _POINT_NETWORK_TABLES:
                 self._conn.execute(f"DELETE FROM {table} WHERE network = ?", (network,))
+            _forget_network_meta(self._conn, network)
             self._conn.commit()
         return len(ids)
+
+    # ── meta (small named facts) ─────────────────────────────────────────────
+
+    def get_meta(self, key: str) -> str | None:
+        with self._read() as c:
+            try:
+                row = c.execute("SELECT value FROM pool_meta WHERE key = ?", (key,)).fetchone()
+            except sqlite3.OperationalError:  # read-only, from before meta
+                return None
+        return row[0] if row else None
+
+    def set_meta(self, key: str, value: str | None) -> None:
+        """Store `value` under `key`; None removes it."""
+        with self._lock:
+            if value is None:
+                self._conn.execute("DELETE FROM pool_meta WHERE key = ?", (key,))
+            else:
+                self._conn.execute("INSERT INTO pool_meta VALUES (?, ?) "
+                                   "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+            self._conn.commit()
 
     # ── layer views (a layer is a view of a point) ──────────────────────────
 

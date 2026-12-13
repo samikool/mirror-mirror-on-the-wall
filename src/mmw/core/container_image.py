@@ -1,6 +1,8 @@
 """Pull and cache a Docker runtime image, exporting once per image id."""
 import hashlib
 import subprocess
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -66,8 +68,37 @@ class _Stopped(Exception):
     pass
 
 
+# Inside `resolved_once()`: each image's answer, so one recording pulls each
+# image once — when its fingerprint asks, and its walk reuses the answer.
+_resolved: ContextVar = ContextVar("mmw_resolved_images", default=None)
+
+
+@contextmanager
+def resolved_once():
+    """Within this block each (cache, image, platform) is pulled and resolved
+    once; later asks get the same answer (a stopped one is not kept)."""
+    token = _resolved.set({})
+    try:
+        yield
+    finally:
+        _resolved.reset(token)
+
+
 def container_image(cache: Path, *, image: str, platform: str, docker: str = "docker",
                     label: str = "Container", progress=None, stop_event=None) -> ImageResult:
+    memo = _resolved.get()
+    key = (str(cache), image, platform, docker)
+    if memo is not None and key in memo:
+        return memo[key]
+    result = _resolve(cache, image=image, platform=platform, docker=docker, label=label,
+                      progress=progress, stop_event=stop_event)
+    if memo is not None and not (stop_event is not None and stop_event.is_set()):
+        memo[key] = result
+    return result
+
+
+def _resolve(cache: Path, *, image: str, platform: str, docker: str,
+             label: str, progress, stop_event) -> ImageResult:
     def say(phase):
         if stop_event is not None and stop_event.is_set():
             raise _Stopped

@@ -358,6 +358,11 @@ class VscodeProvider(BaseProvider):
         units = [u for u in units if u.provider == self.name]
         return self._gallery(ctx, units) if units else {}
 
+    def runtime_image(self, mirror_dir, *, progress=None, stop_event=None):
+        """The gallery's Python runtime."""
+        return gallery_image.gallery_image(Path(mirror_dir) / IMAGE_CACHE, progress=progress,
+                                           stop_event=stop_event)
+
     def contribute(self, ctx) -> None:
         from mmw.core.publisher.links import reconcile_extra_prefix
         from mmw.core.publisher.results import MirrorPublishResult
@@ -379,8 +384,8 @@ class VscodeProvider(BaseProvider):
             ctx.sink.write(rel, data)
         written = set(files)
         problems = MirrorPublishResult(mirror_name="vscode gallery")
-        img = gallery_image.gallery_image(
-            ctx.mirror_dir / IMAGE_CACHE, stop_event=ctx.stop_event,
+        img = self.runtime_image(
+            ctx.mirror_dir, stop_event=ctx.stop_event,
             progress=(lambda phase: ctx.progress(d, f"gallery-image:{phase}")) if ctx.progress else None)
         if ctx.stop_event is not None and ctx.stop_event.is_set():
             return

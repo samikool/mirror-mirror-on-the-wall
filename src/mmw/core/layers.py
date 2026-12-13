@@ -48,6 +48,7 @@ class LayerReport:
     warnings: list[str] = field(default_factory=list)
     clashes: list[Clash] = field(default_factory=list)    # undecided — a person should choose
     views: list[tuple[int, int]] = field(default_factory=list)    # (point, view) built or found
+    digests: dict[str, str] = field(default_factory=dict)         # str(point) → its view's build digest
 
 
 def _work(mirror_dir: Path, network: str, name: str) -> Path:
@@ -347,6 +348,8 @@ def build_network_layers(network, cfg, mirror_dir: Path, pool, *,
                                  report=report, inputs=inputs)
             if view is not None:
                 report.views.append((pid, view))
+                report.digests[str(pid)] = next((d for vid, _base, d, _stamp in pool.layer_views(network.name, pid)
+                                                 if vid == view), "")
     report.warnings = list(dict.fromkeys(report.warnings))
     return report
 

@@ -7,7 +7,10 @@ states.
 """
 from __future__ import annotations
 
+import functools
+import json
 import sqlite3
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,6 +27,7 @@ class PointsReport:
     warnings: list[str] = field(default_factory=list)
     settings: str = "{}"                                # the walk's (what nginx is generated from)
     walked: dict[str, list[int]] = field(default_factory=dict)   # repository → its points from the walk
+    notes: list[str] = field(default_factory=list)      # said plainly: "lab: nothing it serves changed — …"
 
 
 def _reader(pool: Pool, rows: dict[str, str]):
@@ -111,6 +115,197 @@ def partial_sync_note(pool, repo, current, recorded, now) -> str:
     return '; '.join(notes) or f"{repo}: files changed without a new point — it stays at its last point until a sync completes"
 
 
+# ── the walk's fingerprint ──────────────────────────────────────────────────
+#
+# A sync that changed nothing a network serves need not walk it again. The
+# fingerprint covers everything a walk reads (config, units, the slices and
+# point views it lays out, layer views, keys, upstream files, images,
+# dist-upgrade blobs, mmw itself) and what the last recording left; equal
+# fingerprints, equal walk. Stored only after a recording completes.
+
+WALK_FINGERPRINT = "walk-fingerprint:"      # pool meta, `{prefix}{network}`
+WALK_WARNINGS = "walk-warnings:"            # the walk's own warnings, said again when skipped
+_FINGERPRINT_FORMAT = 1
+_EACH = "(SELECT value FROM json_each(?))"
+
+
+def _code_identity() -> list:
+    """mmw's version, and its package files' (path, size, mtime): a source
+    checkout changes the code without changing the version."""
+    from mmw.core import runtime
+    try:
+        version = runtime.mmw_version()
+    except Exception:  # noqa: BLE001 — not installed as a distribution: the files still say
+        version = None
+    return [version, sys.version, _dependency_versions(), _package_files()]
+
+
+@functools.lru_cache(maxsize=1)
+def _dependency_versions() -> list:
+    """The installed versions of mmw's direct dependencies."""
+    import re
+    from importlib import metadata
+    out = []
+    try:
+        requires = metadata.requires("mmw") or []
+    except Exception:  # noqa: BLE001 — not installed as a distribution
+        return out
+    for req in requires:
+        name = re.split(r"[\s;<>=!~\[(]", req, maxsplit=1)[0]
+        try:
+            out.append((name, metadata.version(name)))
+        except Exception:  # noqa: BLE001 — a dependency this Python doesn't need (a marker)
+            out.append((name, None))
+    return sorted(out)
+
+
+@functools.lru_cache(maxsize=1)
+def _package_files() -> list:
+    import os
+    import mmw
+    root = Path(mmw.__file__).parent
+    out = []
+    for folder, dirs, files in disk_io.ops.walk(root):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for name in sorted(files):
+            st = disk_io.ops.stat(os.path.join(folder, name))
+            out.append((os.path.relpath(os.path.join(folder, name), root), st.st_size, st.st_mtime_ns))
+    return out
+
+
+def _image(result) -> list:
+    return [result.path.name if result.path is not None else None, result.checksum,
+            result.error, list(result.notes)]
+
+
+def walk_inputs(pool, network, cfg, mirror_dir, repository_files, point_views, layered) -> str:
+    """A digest of everything a walk of `network` reads. Resolving its images
+    pulls them, as the walk would (inside `resolved_once`, the walk reuses
+    the answer)."""
+    from mmw.core.publisher.links import _key_groups, file_checksum, upstream_files
+    from mmw.core.repos import repository_key
+    from mmw.core.resolve import network_mirrors
+    from mmw.core.transfer_ranges import repository_targets
+    from mmw.providers import get_provider
+    from mmw.site.tracks import content_ident
+    units = sorted((u for u in network_mirrors(network, cfg, mirror_dir) if get_provider(u.provider).publishes),
+                   key=lambda u: u.name)
+    repos = sorted({repository_key(u) for u in units} | set(repository_files))
+    ids = sorted({pid for repo in repos for pid in repository_targets(pool, repo)})
+    keys = []
+    for group in sorted(_key_groups(units)):
+        folder = Path(mirror_dir) / "keys" / group
+        if disk_io.ops.is_dir(folder):
+            keys += [(f"{group}/{f.name}", file_checksum(f)) for f in sorted(disk_io.ops.iterdir(folder))
+                     if disk_io.ops.is_file(f)]
+    upstream = sorted((rel, file_checksum(f)) for rel, f in upstream_files(mirror_dir, units).items())
+    images = {}
+    if network.nginx:
+        from mmw.core.publisher.nginx_container import CACHE, nginx_image
+        images["nginx"] = _image(nginx_image(Path(mirror_dir) / CACHE))
+    from mmw.providers import all_providers
+    for provider in all_providers():
+        if any(u.provider == provider.name for u in units):
+            image = provider.runtime_image(mirror_dir)        # what its `contribute` ships
+            if image is not None:
+                images[provider.name] = _image(image)
+    dist_upgrade = []
+    if network.dist_upgrade:
+        dist_upgrade = [str(pool.find_blob(f"changelogs.ubuntu.com/{name}"))
+                        for name in ("meta-release", "meta-release-lts")]
+    each = json.dumps(ids)
+    with pool._read() as c:
+        point_rows = c.execute(
+            "SELECT p.id, p.track, p.ident, p.files, p.date, p.stamp, p.held, p.legacy, t.repo, t.name, "
+            "t.suite, t.codename FROM points p JOIN tracks t ON t.id = p.track "
+            f"WHERE p.id IN {_EACH} ORDER BY p.id", (each,)).fetchall()
+        scopes = c.execute(f"SELECT point, network FROM point_scopes WHERE point IN {_EACH} "
+                           "ORDER BY point, network", (each,)).fetchall()
+        unit_files = c.execute(
+            "SELECT point, COUNT(*), TOTAL(unit), TOTAL(path), TOTAL(blob), TOTAL(hashed) "
+            f"FROM point_unit_files WHERE point IN {_EACH} GROUP BY point ORDER BY point", (each,)).fetchall()
+    views = {str(pid): pool.layer_views(network.name, pid) for pid in ids}
+    provider_views = {repo: {"points": v.point_ids, "units": [u.model_dump(mode="json") for u in v.units],
+                             "coords": v._coords, "as_of": str(v.as_of), "retention": v.retention,
+                             "name": v.name}
+                      for repo, v in sorted(point_views.items())}
+    return _digest({
+        "code": _code_identity(),
+        "config": cfg.model_dump(mode="json"),
+        "network": network.model_dump(mode="json"),
+        "units": [u.model_dump(mode="json") for u in units],
+        "files": {repo: content_ident(files) for repo, files in sorted(repository_files.items())},
+        "point_views": provider_views,
+        "points": point_rows, "scopes": scopes, "unit_files": unit_files,
+        "layer_views": views, "view_digests": dict(sorted(layered.digests.items())),
+        "keys": keys, "upstream": upstream, "images": images, "dist_upgrade": dist_upgrade,
+    })
+
+
+def _recorded_state(pool, network: str) -> dict:
+    """What a network's recordings left: its last recording, those points'
+    rows, the points it links, their slices and its settings."""
+    recorded = pool.latest_recordings(network)
+    each = json.dumps(sorted({pid for pids in recorded.values() for pid in pids}))
+    with pool._read() as c:
+        return {
+            "recorded": sorted(recorded.items()),
+            "points": c.execute("SELECT id, track, ident, files, date, stamp, held, legacy FROM points "
+                                f"WHERE id IN {_EACH} ORDER BY id", (each,)).fetchall(),
+            "linked": c.execute("SELECT point, stamp FROM network_points WHERE network = ? ORDER BY point",
+                                (network,)).fetchall(),
+            "slices": c.execute("SELECT point, files FROM network_slices WHERE network = ? ORDER BY point",
+                                (network,)).fetchall(),
+            "dates": c.execute("SELECT point, date FROM network_slice_dates WHERE network = ? ORDER BY point",
+                               (network,)).fetchall(),
+            "settings": c.execute("SELECT stamp, settings FROM network_settings WHERE network = ? "
+                                  "ORDER BY stamp DESC LIMIT 1", (network,)).fetchall(),
+        }
+
+
+def _digest(data) -> str:
+    import hashlib
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def walk_fingerprint(pool, network, cfg, mirror_dir, repository_files, point_views, layered, *,
+                     inputs: str | None = None) -> str:
+    """sha256 over what a walk of `network` reads (`walk_inputs`; computed
+    when not given) and what its last recording left: equal fingerprints,
+    equal walks and recordings."""
+    if inputs is None:
+        inputs = walk_inputs(pool, network, cfg, mirror_dir, repository_files, point_views, layered)
+    return _digest({"format": _FINGERPRINT_FORMAT, "inputs": inputs,
+                    "recorded": _recorded_state(pool, network.name)})
+
+
+def _may_skip(network, cfg, mirror_dir, repository_files, point_views, layered) -> bool:
+    """Whether a walk could be skipped at all: every repository the network
+    serves is laid out from its points (none walked from live refs, which
+    move without a point), and no layer is in error."""
+    from mmw.core.repos import repository_key
+    from mmw.core.repository_points import provider_scoped
+    from mmw.core.resolve import network_mirrors
+    from mmw.providers import get_provider
+    if layered.errors:
+        return False
+    units = network_mirrors(network, cfg, mirror_dir)
+    if not units or not all(get_provider(u.provider).publishes for u in units):
+        return False
+    repos = {repository_key(u) for u in units}
+    return all(repo in repository_files and (not provider_scoped(repo) or repo in point_views) for repo in repos)
+
+
+def _last_recording_intact(pool, network: str) -> bool:
+    """The network's last recording names points that are all still here,
+    files and all, and its settings are kept."""
+    ids = {pid for pids in pool.latest_recordings(network).values() for pid in pids}
+    if not ids or pool.settings_at(network, "99999999T999999Z") is None:
+        return False
+    found = pool.points_of(sorted(ids))
+    return set(found) == ids and all(p.held for p in found.values())
+
+
 def record_network_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, *, stamp: str | None = None,
                           progress=None, stop_event=None, after_sync: bool = False,
                           fresh=frozenset()) -> PointsReport:
@@ -120,11 +315,17 @@ def record_network_points(network: NetworkConfig, cfg: Config, mirror_dir: Path,
     only the network's own track (keys, PyPI's pages, the gallery) — and a
     repository no sync ever recorded a point of, whose refs are all it has.
     `fresh`: repository points the sync just recorded (their layer views
-    serve from the point's date)."""
+    serve from the point's date).
+
+    After a sync (`after_sync`), a network whose `walk_fingerprint` equals
+    the one its last recording stored is not walked: that recording is
+    linked again, as a walk would find it. Any other recording clears the
+    stored fingerprint until it completes."""
     from mmw.core.publisher.manifest import now_stamp
     stamp = stamp or now_stamp()
     report = PointsReport(network.name)
-    with shared_pool_lock(mirror_dir), Pool(mirror_dir) as pool:
+    from mmw.core.container_image import resolved_once
+    with shared_pool_lock(mirror_dir), Pool(mirror_dir) as pool, resolved_once():
         from mmw.core.repository_points import (
             current_repository_points, selected_point_files, current_ref_projection, shared_files,
             provider_scoped, provider_view, files_for_settings, wire_draft,
@@ -164,6 +365,33 @@ def record_network_points(network: NetworkConfig, cfg: Config, mirror_dir: Path,
             slices_of[repo] = slices
         for repo, files in served_files(pool, network, cfg, mirror_dir).items():
             repository_files.setdefault(repo, files)     # points none is current of yet: as their views
+        # Nothing it serves changed since its last recording: that recording
+        # stands, seen again — what a walk would find and record.
+        key, inputs = WALK_FINGERPRINT + network.name, None
+        stored = pool.get_meta(key)
+        pool.set_meta(key, None)              # it stands again only once this recording completes
+        unchanged = False
+        if after_sync and not (stop_event is not None and stop_event.is_set()):
+            try:
+                if _may_skip(network, cfg, mirror_dir, repository_files, point_views, layered):
+                    inputs = walk_inputs(pool, network, cfg, mirror_dir, repository_files, point_views, layered)
+                    unchanged = stored is not None and _last_recording_intact(pool, network.name) \
+                        and stored == walk_fingerprint(pool, network, cfg, mirror_dir, repository_files,
+                                                       point_views, layered, inputs=inputs)
+            except Exception:  # noqa: BLE001 — a fingerprint that can't be worked out: walk
+                inputs, unchanged = None, False
+        if unchanged:
+            recorded = pool.latest_recordings(network.name)
+            for repo, ids in sorted(recorded.items()):
+                # As the walk links: a repository with a slice here, and the network's own track.
+                if repo == f"network:{network.name}" or any((slices_of.get(repo) or {}).values()):
+                    for pid in ids:
+                        pool.link_network_point(network.name, pid, stamp)
+            report.settings = pool.settings_at(network.name, "99999999T999999Z")
+            report.warnings += json.loads(pool.get_meta(WALK_WARNINGS + network.name) or "[]")
+            report.notes.append(f"{network.name}: nothing it serves changed — not walked again")
+            pool.set_meta(key, stored)
+            return report
         walk_options = {"repository_files": repository_files, "point_views": point_views} if repository_files else {}
         rows, settings, warnings = walk_tree(network, cfg, mirror_dir, pool, progress=progress,
                                              stop_event=stop_event, **walk_options)
@@ -226,6 +454,16 @@ def record_network_points(network: NetworkConfig, cfg: Config, mirror_dir: Path,
             if repo != net_repo:
                 report.walked[repo] = ids
         pool.record_settings(network.name, stamp, settings)
+        if inputs is not None:
+            try:
+                pool.set_meta(WALK_WARNINGS + network.name, json.dumps(warnings))
+                pool.set_meta(key, walk_fingerprint(pool, network, cfg, mirror_dir, repository_files,
+                                                    point_views, layered, inputs=inputs))
+            except Exception:  # noqa: BLE001 — the recording stands; the next sync walks
+                try:
+                    pool.set_meta(key, None)
+                except Exception:  # noqa: BLE001
+                    pass
     return report
 
 
@@ -295,6 +533,8 @@ def record_points_after_sync(cfg: Config, mirror_dir: Path, synced_sources: set[
             report = PointsReport(network.name, warnings=[f"points not recorded: {e}"])
         for w in report.warnings:
             say(f"  ⚠ {network.name}: {w}")
+        for note in report.notes:
+            say(note)
         if report.new:
             say(f"{network.name}: new point(s) — {', '.join(report.new)}")
         reports.append(report)

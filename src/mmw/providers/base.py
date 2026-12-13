@@ -385,6 +385,13 @@ class BaseProvider(ABC):
         hosts (wildcards allowed). Default: the extra hosts."""
         return self.extra_hosts(network, units)
 
+    def runtime_image(self, mirror_dir, *, progress=None, stop_event=None):
+        """The container image this provider's `contribute` ships beside a
+        network that selects its units (an `ImageResult`, pulled and cached
+        under `mirror_dir`), or None: it ships none. A walk's fingerprint asks
+        the same question, so the two can't disagree. Default: none."""
+        return None
+
     def contribute(self, ctx: PublishContext) -> None:
         """Publish-time additions through `ctx.sink` (called for every
         registered provider on every network walk; decide from `ctx`)."""

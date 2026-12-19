@@ -99,6 +99,7 @@ class SiteApp(SectionedApp):
                 await self.switch_mode("activity")
                 await self.section("activity").show(view, on_done)
             except Exception as e:  # noqa: BLE001 — it never started: nothing may stay running
+                view.running = False                # its on_mount may have run: not running, said so at once
                 self.unregister_job("activity", view)
                 activity = self.section("activity")
                 if activity is not None and activity.is_mounted:

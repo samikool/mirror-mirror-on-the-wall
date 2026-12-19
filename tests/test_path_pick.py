@@ -4,12 +4,15 @@ Every path this TUI asks for lives somewhere the user has to go and look, and a
 typo surfaces only as "no key files found". These drive the modal headlessly.
 """
 import asyncio
+import gc
+import warnings
 
+import pytest
 from textual.app import App, ComposeResult
 from textual.widgets import Button, DirectoryTree, Input, Label
 
-from mmw.tui.path_pick import PathPickPage, _resolve_start
-from waiting import settle
+from mmw.tui.path_pick import PathPickPage, _FilteredTree, _resolve_start
+from waiting import settle, until
 
 
 class _Harness(App):
@@ -290,4 +293,80 @@ def test_on_mount_with_its_tree_gone_never_fails(tmp_path):
             await _settle(pilot)
             await page.query_one("#path-tree", DirectoryTree).remove()
             page.on_mount()
+    asyncio.run(scenario())
+
+
+def _never_awaited(run) -> list[str]:
+    """What `run()` left as never-awaited coroutines. The warning comes when
+    a coroutine is collected, so collect before reading."""
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        run()
+        gc.collect()
+    return [str(w.message) for w in seen if "never awaited" in str(w.message)]
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_dismissed_as_it_is_pushed_never_fails(tmp_path):
+    """Add… then Esc at once: the picker leaves every screen stack before
+    its message loop runs, and its queued ScreenResume must not then look
+    for the breadcrumb its teardown removed (seen in CI on 3.10:
+    NoMatches '#breadcrumb' on PathPickPage) — nor leave its tree's first
+    load as a coroutine never awaited."""
+    page = PathPickPage("Pick", start=str(tmp_path))
+
+    class Gone(App):
+        result = "unset"
+
+        def on_mount(self):
+            self.push_screen(page, lambda r: setattr(self, "result", r))
+            page.dismiss(None)               # before the page has processed anything
+
+    async def scenario():
+        app = Gone()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await settle(pilot)
+            assert page not in app.screen_stack
+        return app.result
+    got = []
+    assert _never_awaited(lambda: got.append(asyncio.run(scenario()))) == []
+    assert got == [None]
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_a_tree_that_never_runs_leaves_nothing_unawaited(tmp_path):
+    """Built and dropped without mounting (the picker's compose, then gone):
+    its first load waits for a mount that never comes — no coroutine is made."""
+    assert _never_awaited(lambda: _FilteredTree(tmp_path, dirs_only=True, suffixes=())) == []
+
+
+def test_a_mounted_tree_still_loads_its_path(tmp_path):
+    """The first load, put off until mount, still happens."""
+    _tree(tmp_path)
+    page = PathPickPage("Pick", start=str(tmp_path))
+
+    async def scenario():
+        app = _Harness(page)
+        async with app.run_test(size=(100, 30)) as pilot:
+            tree = page.query_one("#path-tree", DirectoryTree)
+            await until(pilot, lambda: [str(n.label) for n in tree.root.children] == ["keys"])
+    asyncio.run(scenario())
+
+
+def test_textual_still_keeps_screen_stacks_where_the_page_guard_reads_them(tmp_path):
+    """`Page._on_a_stack` reads Textual's private `App._screen_stacks`. If an
+    upgrade renamed it, the guard would quietly assume every page is on a
+    stack and the race above would be back: fail here instead."""
+    page = PathPickPage("Pick", start=str(tmp_path))
+
+    async def scenario():
+        app = _Harness(page)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await settle(pilot)
+            stacks = app._screen_stacks
+            assert isinstance(stacks, dict)
+            assert page in stacks[app.current_mode] and page._on_a_stack()
+            page.dismiss(None)
+            await until(pilot, lambda: page not in app.screen_stack)
+            assert not page._on_a_stack()
     asyncio.run(scenario())

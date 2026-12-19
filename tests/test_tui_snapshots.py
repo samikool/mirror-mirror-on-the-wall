@@ -555,8 +555,11 @@ def test_snapshot_site_apply_done(snap_compare, tmp_path, monkeypatch):
         import time
         page = job_view(pilot.app)
         page.query_one("#run-bar").update(progress=28_900_000_000)
+        # The sidebar's tick has shown it running ("Activity ▸ 100%"): once
+        # it ends, the link must read plain at once, not at the next tick.
+        await until(pilot, lambda: "▸" in str(pilot.app.screen.query_one("#nav-activity").render()))
         page._read, page._started = 28_900_000_000, time.monotonic() - 754.5   # a fixed "done in"
-        page._done(result)
+        page._done(result)                       # at once: no wait may stretch the "done in"
     from mmw.tui.site import activity
     from mmw.tui.site.app import SiteApp
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))     # no recents: the same ways in for all

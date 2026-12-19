@@ -66,9 +66,19 @@ class SectionedApp(UpdateOffers, ThemedApp):
         self.jobs[mode] = job
 
     def unregister_job(self, mode: str, job: Job) -> None:
-        """Only `job` itself leaves: a newer job in the same section stays."""
+        """Only `job` itself leaves: a newer job in the same section stays.
+        Its link drops its progress now, not at the next tick: an ended job
+        must never still read as running."""
         if self.jobs.get(mode) is job:
             del self.jobs[mode]
+            self.job_ended()
+
+    def job_ended(self) -> None:
+        """A job stopped running (left, or ended in place as the connected
+        side's do): its link drops its progress now, not at the next tick.
+        An app that is exiting has no sidebar left to tell."""
+        if self.is_running:
+            self._sync_label()
 
     def running_jobs(self) -> list[Job]:
         """In sidebar order, so a quit lists them the way the sidebar does."""
@@ -148,3 +158,17 @@ class SectionedApp(UpdateOffers, ThemedApp):
                 self.exit()
         what = "\n".join(w for w in (_say(job, "quit_warning") for job in running) if w)
         self.push_screen(ConfirmDialog("Quit now?", what, "Quit", "Keep going"), answer)
+
+
+def job_ended(app) -> None:
+    """For a job view: it stopped running, so the sidebar drops its progress
+    now. Any app without sections (a test harness) has no sidebar to tell,
+    and a sidebar that can't be updated (an app tearing down) never stops
+    the caller's own ending."""
+    ended = getattr(app, "job_ended", None)
+    if ended is None:
+        return
+    try:
+        ended()
+    except Exception:  # noqa: BLE001 — cosmetic: the next tick says it; the job's own end must go on
+        pass

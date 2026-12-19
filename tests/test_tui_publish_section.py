@@ -207,10 +207,40 @@ def test_browsing_keeps_it_running_and_the_sidebar_shows_it(two_mirrors, slow_pu
         # A second transfer is refused, not stacked.
         await app.start_transfer("publish", net)
         assert any("Already working on oak" in n for n in app.notes)
+        view = app.active_transfer
+        ended, titles = app.job_ended, []
+
+        def seen():                           # the done title is already there when the sidebar hears
+            titles.append(str(view.query_one(f"#{view.ID_PREFIX}-title-bar").render()))
+            ended()
+        app.job_ended = seen
         slow_publish.set()
-        await _until(pilot, lambda: not app.active_transfer.running)
-        await pilot.pause(0.6)
+        await _until(pilot, lambda: view._done_displayed and titles)
+        assert any(mark in titles[0] for mark in "✓⚠✗"), titles
+        # At once, as the panel says it's done — not at the sidebar's next tick.
         assert str(app.screen.query_one("#nav-publish").render()) == "4 Publish"
+    _run(cfg, mirror_dir.parent, check)
+
+
+def test_a_sidebar_that_cant_update_never_stops_a_publish_ending(two_mirrors, slow_publish):  # noqa: F811
+    cfg, net, mirror_dir = two_mirrors
+
+    async def check(app, pilot):
+        await press_publish(app, pilot)
+        await _until(pilot, lambda: app.active_transfer is not None and app.active_transfer._transferring)
+        view = app.active_transfer
+        posted = []
+        post = view.post_message
+        view.post_message = lambda m: posted.append(type(m).__name__) or post(m)
+
+        def broken():
+            raise RuntimeError("the sidebar is gone")
+        app._sync_label = broken                   # the app still running
+        slow_publish.set()
+        await _until(pilot, lambda: view._done_displayed and "Completed" in posted)
+        title = str(view.query_one(f"#{view.ID_PREFIX}-title-bar").render())
+        assert any(mark in title for mark in "✓⚠✗"), title
+        assert app.is_running and app.return_code is None
     _run(cfg, mirror_dir.parent, check)
 
 

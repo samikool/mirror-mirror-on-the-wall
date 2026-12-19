@@ -360,7 +360,7 @@ class SiteHomePage(SiteSection):
                 root = self.app.root_of(repo)
                 rows = root.history(repo)
             except Exception as e:  # noqa: BLE001
-                self.app.call_from_thread(self.set_status, str(e), "error")
+                self.app.call_from_thread(self._history_failed, repo, str(e))
                 return
             details = {"root": root.info.name, "location": root.info.location}
             try:
@@ -381,6 +381,13 @@ class SiteHomePage(SiteSection):
         self.app.call_from_thread(self._history_loaded, repo, rows, details)
         if repo is not None:
             self._load_point_rows(repo)
+
+    def _history_failed(self, repo: str, message: str) -> None:
+        """Said only while `repo` is still the one shown: a read begun before
+        a reload (a drive unplugged, the list gone) must not talk over what
+        that reload said."""
+        if self.is_attached and repo == self.selected_repo():
+            self.set_status(message, "error")
 
     @work(thread=True, exclusive=True, group="site-point-rows", exit_on_error=False)
     def _load_point_rows(self, repo: str) -> None:

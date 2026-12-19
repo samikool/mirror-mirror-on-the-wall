@@ -85,6 +85,89 @@ def test_browsing_keeps_it_running_and_the_sidebar_shows_progress(tmp_path, monk
     _run(tmp_path, monkeypatch, check)
 
 
+def _nav_sync(app) -> str:
+    return str(app.screen.query_one("#nav-sync").render())
+
+
+def test_a_finished_sync_clears_its_link_at_once(tmp_path, monkeypatch):
+    """Not at the sidebar's next tick: the moment every mirror is done."""
+    import threading
+    release = threading.Event()
+
+    async def finishing(mirror, *, stop_event, events=None, **_):
+        if events and events.started:
+            events.started(10)
+        while not (release.is_set() or stop_event.is_set()):
+            await asyncio.sleep(0.02)
+        return MirrorSummary(mirror=mirror.name)
+
+    async def check(app, pilot):
+        monkeypatch.setattr(sync_mod, "sync_mirror", finishing)
+        await _start(app, pilot)
+        view = app.active_sync
+        await until(pilot, lambda: "▸" in _nav_sync(app))
+        from mmw.tui.sync import StatsFooter
+        ended = app.job_ended
+        footer_done = []
+
+        def seen():                           # the done line is already there when the sidebar hears
+            footer_done.append([f.has_class("complete") for f in view.query(StatsFooter)])
+            ended()
+        app.job_ended = seen
+        release.set()
+        await until(pilot, lambda: view._complete_shown)
+        assert "▸" not in _nav_sync(app)
+        assert footer_done[0] == [True], footer_done
+    _run(tmp_path, monkeypatch, check)
+
+
+def test_a_sidebar_that_cant_update_never_stops_a_sync_recording_its_points(tmp_path, monkeypatch):
+    """The sidebar is told last and its failure is ignored: points are still
+    recorded, Completed still posted, the done line still shown."""
+    import threading
+    release, recorded = threading.Event(), threading.Event()
+
+    async def finishing(mirror, *, stop_event, events=None, **_):
+        if events and events.started:
+            events.started(10)
+        while not (release.is_set() or stop_event.is_set()):
+            await asyncio.sleep(0.02)
+        return MirrorSummary(mirror=mirror.name)
+
+    def points(cfg, mirrors, **_):
+        recorded.set()
+        return None
+
+    async def check(app, pilot):
+        from mmw.tui.sync import StatsFooter
+        monkeypatch.setattr(sync_mod, "sync_mirror", finishing)
+        monkeypatch.setattr(sync_mod, "points_notice", points)
+        await _start(app, pilot)
+        view = app.active_sync
+        posted = []
+        post = view.post_message
+        view.post_message = lambda m: posted.append(type(m).__name__) or post(m)
+
+        def broken():
+            raise RuntimeError("the sidebar is gone")
+        app._sync_label = broken                   # the app still running
+        release.set()
+        await until(pilot, lambda: view._complete_shown and recorded.is_set())
+        assert "Completed" in posted
+        assert [f.has_class("complete") for f in view.query(StatsFooter)] == [True]
+        assert app.is_running and app.return_code is None
+    _run(tmp_path, monkeypatch, check)
+
+
+def test_a_stopped_sync_clears_its_link_at_once(tmp_path, monkeypatch):
+    async def check(app, pilot):
+        await _start(app, pilot)
+        await until(pilot, lambda: "▸" in _nav_sync(app))
+        app.active_sync.stop()
+        assert "▸" not in _nav_sync(app)
+    _run(tmp_path, monkeypatch, check)
+
+
 def test_a_second_sync_is_refused_while_one_runs(tmp_path, monkeypatch):
     async def check(app, pilot):
         await _start(app, pilot)

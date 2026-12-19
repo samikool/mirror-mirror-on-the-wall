@@ -174,7 +174,9 @@ def test_pilot_settings_lag_and_suite_settings(env, tmp_path, clock):  # noqa: F
         await until(pilot, lambda: t.row_count >= 2)
         t.move_cursor(row=next(i for i, (tr, p, *_x) in enumerate(page._history) if p is not None and tr.name))
         await pilot.press("e")
-        await until(pilot, lambda: type(app.screen).__name__ == "SuiteSettingsPage")
+        # The page is current before its fields mount: wait for the ones read.
+        await until(pilot, lambda: type(app.screen).__name__ == "SuiteSettingsPage"
+                    and app.screen.query("#suite-lag") and app.screen.query("#btn-suite-save"))
         app.screen.query_one("#suite-lag").value = "none"
         app.screen.query_one("#btn-suite-save").press()
         await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage" and "no lag" in _status(app))

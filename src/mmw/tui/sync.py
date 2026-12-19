@@ -26,6 +26,7 @@ from mmw.core.pool import Pool
 from mmw.core.item_progress import ItemCounts, ItemInventory, ItemProgressSession
 from mmw.core.download_coordinator import DownloadCoordinator
 from mmw.core.sync_engine import KeySyncCoordinator, SyncEvents, classify_mirror, sync_mirror, retry_failed_mirror
+from mmw.tui.ui.sectioned import job_ended as _job_ended
 from mmw.tui.ui.widgets import ThemedLog
 
 
@@ -746,6 +747,8 @@ class SyncView(Vertical):
         goes to a daemon thread: wait for workers, then close the pool, without
         blocking on a stalled socket."""
         self._stop_event.set()
+        if self.is_attached:                  # no longer `running`: said now (not when the app is gone)
+            _job_ended(self.app)
         executor, pool = self._executor, self._pool
         self._executor = self._pool = None
 
@@ -915,6 +918,7 @@ class SyncView(Vertical):
             self._record_past()
         elif not (self._dry_run or self._retry_failed or self._stop_event.is_set()):
             self._record_points()
+        _job_ended(self.app)                  # last: the sidebar is never in the way of the work
 
     @work(thread=True, exit_on_error=False, group="sync-points")
     def _record_past(self) -> None:

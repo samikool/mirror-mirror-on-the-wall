@@ -253,6 +253,40 @@ def test_running_job_on_the_sidebar(adopted):
     _run(adopted, check)
 
 
+def test_a_finished_job_clears_its_link_at_once(adopted):
+    """Not at the sidebar's next tick: the moment the job ends."""
+    async def check(app, pilot):
+        view = _blocking_view()
+        app.start_job(view)
+        await until(pilot, lambda: str(app.screen.query_one("#nav-activity", Static).render())
+                    .startswith("5 Activity ▸"))
+        view.release.set()
+        await until(pilot, lambda: view.finished)
+        assert str(app.screen.query_one("#nav-activity", Static).render()) == "5 Activity"
+    _run(adopted, check)
+
+
+def test_a_job_that_fails_as_it_is_shown_is_not_left_running(adopted, monkeypatch):
+    """Mounted (so its on_mount said running), then the start failed: it
+    leaves the jobs not running, and its link never reads as running."""
+    from mmw.tui.site.activity import ActivitySection
+    shown = ActivitySection.show
+
+    async def failing(self, view, on_done=None):
+        await shown(self, view, on_done)
+        raise RuntimeError("boom")
+    monkeypatch.setattr(ActivitySection, "show", failing)
+
+    async def check(app, pilot):
+        view = _blocking_view()
+        app.start_job(view)
+        await until(pilot, lambda: "didn't start: boom" in str(app.screen.query_one("#page-status").render()))
+        assert not view.running and "activity" not in app.jobs
+        assert str(app.screen.query_one("#nav-activity", Static).render()) == "5 Activity"
+        view.release.set()
+    _run(adopted, check)
+
+
 def test_stop_asks_first(adopted):
     from mmw.tui.ui.dialog import ConfirmDialog
 

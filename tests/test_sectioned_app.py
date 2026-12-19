@@ -97,6 +97,21 @@ def test_running_job_shows_on_its_link():
     _run(check)
 
 
+def test_a_job_ending_as_the_app_exits_never_touches_the_sidebar():
+    """A job can finish while the app is exiting: there is no sidebar left,
+    and saying so must never stop the job reaching its done line."""
+    from mmw.tui.ui.sectioned import job_ended
+
+    async def check(app, pilot):
+        pass
+    app = _run(check)
+    assert not app.is_running
+    app._sync_label = lambda: (_ for _ in ()).throw(AssertionError("touched the sidebar"))
+    app.job_ended()
+    job_ended(app)
+    job_ended(object())                       # an app without sections: nothing to tell
+
+
 def test_unregistering_someone_elses_job_is_a_no_op():
     async def check(app, pilot):
         job = FakeJob()

@@ -28,7 +28,24 @@ class _FilteredTree(DirectoryTree):
     def __init__(self, path, *, dirs_only: bool, suffixes: "tuple[str, ...]", **kwargs):
         self._dirs_only = dirs_only
         self._suffixes = suffixes
+        self._load_on_mount = False
         super().__init__(path, **kwargs)
+
+    def watch_path(self):
+        """Textual's `watch_path` is a coroutine, made the moment `path` is set
+        — in `__init__` too, queued for the tree's own loop. A tree composed
+        and taken down before that loop ran (a picker closed as it opens)
+        left it never awaited. Before it runs, its first load waits for its
+        mount instead."""
+        if not self.is_running:
+            self._load_on_mount = True
+            return None
+        return super().watch_path()
+
+    def on_mount(self) -> None:
+        if self._load_on_mount:
+            self._load_on_mount = False
+            self.call_next(DirectoryTree.watch_path, self)
 
     def filter_paths(self, paths):
         out = []

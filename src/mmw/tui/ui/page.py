@@ -115,9 +115,18 @@ class Page(LiveHitTest, Screen):
         # and ScreenResume are still queued — and every handler that queries
         # them would raise NoMatches and crash the exit. Textual has no public
         # hook for messages already queued.
-        if not self.app.is_running and isinstance(message, (events.Mount, events.ScreenResume)):
+        # Dismissed as it was pushed (a fast Esc, a flow, a test) is the same:
+        # off every screen stack before its loop ran, its widgets go while
+        # those two are queued.
+        if isinstance(message, (events.Mount, events.ScreenResume)) and (
+                not self.app.is_running or not self._on_a_stack()):
             return
         await super()._on_message(message)
+
+    def _on_a_stack(self) -> bool:
+        """In some mode's screen stack: pushed, and not dismissed since."""
+        stacks = getattr(self.app, "_screen_stacks", None)    # private Textual state; absent: assume so
+        return stacks is None or any(self in stack for stack in stacks.values())
 
     def compose_body(self) -> ComposeResult:
         yield from ()

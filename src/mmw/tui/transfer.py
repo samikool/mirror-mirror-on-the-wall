@@ -32,6 +32,7 @@ from mmw.core.format import (
     fmt_speed as _fmt_speed,
 )
 from mmw.tui.ui.form import Heading
+from mmw.tui.ui.sectioned import job_ended as _job_ended
 from mmw.tui.ui.widgets import ThemedLog
 
 
@@ -877,3 +878,4 @@ class TransferView(Vertical):
             self.query_one(f"#{p}-log", ThemedLog).write(
                 f"  [$mmw-error]✗ {escape(self._error_msg)}[/]")
         self.post_message(self.Completed(self))
+        _job_ended(self.app)                  # after the done line: the sidebar is never in its way

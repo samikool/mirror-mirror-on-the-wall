@@ -15,7 +15,7 @@ from test_dry_run_totals import two_mirrors  # noqa: F401
 from test_site_apply import env  # noqa: F401
 from test_site_sections import (_blocking_view, _run, _status, _table, _to, adopted, body_text,  # noqa: F401
                                 mirror_folder, run)
-from waiting import until
+from waiting import settle, until
 
 FAKE = Path(__file__).parent / "fake_ssh"
 LOCAL_HINT = "MISSING — mount it, then open it in Mirror (r)"
@@ -121,6 +121,41 @@ def test_repositories_with_every_root_gone_says_so(adopted, mirror_folder, tmp_p
             raise AssertionError(f"said {_status(app)!r}, mset {app.mset}") from None
         assert "apply a bundle" not in _status(app)
         assert "no root reachable" in app.sub_title
+    _run(adopted, check)
+
+
+def test_a_history_read_in_flight_as_every_root_goes_never_talks_over_it(
+        adopted, mirror_folder, tmp_path, monkeypatch):  # noqa: F811
+    """A history read begun before the drive went ends after the rootless
+    message, failing on the moved database: it is about a repository no
+    longer shown, so it must not replace 'No root … can be reached' with
+    'unable to open database file' (seen in CI under load)."""
+    import threading
+
+    from mmw.site.mset import LocalRoot
+    gate, began = threading.Event(), threading.Event()
+    read = LocalRoot.history
+
+    def held(self, key):
+        began.set()
+        gate.wait(10)
+        return read(self, key)
+
+    async def check(app, pilot):
+        page = app.screen
+        await until(pilot, lambda: _status(app).startswith("1 repositor")
+                    and page.query_one("#site-history").row_count)
+        monkeypatch.setattr(LocalRoot, "history", held)
+        page._show_history(page.selected_repo())                # a read in flight…
+        await until(pilot, began.is_set)
+        shutil.move(mirror_folder, tmp_path / "unplugged")      # …as the drive goes
+        page.action_refresh()
+        await until(pilot, lambda: "No root of this mirror can be reached" in _status(app))
+        gate.set()                                              # it ends now, on the moved database
+        await until(pilot, lambda: not any(w.group == "site-history" and w.is_running
+                                           for w in app.workers))
+        await settle(pilot)                                     # and what it posted back, handled
+        assert "No root of this mirror can be reached" in _status(app), _status(app)
     _run(adopted, check)
 
 

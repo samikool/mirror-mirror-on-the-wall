@@ -209,7 +209,7 @@ def test_checkout_wheel_reflects_working_tree(monkeypatch, tmp_path):
     (proj / "src" / "mmw").mkdir(parents=True)
     (proj / "pyproject.toml").write_text(
         '[project]\nname = "mirror-mirror-on-the-wall"\nversion = "1.2.0"\n'
-        '[build-system]\nrequires = ["uv_build>=0.11.14,<0.12.0"]\nbuild-backend = "uv_build"\n'
+        '[build-system]\nrequires = ["uv_build>=0.14.0,<0.15.0"]\nbuild-backend = "uv_build"\n'
         '[tool.uv.build-backend]\nmodule-name = "mmw"\n')
     (proj / "src" / "mmw" / "__init__.py").write_text('MARK = "edited-not-committed"\n')
     monkeypatch.setattr(R, "source_checkout", lambda: proj)
@@ -283,7 +283,7 @@ def test_two_checkout_builds_never_delete_each_other(monkeypatch, tmp_path):
     (proj / "src" / "mmw").mkdir(parents=True)
     (proj / "pyproject.toml").write_text(
         '[project]\nname = "mirror-mirror-on-the-wall"\nversion = "1.2.0"\n'
-        '[build-system]\nrequires = ["uv_build>=0.11.14,<0.12.0"]\nbuild-backend = "uv_build"\n'
+        '[build-system]\nrequires = ["uv_build>=0.14.0,<0.15.0"]\nbuild-backend = "uv_build"\n'
         '[tool.uv.build-backend]\nmodule-name = "mmw"\n')
     (proj / "src" / "mmw" / "__init__.py").write_text("")
     monkeypatch.setattr(R, "source_checkout", lambda: proj)

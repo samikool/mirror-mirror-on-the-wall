@@ -52,6 +52,20 @@ jobs:
       - name: Build
         run: uv build --out-dir dist
 
+      # PyPI will refuse sdists with GNU tar headers (uv_build before 0.14
+      # wrote them): every member header must be POSIX ustar/pax.
+      - name: Sdist is pax format
+        run: |
+          python3 - dist/*.tar.gz <<'EOF'
+          import gzip, sys
+          data, off, bad = gzip.decompress(open(sys.argv[1], "rb").read()), 0, 0
+          while off + 512 <= len(data) and data[off:off + 512] != bytes(512):
+              h = data[off:off + 512]
+              bad += h[257:265] != b"ustar\x0000" or h[156:157] in (b"L", b"K")
+              off += 512 + (int(h[124:136].strip(b"\0 ") or b"0", 8) + 511) // 512 * 512
+          sys.exit(f"::error::{sys.argv[1]} has {bad} GNU tar headers" if bad else 0)
+          EOF
+
       - name: Upload artifacts
         if: matrix.python-version == '3.13'
         uses: actions/upload-artifact@v7

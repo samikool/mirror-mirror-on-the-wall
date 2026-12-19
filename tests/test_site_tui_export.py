@@ -62,6 +62,24 @@ def test_export_from_the_tui(one_root, tmp_path):  # noqa: F811
     assert out.exists()
 
 
+def test_the_tui_says_when_the_spool_moved(one_root, tmp_path, monkeypatch):  # noqa: F811
+    """A bundle folder that can't hold the spool: the export still goes, and says so."""
+    from test_site_export_incremental import _unlockable
+    _unlockable(monkeypatch)
+    out = tmp_path / "to-elm.tar"
+
+    async def check(app, pilot):
+        await _open(app, pilot)
+        app.screen.query_one("#export-target", Input).value = "elm"
+        await until(pilot, lambda: "2 point(s)" in _would(app))
+        app.screen.query_one("#export-out", Input).value = str(out)
+        app.screen.query_one("#btn-export-go").press()
+        await until(pilot, lambda: job_named(app, "ExportRun") and job_view(app).finished, timeout=30)
+        assert "can't hold its working spool" in str(job_view(app).query_one("#run-done").render())
+    _run(check)
+    assert out.exists()
+
+
 def test_a_known_target_with_nothing_new_says_so(one_root, tmp_path):  # noqa: F811
     from mmw.site.export import export_bundle
     export_bundle(open_set([str(one_root)]), "elm", str(tmp_path / "first.tar"))

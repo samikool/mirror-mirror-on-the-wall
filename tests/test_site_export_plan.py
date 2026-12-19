@@ -45,25 +45,25 @@ def _dates(plans):
 
 def test_new_skips_what_the_ledger_has(site):
     home, _store = site
-    first = plan_root_export(home, "elm", repos=None, mode="new", since=None)
+    first = list(plan_root_export(home, "elm", repos=None, mode="new", since=None))
     assert sorted(_dates(first)) == ["20261101", "20261102", "20261103"]
     with SiteDB(home) as db:
         db.record_export("elm", [(KEY, p.ident) for rp in first for _t, p, _f in rp.points if p.date < "20261103"],
                          "20261115T000000Z")
         assert db.export_targets() == ["elm"]
-    again = plan_root_export(home, "elm", repos=None, mode="new", since=None)
+    again = list(plan_root_export(home, "elm", repos=None, mode="new", since=None))
     assert _dates(again) == ["20261103"]
-    assert sorted(_dates(plan_root_export(home, "pine", repos=None, mode="new", since=None))) == \
+    assert sorted(_dates(list(plan_root_export(home, "pine", repos=None, mode="new", since=None)))) == \
         ["20261101", "20261102", "20261103"]                          # per target
 
 
 def test_new_blobs_skip_files_already_sent(site):
     home, _store = site
-    plans = plan_root_export(home, "elm", repos=None, mode="new", since=None)
+    plans = list(plan_root_export(home, "elm", repos=None, mode="new", since=None))
     with SiteDB(home) as db:
         db.record_export("elm", [(KEY, p.ident) for rp in plans for _t, p, _f in rp.points if p.date < "20261103"],
                          "20261115T000000Z")
-    again = plan_root_export(home, "elm", repos=None, mode="new", since=None)
+    again = list(plan_root_export(home, "elm", repos=None, mode="new", since=None))
     blobs = export_blobs(home, "elm", again, "new")
     (_t, p3, files) = again[0].points[0]
     p1 = files["ex.org/debian/pool/p1.deb"]
@@ -74,8 +74,8 @@ def test_new_blobs_skip_files_already_sent(site):
 
 def test_since_and_all(site):
     home, _store = site
-    assert _dates(plan_root_export(home, "elm", repos=None, mode="since", since="2026-11-02")) == ["20261103"]
-    assert len(_dates(plan_root_export(home, "elm", repos=None, mode="all", since=None))) == 3
+    assert _dates(list(plan_root_export(home, "elm", repos=None, mode="since", since="2026-11-02"))) == ["20261103"]
+    assert len(_dates(list(plan_root_export(home, "elm", repos=None, mode="all", since=None)))) == 3
 
 
 def test_incomplete_and_stub_points_are_skipped_and_said(site):
@@ -85,7 +85,7 @@ def test_incomplete_and_stub_points_are_skipped_and_said(site):
         (t,) = db.tracks(KEY)
         oldest = db.points(t.id)[-1]
         db.stub_point(oldest.id)
-    (rp,) = plan_root_export(home, "elm", repos=None, mode="all", since=None)
+    (rp,) = list(plan_root_export(home, "elm", repos=None, mode="all", since=None))
     assert sorted(p.date[:8] for _t, p, _f in rp.points) == ["20261102", "20261103"]
     assert any("2026-11-04" in s and "incomplete" in s for s in rp.skipped)
     assert any("2026-11-01" in s and "deleted" in s for s in rp.skipped)
@@ -93,8 +93,8 @@ def test_incomplete_and_stub_points_are_skipped_and_said(site):
 
 def test_repos_filter_by_label(site):
     home, _store = site
-    assert len(plan_root_export(home, "elm", repos={"debian"}, mode="all", since=None)) == 1
-    assert plan_root_export(home, "elm", repos={"nothing-here"}, mode="all", since=None) == []
+    assert len(list(plan_root_export(home, "elm", repos={"debian"}, mode="all", since=None))) == 1
+    assert list(plan_root_export(home, "elm", repos={"nothing-here"}, mode="all", since=None)) == []
 
 
 def test_nothing_to_send_says_what_was_skipped(tmp_path):

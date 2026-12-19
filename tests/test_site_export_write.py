@@ -104,8 +104,8 @@ def test_the_cli_plans_an_export_once(one_root, tmp_path, monkeypatch):
     from mmw.cli import app
     from mmw.site import export
     calls = []
-    real = export.plan_root_export
-    monkeypatch.setattr(export, "plan_root_export", lambda *a, **k: calls.append(1) or real(*a, **k))
+    real = export._plan_repos
+    monkeypatch.setattr(export, "_plan_repos", lambda *a, **k: calls.append(1) or real(*a, **k))
     r = CliRunner().invoke(app, ["site", "bundle", "--to", "elm", "--out", str(tmp_path / "1.tar"),
                                  "--root", str(one_root)])
     assert r.exit_code == 0, r.output

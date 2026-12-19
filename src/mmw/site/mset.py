@@ -277,10 +277,12 @@ class LocalRoot:
         return disk_io.ops.open_rb(self.store().path(checksum))
 
     def export_plan(self, target: str, repos: list[str] | None, mode: str, since: str | None) -> dict:
+        """The plan as one document: what an older mmw asks this one for."""
         from mmw.site.export import root_export_plan
         return root_export_plan(self.home, target, repos=repos, mode=mode, since=since)
 
-    def export_plan_lines(self, target: str, repos: list[str] | None, mode: str, since: str | None):
+    def export_plan_parts(self, target: str, repos: list[str] | None, mode: str, since: str | None):
+        """The plan in pieces, a repository at a time (`iter_root_export_plan`)."""
         from mmw.site.export import iter_root_export_plan
         return iter_root_export_plan(self.home, target, repos=repos, mode=mode, since=since)
 

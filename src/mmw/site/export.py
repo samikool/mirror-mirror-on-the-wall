@@ -5,6 +5,9 @@ What goes is chosen per target: by default every held, complete point not
 yet sent there (the export ledger), with only the files those need beyond
 what went before; `since` a date, or `all`. Incomplete points and deleted
 ones (stubs) never go — they are said instead.
+
+A root's part is planned, sent and written one repository at a time: no
+side ever holds more than one repository's points with their files.
 """
 from __future__ import annotations
 
@@ -16,6 +19,8 @@ from pathlib import Path
 from mmw.site.db import PointInfo, SiteDB, TrackInfo
 from mmw.site.tracks import content_ident
 
+SEND_CHUNK = 5000           # checksums per `send` line
+
 
 @dataclass
 class RepoExport:
@@ -24,6 +29,7 @@ class RepoExport:
     bases: list[str]
     points: list[tuple[TrackInfo, PointInfo, dict[str, str]]] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    before: list[int] = field(default_factory=list)   # points that went before, not again: their files stay
 
 
 def _wanted(states, repos: set[str] | None):
@@ -41,123 +47,205 @@ def _since_prefix(since: str) -> str:
     return found[0]
 
 
-def plan_root_export(home: Path, target: str, *, repos: set[str] | None, mode: str,
-                     since: str | None) -> list[RepoExport]:
-    """This root's repositories' points to send `target`. `mode`: new | since | all."""
-    from mmw.site.ops import _ensure_migrated, _roots, suite_of
-    from mmw.site.timeline import is_complete
-    from mmw.site.versionref import day
+def _prefix(mode: str, since: str | None) -> str | None:
     if mode not in ("new", "since", "all"):
         raise ValueError(f"unknown export mode {mode!r}")
-    prefix = _since_prefix(since) if mode == "since" else None
+    return _since_prefix(since) if mode == "since" else None
+
+
+def plan_root_export(home: Path, target: str, *, repos: set[str] | None, mode: str,
+                     since: str | None) -> Iterator[RepoExport]:
+    """This root's repositories' points to send `target`, a repository at a
+    time. `mode`: new | since | all."""
+    from mmw.site.ops import _ensure_migrated
+    prefix = _prefix(mode, since)
     _ensure_migrated(home)
+    with SiteDB(home) as db:
+        yield from _plan_repos(db, home, target, repos, mode, prefix)
+
+
+def _plan_repos(db: SiteDB, home: Path, target: str, repos: set[str] | None, mode: str,
+                prefix: str | None) -> Iterator[RepoExport]:
+    from mmw.site.ops import _roots, suite_of
+    from mmw.site.timeline import is_complete
+    from mmw.site.versionref import day
     roots = _roots(home)
-    out: list[RepoExport] = []
-    with SiteDB(home) as db:
-        for st in _wanted(db.repo_states(), repos):
-            store = roots.store(roots.of(st))
-            sent = db.exported(target, st.repo) if mode == "new" else {}
-            rx = RepoExport(st.repo, st.label, st.bases)
-            for t in db.tracks(st.repo):
-                for p in reversed(db.points(t.id, stubs=True)):          # oldest first
-                    what = f"{suite_of(t)} {day(p.date)}"
-                    files = db.point_files(p.id) if p.held else {}
-                    if mode == "new" and p.ident in sent and sent[p.ident] in ("", content_ident(files)):
-                        continue                 # went there with these very files (gained some: goes again)
-                    if prefix is not None and p.date.upper()[:len(prefix)] <= prefix:
-                        continue
-                    if not p.held:
-                        rx.skipped.append(f"{what}: deleted here")
-                        continue
-                    # The store itself, not the cached mark: a file lost since import is
-                    # said here, not found missing halfway through writing the tar.
-                    missing = is_complete(db, store, p.id, cached=False)
-                    if missing:
-                        rx.skipped.append(f"{what}: incomplete here ({missing} file(s) missing)")
-                        continue
-                    rx.points.append((t, p, files))
-            if rx.points or rx.skipped:
-                out.append(rx)
-    return out
-
-
-def export_blobs(home: Path, target: str, plans: list[RepoExport], mode: str) -> dict[str, int]:
-    """checksum → size of what the bundle carries: every file of the chosen
-    points — less, by default, the files of points already sent there."""
-    with SiteDB(home) as db:
-        wanted = {c for rx in plans for _t, _p, files in rx.points for c in files.values()}
+    for st in _wanted(db.repo_states(), repos):
+        store = roots.store(roots.of(st))
+        sent = db.exported(target, st.repo) if mode == "new" else {}
+        rx = RepoExport(st.repo, st.label, st.bases)
+        tracks = db.tracks(st.repo)
+        for t in tracks:
+            for p in reversed(db.points(t.id, stubs=True)):          # oldest first
+                what = f"{suite_of(t)} {day(p.date)}"
+                files = db.point_files(p.id) if p.held else {}
+                if mode == "new" and p.ident in sent and sent[p.ident] in ("", content_ident(files)):
+                    continue                 # went there with these very files (gained some: goes again)
+                if prefix is not None and p.date.upper()[:len(prefix)] <= prefix:
+                    continue
+                if not p.held:
+                    rx.skipped.append(f"{what}: deleted here")
+                    continue
+                # The store itself, not the cached mark: a file lost since import is
+                # said here, not found missing halfway through writing the tar.
+                missing = is_complete(db, store, p.id, cached=False)
+                if missing:
+                    rx.skipped.append(f"{what}: incomplete here ({missing} file(s) missing)")
+                    continue
+                rx.points.append((t, p, files))
+        t = p = files = None                 # this repository's last point: held by rx alone
+        if not (rx.points or rx.skipped):
+            continue
         if mode == "new":
-            for rx in plans:
-                sent = db.exported(target, rx.key)
-                going = {p.ident for _t, p, _f in rx.points}      # a widened point: its old files went
-                for t in db.tracks(rx.key):
-                    for ident in sent:
-                        if ident in going:
-                            continue
-                        p = db.point_by_ident(t.id, ident)
-                        if p is not None:
-                            wanted -= set(db.point_files(p.id).values())
-        return db.blob_sizes(wanted)
+            going = {p.ident for _t, p, _f in rx.points}      # a widened point: its old files went
+            for t in tracks:
+                for ident in sent:
+                    if ident not in going and (p := db.point_by_ident(t.id, ident)) is not None:
+                        rx.before.append(p.id)
+        yield rx
+
+
+def export_blobs(home: Path, target: str, plans: Iterable[RepoExport], mode: str) -> dict[str, int]:
+    """checksum → size of what the bundle carries: every file of the chosen
+    points — less, by default, the files of points already sent there. The
+    plans are taken one at a time; the sets are the database's."""
+    with SiteDB(home) as db:
+        for rx in plans:
+            db.carry_points((p.id for _t, p, _f in rx.points), rx.before if mode == "new" else ())
+        return {c: s for chunk in db.carried() for c, s in chunk.items()}
 
 
 # ── one root's part, as plain data (the same over ssh) ──────────────────────
 
 def iter_root_export_plan(home: Path, target: str, *, repos: list[str] | None, mode: str,
-                         since: str | None) -> Iterator[dict]:
-    """What this root sends `target`, in pieces: `{"head": {settings,
-    extra_mirrors, keys, sizes, send}}` first, then one `{"repo": {...}}` per
-    repository, its points inline. Over ssh each is one line."""
+                          since: str | None) -> Iterator[dict]:
+    """What this root sends `target`, in pieces, each yielded as soon as it
+    is known (over ssh each is one line):
+
+    - `{"head": {"settings"}}`;
+    - one `{"repo": {key, label, bases, skipped, points, extra_mirrors,
+      keys, sizes}}` per repository, planned only once the one before has
+      been taken — its points inline with their files, its foreign mirror
+      entries, its keys/LABEL/ files, and the size of every file it names;
+    - `{"send": {checksum: size}}` lines, in checksum order: the files the
+      bundle carries (what went before, by default, stays behind);
+    - `{"end": {"repos": N}}`: the plan is whole."""
     import json
-    plans = plan_root_export(home, target, repos=set(repos) if repos else None, mode=mode, since=since)
-    wanted = export_blobs(home, target, plans, mode)
+
+    from mmw.site.ops import _ensure_migrated
+    prefix = _prefix(mode, since)
+    _ensure_migrated(home)
     with SiteDB(home) as db:
-        settings = db.get_meta("settings")
+        yield {"head": {"settings": db.get_meta("settings")}}
         # A repository this mirror deployed from a third network has its mirror
         # entry (what nginx serves it by) among the foreign ones, not in its own
         # network's settings: it goes too, or the other side serves it with no entry.
         foreign = json.loads(db.get_meta("foreign_mirrors") or "{}")
-        extra = [m for rx in plans if rx.points for m in foreign.get(rx.key, [])]
         network = db.network_files()
-        keys = {p: c for p, c in network.items()
-                for rx in plans if rx.points and p.startswith(f"keys/{rx.label}/")}
-        # Every row's size, sent this time or before: the other side plans its
-        # disk space from the manifest.
-        every = {c for rx in plans for _t, _p, files in rx.points for c in files.values()} | set(keys.values())
-        sizes = db.blob_sizes(every)
-    yield {"head": {"settings": settings, "extra_mirrors": extra, "keys": keys, "sizes": sizes,
-                    "send": sorted(wanted)}}
-    for rx in plans:
-        yield {"repo": {"key": rx.key, "label": rx.label, "bases": rx.bases, "skipped": rx.skipped,
-                        "points": [{"track": t.name, "ident": p.ident, "date": p.date, "stamp": p.stamp,
-                                    "snap_label": p.snap_label,
-                                    "fields": {k: v for k, v in (("Suite", t.suite), ("Codename", t.codename)) if v},
-                                    "files": files} for t, p, files in rx.points]}}
+        n = 0
+        for rx in _plan_repos(db, home, target, set(repos) if repos else None, mode, prefix):
+            db.carry_points((p.id for _t, p, _f in rx.points), rx.before if mode == "new" else ())
+            n += 1
+            yield _repo_part(db, rx, foreign, network)
+            del rx                          # gone before the next repository is planned
+        for chunk in db.carried(SEND_CHUNK):
+            yield {"send": chunk}
+        yield {"end": {"repos": n}}
+
+
+def _repo_part(db: SiteDB, rx: RepoExport, foreign: dict, network: dict[str, str]) -> dict:
+    keys = {p: c for p, c in network.items() if p.startswith(f"keys/{rx.label}/")} if rx.points else {}
+    # Every row's size, sent this time or before: the other side plans its
+    # disk space from the manifest.
+    sizes = db.blob_sizes({c for _t, _p, files in rx.points for c in files.values()} | set(keys.values()))
+    return {"repo": {"key": rx.key, "label": rx.label, "bases": rx.bases, "skipped": rx.skipped,
+                     "points": [{"track": t.name, "ident": p.ident, "date": p.date, "stamp": p.stamp,
+                                 "snap_label": p.snap_label,
+                                 "fields": {k: v for k, v in (("Suite", t.suite), ("Codename", t.codename)) if v},
+                                 "files": files} for t, p, files in rx.points],
+                     "extra_mirrors": foreign.get(rx.key, []) if rx.points else [],
+                     "keys": keys, "sizes": sizes}}
+
+
+PART_KINDS = ("head", "repo", "send", "end")
+
+
+def check_parts(parts: Iterable[dict], damaged) -> Iterator[dict]:
+    """`parts` as they come, refusing any out of place: one head first, then
+    repositories, then what to send, then the end — which says how many
+    repositories came, so a plan cut short anywhere is never taken for
+    whole. `damaged(why)` is the error raised."""
+    state, repos = 0, 0                   # 0 nothing yet, 1 head, 2 sending, 3 ended
+    for n, part in enumerate(parts, 1):
+        kinds = [k for k in PART_KINDS if k in part] if isinstance(part, dict) else []
+        if len(kinds) != 1 or not isinstance(part[kinds[0]], dict):
+            raise damaged(f"part {n} is out of place")
+        kind = kinds[0]
+        if (kind == "head" and state != 0) or (kind == "repo" and state != 1) \
+                or (kind in ("send", "end") and state not in (1, 2)):
+            raise damaged(f"part {n} is out of place")
+        if kind == "head":
+            state = 1
+        elif kind == "repo":
+            repos += 1
+        elif kind == "send":
+            state = 2
+        else:
+            said = part["end"].get("repos")
+            if type(said) is not int or said != repos:          # a JSON true is never 1
+                raise damaged(f"it ended after {repos} of {said} repositories")
+            state = 3
+        yield part
+        del part                          # not held while the next one comes
+    if state == 0:
+        raise damaged("it ended before it began")
+    if state != 3:
+        raise damaged("it was cut short")
 
 
 def assemble_plan(parts: Iterable[dict]) -> dict:
-    """The plan `root_export_plan` returns, from the pieces `iter_root_export_plan` yields."""
-    plan: dict = {}
-    repos: list[dict] = []
-    for part in parts:
+    """The one-document plan an older mmw asks for (the `export-plan` verb),
+    from the pieces `iter_root_export_plan` yields: `{settings,
+    extra_mirrors, keys, sizes, send, repos}`."""
+    plan: dict = {"settings": None, "extra_mirrors": [], "keys": {}, "sizes": {}, "send": [], "repos": []}
+    for part in check_parts(parts, lambda why: ValueError(f"an export plan has one head, first, "
+                                                          f"and an end, last: {why}")):
         if "head" in part:
-            if plan or repos:
-                raise ValueError("an export plan has one head, first")
-            plan.update(part["head"])
-        else:
-            if not plan:
-                raise ValueError("an export plan begins with its head")
-            repos.append(part["repo"])
-    if not plan:
-        raise ValueError("an export plan begins with its head")
-    plan["repos"] = repos
+            plan["settings"] = part["head"].get("settings")
+        elif "repo" in part:
+            rx = part["repo"]
+            plan["extra_mirrors"] += rx.get("extra_mirrors") or []
+            plan["keys"].update(rx.get("keys") or {})
+            plan["sizes"].update(rx.get("sizes") or {})
+            plan["repos"].append({k: rx[k] for k in ("key", "label", "bases", "skipped", "points")})
+        elif "send" in part:
+            plan["send"] += list(part["send"])
     return plan
+
+
+def parts_of_plan(plan: dict) -> Iterator[dict]:
+    """An older far side's one-document plan as the pieces a newer one
+    streams: what the writer takes either way."""
+    yield {"head": {"settings": plan.get("settings")}}
+    sizes = plan.get("sizes") or {}
+    extra, keys = list(plan.get("extra_mirrors") or []), dict(plan.get("keys") or {})
+    for rx in plan.get("repos") or []:
+        yield {"repo": {**rx, "extra_mirrors": extra if rx["points"] else [], "keys": keys if rx["points"] else {},
+                        "sizes": sizes}}
+        if rx["points"]:
+            extra, keys = [], {}          # the root's, said once
+    send = sorted(plan.get("send") or [])
+    for i in range(0, len(send), SEND_CHUNK):
+        yield {"send": {c: sizes.get(c, 0) for c in send[i:i + SEND_CHUNK]}}
+    yield {"end": {"repos": len(plan.get("repos") or [])}}
 
 
 def root_export_plan(home: Path, target: str, *, repos: list[str] | None, mode: str,
                      since: str | None) -> dict:
-    """What this root sends `target`: its repositories' points with their
-    files, the files to carry (checksum → size, from the store itself), each
-    exported repository's keys/LABEL/ files, and this mirror's settings."""
+    """What this root sends `target` as one document (for an older mmw):
+    its repositories' points with their files, the files to carry
+    (checksum → size, from the store itself), each exported repository's
+    keys/LABEL/ files, and this mirror's settings."""
     return assemble_plan(iter_root_export_plan(home, target, repos=repos, mode=mode, since=since))
 
 
@@ -174,6 +262,204 @@ class ExportResult:
     per_repo: dict[str, list[str]]          # label → "suite date" of each point sent
     new_target: bool
     known_targets: list[str]
+    notes: list[str] = field(default_factory=list)   # warnings to say with the plan
+
+
+class _Spool:
+    """What the writer gathers before the tar's first byte, kept on disk
+    (an SQLite database), never in memory: the manifest's rows in order —
+    the header, which counts the files, comes first in the tar but is known
+    last — and the files to carry, each once by checksum with the root that
+    has it.
+
+    `beside` the bundle (the disk sized for it) it is a file of its own,
+    `<bundle>.<random>.spool`, created exclusively — never another export's
+    or the user's — and only that file is removed on close. Without
+    `beside`, a private temporary database. Any error using it names it."""
+
+    def __init__(self, rows: bool, beside: Path | None = None):
+        import sqlite3
+        self.path: Path | None = None
+        self._rows = rows
+        self.rows_bytes = 0
+        self._db = None
+        self._touched = -float(FRESH_EVERY)       # the first touch is never skipped, however early the clock
+        if beside is None:
+            with self._using():
+                self._open("")                                    # "": temporary, gone on close
+            return
+        try:
+            import os
+            import tempfile
+            fd, name = tempfile.mkstemp(dir=beside.parent, prefix=f"{beside.name}.", suffix=SPOOL_SUFFIX)
+            os.close(fd)
+            self.path = Path(name)                                # ours: the only file close() removes
+            self._open(name)
+        except (sqlite3.Error, OSError) as e:
+            self.close()
+            raise _SpoolUnusable(str(e)) from e
+
+    def _open(self, where: str) -> None:
+        import sqlite3
+        self._db = sqlite3.connect(where)
+        self._db.execute("PRAGMA journal_mode=OFF")             # scratch: nothing to recover
+        self._db.execute("PRAGMA synchronous=OFF")
+        self._db.execute("CREATE TABLE rows (seq INTEGER PRIMARY KEY, line BLOB NOT NULL)")
+        self._db.execute("CREATE TABLE carry (checksum TEXT PRIMARY KEY, size INTEGER NOT NULL, "
+                         "owner INTEGER NOT NULL) WITHOUT ROWID")
+
+    def _using(self):
+        import sqlite3
+        from contextlib import contextmanager
+
+        @contextmanager
+        def guard():
+            try:
+                yield
+            except sqlite3.Error as e:
+                where = self.path if self.path is not None else f"the temporary folder ({_sqlite_tmpdir()})"
+                raise ValueError(f"couldn't use the export's working file in {where} ({e}) — "
+                                 "nothing was written; free space there and try again") from e
+        return guard()
+
+    def keep_fresh(self) -> None:
+        """Touch the spool (at most once a minute): with no journal, reading
+        never changes its mtime, and a live spool must never look like a
+        killed export's leftover (`_stale_spools`), however long the tar."""
+        import os
+        import time
+        now = time.monotonic()
+        if self.path is None or now - self._touched < FRESH_EVERY:
+            return
+        self._touched = now
+        try:
+            os.utime(self.path)
+        except OSError:  # noqa: S110 — only the stale-spool note depends on it
+            pass
+
+    def add_rows(self, rows: Iterable[tuple]) -> None:
+        import json
+        if not self._rows:
+            return
+        lines = [(json.dumps({"p": p, "c": c, **({"r": r} if r else {}), **({"s": s} if s is not None else {}),
+                              **({"k": list(k)} if k else {})}) + "\n").encode() for p, c, r, s, k in rows]
+        self.rows_bytes += sum(map(len, lines))
+        self.keep_fresh()
+        with self._using():
+            self._db.executemany("INSERT INTO rows (line) VALUES (?)", ((ln,) for ln in lines))
+            self._db.commit()
+
+    def carry(self, sizes: dict[str, int], owner: int) -> None:
+        """The first root to carry a file sends it; the last one says its size."""
+        with self._using():
+            self._db.executemany("INSERT INTO carry (checksum, size, owner) VALUES (?, ?, ?) "
+                                 "ON CONFLICT (checksum) DO UPDATE SET size = excluded.size",
+                                 ((c, s, owner) for c, s in sizes.items()))
+            self._db.commit()
+
+    def totals(self) -> tuple[int, int]:
+        with self._using():
+            n, total = self._db.execute("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM carry").fetchone()
+        return n, total
+
+    def _paged(self, sql: str, first):
+        after = first
+        while True:
+            with self._using():
+                page = self._db.execute(sql, (after,)).fetchall()
+            if not page:
+                return
+            self.keep_fresh()
+            yield from page
+            after = page[-1][0]
+
+    def lines(self) -> Iterator[bytes]:
+        for _seq, line in self._paged("SELECT seq, line FROM rows WHERE seq > ? ORDER BY seq LIMIT 1000", 0):
+            yield line
+
+    def carried(self) -> Iterator[tuple[str, int, int]]:
+        """checksum, size, owner — in checksum order."""
+        yield from self._paged("SELECT checksum, size, owner FROM carry WHERE checksum > ? "
+                               "ORDER BY checksum LIMIT 1000", "")
+
+    def close(self) -> None:
+        from mmw.core import disk_io
+        if self._db is not None:
+            self._db.close()
+            self._db = None
+        if self.path is not None:
+            try:
+                disk_io.ops.unlink(self.path, missing_ok=True)
+            except OSError:  # noqa: S110 — already closing; a stray spool is said by the next export
+                pass
+
+
+SPOOL_SUFFIX = ".spool"
+STALE_SPOOL = 24 * 3600            # seconds: an older spool beside a bundle was left by a killed export
+FRESH_EVERY = 60                   # seconds: how often a live export touches its spool
+
+
+class _SpoolUnusable(Exception):
+    """The bundle's folder can't hold an SQLite database (some FUSE or
+    network mounts can't lock one): the spool goes to the temporary folder."""
+
+
+def _sqlite_tmpdir() -> str:
+    """Where SQLite puts a temporary database (its own order on unix)."""
+    import os
+    for d in (os.environ.get("SQLITE_TMPDIR"), os.environ.get("TMPDIR"), "/var/tmp", "/usr/tmp", "/tmp"):
+        if d and os.path.isdir(d) and os.access(d, os.W_OK | os.X_OK):
+            return d
+    return "."
+
+
+def _stale_spools(final: Path) -> list[str]:
+    """Spools a killed export left beside `final` (a day old or more): said,
+    never removed — only the export that made a spool removes it."""
+    import glob
+    import time
+    old = []
+    for p in sorted(final.parent.glob(f"{glob.escape(final.name)}.*{SPOOL_SUFFIX}")):
+        try:
+            if time.time() - p.stat().st_mtime >= STALE_SPOOL:
+                old.append(f"old spool left by an earlier export: {p} — delete it")
+        except OSError:
+            continue
+    return old
+
+
+def _open_spool(final: Path | None, dry_run: bool) -> tuple[_Spool, list[str]]:
+    """Beside the bundle — the disk it goes to is sized for it — or, for
+    stdout (`final` None), a dry run or a folder that can't hold it, the
+    temporary folder."""
+    if dry_run or final is None:
+        return _Spool(rows=not dry_run), []
+    if not final.parent.is_dir():
+        raise ValueError(f"no folder {final.parent} — make it, or write the bundle elsewhere")
+    notes = _stale_spools(final)
+    try:
+        return _Spool(rows=True, beside=final), notes
+    except _SpoolUnusable as e:
+        return _Spool(rows=True), notes + [f"the bundle's folder can't hold its working spool ({e}) — using "
+                                           f"{_sqlite_tmpdir()} instead; it needs about the manifest's size there"]
+
+
+class _Joined:
+    """`head` then `lines`, read as one file: the manifest member, its size
+    known up front, streamed from the spool into the tar."""
+
+    def __init__(self, head: bytes, lines: Iterator[bytes]):
+        self._buf, self._lines = head, lines
+
+    def read(self, n: int = -1) -> bytes:
+        got, have = [self._buf], len(self._buf)
+        while (n < 0 or have < n) and (line := next(self._lines, None)) is not None:
+            got.append(line)
+            have += len(line)
+        buf = b"".join(got)
+        n = len(buf) if n < 0 else n
+        self._buf = buf[n:]
+        return buf[:n]
 
 
 def export_bundle(mset, target: str, out: str, *, repos: set[str] | None = None, mode: str = "new",
@@ -182,64 +468,67 @@ def export_bundle(mset, target: str, out: str, *, repos: set[str] | None = None,
     """Write `target`'s bundle of this mirror's points to `out` (`-`: stdout).
     The ledger is written on each root only once the tar is whole.
     `on_plan(result)`: once it is planned, before anything is written — what
-    is said is what is then written, from one plan."""
-    import json
-    import sys
+    is said is what is then written, from one plan.
 
-    from mmw.core import disk_io
-    from mmw.core.publisher.manifest import ManifestHeader, blob_member, now_stamp
-    from mmw.core.publisher.members import TarMembers
-    from mmw.site.versionref import day
+    Each root's plan is taken a repository at a time: its rows go to a spool
+    on disk and its points' files are let go before the next is asked for."""
     target = target.strip()
     if not target:
         raise ValueError("say which network it is for: --to NETWORK")
     known: list[str] = []
     for root in mset.roots:
         known += [t for t in root.export_targets() if t not in known]
-    parts = [(root, root.export_plan(target, sorted(repos) if repos else None, mode, since)) for root in mset.roots]
-    settings = next((p["settings"] for _r, p in parts if p.get("settings")), None)
-    # Every root's foreign-deployed repositories' mirror entries, whichever root's settings go.
-    extra = [m for _r, p in parts for m in p.get("extra_mirrors") or []]
+    final = None if out == "-" else Path(out).expanduser()        # one path for the spool and the tar
+    spool, notes = _open_spool(final, dry_run)
+    try:
+        return _export(mset, spool, target, out, final, known, notes, repos=repos, mode=mode, since=since,
+                       dry_run=dry_run, progress=progress, stop_event=stop_event, on_plan=on_plan)
+    finally:
+        spool.close()
+
+
+def _export(mset, spool: _Spool, target: str, out: str, final: Path | None, known: list[str], notes: list[str],
+            *, repos, mode, since, dry_run, progress, stop_event, on_plan) -> ExportResult:
+    import json
+    import sys
+    from contextlib import closing
+
+    from mmw.core import disk_io
+    from mmw.core.publisher.manifest import ManifestHeader, blob_member, now_stamp
+    from mmw.core.publisher.members import TarMembers
+    from mmw.site.versionref import day
+    settings = None
+    extra: list = []                         # every root's foreign-deployed repositories' mirror entries
+    header_points: dict = {}
+    key_paths: set[str] = set()              # the rows' keys/ paths: a root's key never repeats one
+    per_repo: dict[str, list[str]] = {}
+    skipped: list[str] = []
+    sent_rows: dict[str, list[tuple[str, str, str]]] = {}
+    for owner, root in enumerate(mset.roots):
+        keys: dict[str, str] = {}
+        key_sizes: dict[str, int] = {}
+        with closing(iter(root.export_plan_parts(target, sorted(repos) if repos else None, mode, since))) as parts:
+            for part in parts:
+                if "head" in part:
+                    settings = settings or part["head"].get("settings")
+                elif "send" in part:
+                    spool.carry(part["send"], owner)
+                elif "repo" in part:
+                    _take_repo(part.pop("repo"), spool, root.info.name, header_points, key_paths, per_repo,
+                               skipped, sent_rows, extra, keys, key_sizes, day)
+                del part                     # its points and files go before the next is asked for
+        rows = [(path, c, None, key_sizes.get(c), ()) for path, c in sorted(keys.items()) if path not in key_paths]
+        key_paths.update(r[0] for r in rows)
+        spool.add_rows(rows)
+        spool.carry({c: key_sizes.get(c, 0) for _p, c in sorted(keys.items())}, owner)
     if extra:
         data = json.loads(settings or "{}")
         mirrors = data.setdefault("mirrors", [])
         mirrors += [m for m in extra if m not in mirrors]
         settings = json.dumps(data, sort_keys=True)
-    header_points: dict = {}
-    rows: list = []
-    owner: dict[str, object] = {}            # checksum → the root that has it
-    sizes: dict[str, int] = {}
-    per_repo: dict[str, list[str]] = {}
-    skipped: list[str] = []
-    sent_rows: dict[str, list[tuple[str, str]]] = {}
-    for root, plan in parts:
-        for rx in plan["repos"]:
-            skipped += [f"{rx['label']} {s}" for s in rx["skipped"]]
-            if not rx["points"]:
-                continue
-            header_points[rx["key"]] = {"label": rx["label"], "bases": rx["bases"],
-                                        "points": [{k: v for k, v in pt.items() if k != "files"}
-                                                   for pt in rx["points"]]}
-            holders: dict[tuple[str, str], list[int]] = {}
-            for i, pt in enumerate(rx["points"]):
-                for path, c in pt["files"].items():
-                    holders.setdefault((path, c), []).append(i)
-            rows += [(p, c, rx["key"], plan["sizes"].get(c), tuple(k)) for (p, c), k in sorted(holders.items())]
-            per_repo[rx["label"]] = [f"{pt['fields'].get('Suite') or 'files'} {day(pt['date'])}"
-                                     for pt in rx["points"]]
-            sent_rows.setdefault(root.info.name, []).extend((rx["key"], pt["ident"], content_ident(pt["files"]))
-                                                           for pt in rx["points"])
-        for c in plan["send"]:
-            owner.setdefault(c, root)
-            sizes[c] = plan["sizes"].get(c, 0)
-        for path, c in sorted(plan["keys"].items()):
-            if not any(r[0] == path for r in rows):
-                rows.append((path, c, None, plan["sizes"].get(c), ()))
-            owner.setdefault(c, root)
-            sizes[c] = plan["sizes"].get(c, 0)
     points = sum(len(m["points"]) for m in header_points.values())
-    result = ExportResult(out, target, points, len(sizes), sum(sizes.values()), skipped, per_repo,
-                          target not in known, known)
+    files, total = spool.totals()
+    result = ExportResult(out, target, points, files, total, skipped, per_repo, target not in known, known, notes)
     if not points:
         why = (f"; skipped (incomplete or deleted here): {', '.join(skipped)}" if skipped else "")
         if mode == "new":
@@ -252,34 +541,66 @@ def export_bundle(mset, target: str, out: str, *, repos: set[str] | None = None,
     network = mset.network
     stamp = now_stamp()
     header = ManifestHeader(network=network, created=stamp, previous=None, full=False,
-                            file_count=len(sizes), format=3, points=header_points, settings=settings)
+                            file_count=files, format=3, points=header_points, settings=settings)
     fields = {k: v for k, v in header.__dict__.items() if v is not None or k == "previous"}
-    manifest = (json.dumps(fields, sort_keys=True) + "\n"
-                + "".join(json.dumps({"p": p, "c": c, **({"r": r} if r else {}), **({"s": s} if s is not None else {}),
-                                      **({"k": list(k)} if k else {})}) + "\n"
-                          for p, c, r, s, k in rows)).encode()
-    if out == "-":
+    head = (json.dumps(fields, sort_keys=True) + "\n").encode()
+    if final is None:
         writer = TarMembers(sys.stdout.buffer)
     else:
-        final = Path(out).expanduser()
         tmp = final.with_name(final.name + ".tmp")
         writer = TarMembers(disk_io.ops.open_file(tmp, "wb"), final_path=final, tmp_path=tmp)
+    roots = list(mset.roots)
     try:
-        writer.add_bytes(".mmw/manifest.jsonl", manifest)
-        for c in sorted(sizes):
+        writer.add_blob(".mmw/manifest.jsonl", _Joined(head, spool.lines()), len(head) + spool.rows_bytes)
+        for c, size, owner in spool.carried():
             if stop_event is not None and stop_event.is_set():
                 raise ValueError("stopped — nothing written, nothing recorded as sent")
-            with owner[c].export_blob(c) as fh:
-                writer.add_blob(blob_member(c), fh, sizes[c])
+            spool.keep_fresh()                       # a long tar: the spool still looks live
+            with roots[owner].export_blob(c) as fh:
+                writer.add_blob(blob_member(c), fh, size)
             if progress:
-                progress("file", name=blob_member(c), bytes=sizes[c])
+                progress("file", name=blob_member(c), bytes=size)
         writer.commit()
     except BaseException:
         writer.abort()
         raise
-    # Every root records it, or none does: a root that can't (an ssh drop, a
-    # lock) undoes the others' records and the tar goes, so trying again
-    # sends the same — never "nothing new" from a root that wrote its record.
+    _record(mset, target, final, sent_rows, stamp)
+    return result
+
+
+def _take_repo(rx: dict, spool: _Spool, root_name: str, header_points: dict, key_paths: set[str],
+               per_repo: dict, skipped: list[str], sent_rows: dict, extra: list, keys: dict,
+               key_sizes: dict, day) -> None:
+    """One repository of a root's plan: its rows to the spool; only what the
+    header and the ledger need (no file maps) is kept."""
+    skipped += [f"{rx['label']} {s}" for s in rx["skipped"]]
+    if not rx["points"]:
+        return
+    sizes = rx.get("sizes") or {}
+    extra += rx.get("extra_mirrors") or []
+    for path, c in (rx.get("keys") or {}).items():
+        keys[path] = c
+        if c in sizes:
+            key_sizes[c] = sizes[c]
+    header_points[rx["key"]] = {"label": rx["label"], "bases": rx["bases"],
+                                "points": [{k: v for k, v in pt.items() if k != "files"} for pt in rx["points"]]}
+    holders: dict[tuple[str, str], list[int]] = {}
+    for i, pt in enumerate(rx["points"]):
+        for path, c in pt["files"].items():
+            holders.setdefault((path, c), []).append(i)
+    rows = [(p, c, rx["key"], sizes.get(c), tuple(k)) for (p, c), k in sorted(holders.items())]
+    key_paths.update(p for p, *_ in rows if p.startswith("keys/"))
+    spool.add_rows(rows)
+    per_repo[rx["label"]] = [f"{pt['fields'].get('Suite') or 'files'} {day(pt['date'])}" for pt in rx["points"]]
+    sent_rows.setdefault(root_name, []).extend((rx["key"], pt["ident"], content_ident(pt["files"]))
+                                               for pt in rx["points"])
+
+
+def _record(mset, target: str, final: Path | None, sent_rows: dict, stamp: str) -> None:
+    """Every root records it, or none does: a root that can't (an ssh drop, a
+    lock) undoes the others' records and the tar goes, so trying again
+    sends the same — never "nothing new" from a root that wrote its record."""
+    from mmw.core import disk_io
     roots = {r.info.name: r for r in mset.roots}
     recorded = []
     try:
@@ -294,15 +615,14 @@ def export_bundle(mset, target: str, out: str, *, repos: set[str] | None = None,
                 undone.append(name)
             except Exception:  # noqa: BLE001 — said below
                 pass
-        if out != "-":
-            disk_io.ops.unlink(Path(out), missing_ok=True)
+        if final is not None:
+            disk_io.ops.unlink(final, missing_ok=True)
         stuck = sorted(set(recorded) - set(undone))
         if not isinstance(e, Exception):
             raise                                   # Ctrl-C stays Ctrl-C, after the undo
-        gone = ("so it was removed; try again" if out != "-" else
+        gone = ("so it was removed; try again" if final is not None else
                 "its records were undone: what it streamed counts as not sent, so the next export sends it again")
         raise ValueError(f"the bundle was written, but {next(n for n in sent_rows if n not in recorded)} "
                          f"couldn't record it ({e}) — {gone}"
                          + (f". {', '.join(stuck)} still record it as sent: --all sends it again" if stuck
                             else "")) from e
-    return result

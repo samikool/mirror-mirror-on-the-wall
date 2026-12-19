@@ -259,8 +259,9 @@ def _import(root, args, stdin, stdout) -> int:
 
 
 def _export_plan_lines(root, args, stdin, stdout) -> int:
-    for part in root.export_plan_lines(**_json_in(stdin)):
+    for part in root.export_plan_parts(**_json_in(stdin)):     # each line as soon as it is planned
         _emit(stdout, part)
+        del part                         # gone before the next repository is planned
     return 0
 
 
@@ -317,7 +318,7 @@ _VERBS = {
     "keep-versions": _simple(lambda r, a, i: {"keep": r.keep_setting()}),
     "history": _simple(_history),
     "export-plan-lines": _export_plan_lines,
-    "export-plan": _simple(lambda r, a, i: r.export_plan(**_json_in(i))),
+    "export-plan": _simple(lambda r, a, i: r.export_plan(**_json_in(i))),   # an older local mmw asks this
     "export-targets": _simple(lambda r, a, i: r.export_targets()),
     "record-export": _simple(lambda r, a, i: r.record_export(**_json_in(i)) or {"ok": True}),
     "forget-export": _simple(lambda r, a, i: r.forget_export(**_json_in(i)) or {"ok": True}),

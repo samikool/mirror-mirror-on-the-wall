@@ -41,6 +41,17 @@ class _UnknownVerb(Exception):
     """The far side's mmw doesn't have this verb (an older one)."""
 
 
+def _end(proc) -> None:
+    """A remote left early: ended, not waited on while it still works."""
+    import subprocess
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def _remote_error(event: dict, code: int):
     from mmw.site.apply import ApplyError
     message = event.get("message") or f"the remote mmw failed ({code})"
@@ -233,26 +244,36 @@ class SshRoot:
     def space(self):
         return _ns(self._call("space"))
 
-    def export_plan(self, target: str, repos: list[str] | None, mode: str, since: str | None) -> dict:
-        """One JSON object per line, a repository at a time; a far side whose
-        mmw predates that verb answers the one-document `export-plan`."""
-        from mmw.site.export import assemble_plan
+    def export_plan_parts(self, target: str, repos: list[str] | None, mode: str, since: str | None):
+        """The plan in pieces, each taken as its line arrives — a repository
+        at a time; a far side whose mmw predates that verb answers the
+        one-document `export-plan`, given here in the same pieces."""
+        from mmw.site.export import parts_of_plan
         ask = json.dumps({"target": target, "repos": repos, "mode": mode, "since": since}).encode()
         try:
-            return assemble_plan(self._stream("export-plan-lines", ask))
+            yield from self._stream("export-plan-lines", ask)
         except _UnknownVerb:
-            return self._call("export-plan", input=ask)
+            yield from parts_of_plan(self._call("export-plan", input=ask))
 
     def _stream(self, verb: str, ask: bytes):
+        """`verb`'s plan, a part per line as it comes, refused if damaged,
+        out of place or cut short. Left early — the reader stopped, or a
+        line refused — the remote is ended, never waited on."""
+        from mmw.site.export import check_parts
+
+        def damaged(why: str) -> ValueError:
+            return ValueError(f"couldn't read the export plan from {self.host} ({why}) — nothing was sent; try again")
         proc = ssh.popen(self.host, ssh.mmw_argv("site", "_root", verb, self.path))
         try:
             proc.stdin.write(ask)
             proc.stdin.close()
         except BrokenPipeError:
             pass
-        failure = None
-        began = False
-        try:
+        failure: dict = {}
+        began = eof = False
+
+        def lines():
+            nonlocal began, eof
             for n, raw in enumerate(proc.stdout, 1):
                 if not raw.strip():
                     continue
@@ -260,30 +281,41 @@ class SshRoot:
                     part = json.loads(raw)
                 except ValueError:
                     part = None
+                del raw                       # its bytes: not held while the next line comes
                 if not isinstance(part, dict):
-                    raise ValueError(f"couldn't read the export plan from {self.host} "
-                                     f"(line {n} isn't JSON) — nothing was sent; try again")
+                    raise damaged(f"line {n} isn't JSON")
                 if part.get("event") == "error":
-                    failure = part
+                    failure.update(part)
                     continue
-                if ("head" in part) == began or not ({"head", "repo"} & set(part)):
-                    raise ValueError(f"couldn't read the export plan from {self.host} "
-                                     f"(line {n} is out of place) — nothing was sent; try again")
                 began = True
                 yield part
+                del part                      # not held while the next line comes
+            eof = True
+
+        refused = None
+        try:
+            try:
+                for part in check_parts(lines(), damaged):
+                    yield part
+                    del part
+            except ValueError as e:
+                if not eof:
+                    raise
+                refused = e                   # it ended short: the remote may say why, below
         finally:
             proc.stdout.close()
-            proc.wait()
+            if eof:
+                proc.wait()
+            else:
+                _end(proc)
         if proc.returncode == 255:
             raise ssh.SshError(ssh.UNREACHABLE.format(host=self.host))
         if proc.returncode != 0 or failure:
-            failure = failure or {}
-            if str(failure.get("message", "")).startswith("unknown verb"):
+            if str(failure.get("message", "")).startswith("unknown verb") and not began:
                 raise _UnknownVerb(verb)
             raise _remote_error(failure, proc.returncode)
-        if not began:
-            raise ValueError(f"couldn't read the export plan from {self.host}: it ended before it began "
-                             "— nothing was sent; try again")
+        if refused is not None:
+            raise refused
 
     def export_targets(self) -> list[str]:
         return self._call("export-targets")

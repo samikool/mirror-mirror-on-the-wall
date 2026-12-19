@@ -12,7 +12,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Iterator
 
 from mmw.site.tracks import PointDraft
 
@@ -827,6 +827,46 @@ class SiteDB:
         count as not sent there — they go again, never the other way."""
         self._conn.execute("DELETE FROM exports WHERE target = ? AND stamp = ?", (target, stamp))
         self._conn.commit()
+
+    def _carry_tables(self) -> None:
+        c = self._conn
+        c.execute("CREATE TEMP TABLE IF NOT EXISTS export_going (id INTEGER PRIMARY KEY)")
+        c.execute("CREATE TEMP TABLE IF NOT EXISTS export_before (id INTEGER PRIMARY KEY)")
+
+    def carry_points(self, going: Iterable[int], before: Iterable[int]) -> None:
+        """Note one repository's part of an export: the points `going`, and
+        those that went `before` (their files don't go again). Kept in this
+        connection's temporary tables, committed at once — never a long
+        transaction holding the database while the export streams."""
+        self._carry_tables()
+        c = self._conn
+        c.executemany("INSERT OR IGNORE INTO temp.export_going (id) VALUES (?)", ((i,) for i in going))
+        c.executemany("INSERT OR IGNORE INTO temp.export_before (id) VALUES (?)", ((i,) for i in before))
+        c.commit()
+
+    def carried(self, chunk: int = 5000) -> Iterator[dict[str, int]]:
+        """checksum → size of every file of the noted going points less the
+        files of the points that went before, in checksum order, `chunk` at
+        a time; then the notes are forgotten. Worked out by the database, so
+        no set of every file is held here."""
+        self._carry_tables()
+        c = self._conn
+        c.execute("CREATE TEMP TABLE IF NOT EXISTS export_carry "
+                  "(checksum TEXT PRIMARY KEY, size INTEGER NOT NULL) WITHOUT ROWID")
+        c.execute("DELETE FROM temp.export_carry")
+        c.execute("INSERT OR IGNORE INTO temp.export_carry (checksum, size) "
+                  "SELECT b.checksum, b.size FROM point_files f JOIN blobs b ON b.id = f.blob "
+                  "WHERE f.point IN (SELECT id FROM temp.export_going) AND f.blob NOT IN "
+                  "(SELECT g.blob FROM point_files g WHERE g.point IN (SELECT id FROM temp.export_before))")
+        c.commit()
+        after = ""
+        while rows := c.execute("SELECT checksum, size FROM temp.export_carry WHERE checksum > ? "
+                                "ORDER BY checksum LIMIT ?", (after, chunk)).fetchall():
+            yield dict(rows)
+            after = rows[-1][0]
+        for table in ("export_going", "export_before", "export_carry"):
+            c.execute(f"DELETE FROM temp.{table}")
+        c.commit()
 
     def export_targets(self) -> list[str]:
         """Every network this site has sent to, the latest first."""

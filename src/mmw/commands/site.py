@@ -987,6 +987,8 @@ def bundle(to: str, out: str, repos: list[str] | None, since: str | None, all_: 
                 say(f"  {label}  {', '.join(points)}")
             for s in plan.skipped:
                 say(f"  skipped: {s}")
+            for note in plan.notes:
+                eprint(f"warning: {note}")
         # One plan: what is said is what is written.
         export_bundle(mset, to, out, repos=set(repos) if repos else None, mode=mode, since=since,
                       dry_run=dry_run, on_plan=summary)

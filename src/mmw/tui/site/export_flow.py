@@ -196,6 +196,7 @@ class ExportRun(RunView):
         from textual.markup import escape
         self.query_one("#run-done", Static).update(
             f"[b $success]✓ wrote {escape(result.out)} — {result.points} point(s) for {escape(result.target)}[/]\n"
-            f"next time, only newer points are sent to {escape(result.target)}")
+            f"next time, only newer points are sent to {escape(result.target)}"
+            + "".join(f"\n[$warning]⚠ {escape(note)}[/]" for note in result.notes))
         self.set_status("")
         self._finish()

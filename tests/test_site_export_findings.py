@@ -63,7 +63,7 @@ def test_a_format2_manifest_only_row_outside_the_root_is_refused(env, tmp_path):
 def test_an_incremental_export_says_every_size(site):  # noqa: F811
     from mmw.site.export import root_export_plan
     home, _store = site
-    first = plan_root_export(home, "elm", repos=None, mode="new", since=None)
+    first = list(plan_root_export(home, "elm", repos=None, mode="new", since=None))
     with SiteDB(home) as db:
         db.record_export("elm", [(KEY, p.ident, files) for rx in first for _t, p, files in rx.points
                                  if p.date < "20261103"], "20261115T000000Z")
@@ -87,13 +87,13 @@ def test_a_point_widened_after_export_goes_again(site):  # noqa: F811
     with SiteDB(home) as db:
         import_rows(db, store, KEY, "debian", [r.base], narrow, {c: len(b) for c, b in r.blobs.items()},
                     "20261109T120000Z", None, set())
-    first = plan_root_export(home, "elm", repos=None, mode="new", since=None)
+    first = list(plan_root_export(home, "elm", repos=None, mode="new", since=None))
     with SiteDB(home) as db:
         db.record_export("elm", [(KEY, p.ident, files) for rx in first for _t, p, files in rx.points],
                          "20261115T000000Z")
         import_rows(db, store, KEY, "debian", [r.base], r.rows, {c: len(b) for c, b in r.blobs.items()},
                     "20261110T120000Z", None, set())                      # the same Release, widened
-    again = plan_root_export(home, "elm", repos=None, mode="new", since=None)
+    again = list(plan_root_export(home, "elm", repos=None, mode="new", since=None))
     ((_t, p, files),) = [pt for rx in again for pt in rx.points]
     assert "ex.org/debian/pool/q2.deb" in files
     from mmw.site.export import export_blobs

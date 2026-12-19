@@ -189,3 +189,56 @@ def test_lag_over_ssh(hosts, tmp_path):  # noqa: F811
     assert far.lag_setting() == "7d" and load_site(read_root(str(r2)).home).lag == "7d"
     with pytest.raises(ValueError, match="has no suite"):          # the far side's own answer, relayed
         far.set_track_lag(st.repo, "bookworm", "none")
+
+
+# ── a move's follow-up lines and incomplete points, over ssh ─────────────────
+
+def _held_point(root, key, *, wrong_release=False):
+    """A held point in `key`'s new `sid` track at `root`: its InRelease blob is
+    not in the store (a pending Release), or — `wrong_release` — its Release
+    is a blob that isn't the one its ident names."""
+    from mmw.site.tracks import PointDraft
+    with SiteDB(read_root(str(root)).home) as db:
+        base = db.repo_state(key).bases[0]
+        track = f"{base}/dists/sid"
+        tid = db.ensure_track(key, track, {"Suite": "sid"})
+        if wrong_release:
+            release = next(iter(db.network_files().values()))      # any blob already stored
+            files, ident = {f"{track}/Release": release}, "release:" + "ab" * 32
+        else:
+            files, ident = {f"{track}/InRelease": "e" * 64}, "release:" + "cd" * 32
+        pid, _ = db.import_point(tid, PointDraft(track, ident, "20261101T000000Z", {"Suite": "sid"}, files),
+                                 db.blob_sizes(files.values()) or {c: 1 for c in files.values()},
+                                 "20261101T000000Z", None)
+        db.set_meta(f"release-unchecked:{tid}:{ident}", "1")
+        return ident
+
+
+def test_an_incomplete_point_moves_off_an_ssh_root(hosts, tmp_path):  # noqa: F811
+    from mmw.site.timeline import UNCHECKED
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    _root, key = ops.on_repo(open_set(), "b")
+    ident = _held_point(r2, key)
+    result = ops.move_repo(open_set(), "b", "r1")
+    (note,) = [n for n in result.notes if "moved incomplete" in n]
+    assert note.endswith("2026-11-01: moved incomplete — 1 file(s) not in r2's store") and "sid" in note
+    with SiteDB(read_root(str(r1)).home) as db:
+        (p,) = [p for t in db.tracks(key) for p in db.points(t.id, stubs=True) if p.ident == ident]
+        assert p.held and list(db.metas(UNCHECKED)) == [f"{UNCHECKED}{p.track}:{p.ident}"]
+
+
+def test_a_move_into_an_ssh_root_brings_back_the_follow_ups_lines(hosts, tmp_path):  # noqa: F811
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    _root, key = ops.on_repo(open_set(), "a")
+    _held_point(r1, key, wrong_release=True)
+    result = ops.move_repo(open_set(), "a", "r2")
+    assert any("its Release isn't the one it was recorded with" in n for n in result.notes), result.notes
+    assert "farhost" in (tmp_path / "ssh.log").read_text()
+
+
+def test_an_older_far_side_move_in_reply_has_no_lines(hosts, tmp_path, monkeypatch):  # noqa: F811
+    from mmw.site import sshroot
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    root = next(r for r in open_set().roots if r.info.name == "r2")
+    monkeypatch.setattr(sshroot.SshRoot, "_call", lambda self, *a, **k: {"changed": True})
+    assert root.move_in("k", {}) == (True, [])

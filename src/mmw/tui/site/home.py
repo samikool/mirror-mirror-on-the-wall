@@ -1306,7 +1306,7 @@ class MoveRun(RunView):
         # until the old root's is, that one keeps serving its copy.
         lines.append(f"[b $warning]! recreate nginx in {_esc(self._from)} and {_esc(self._to)}, "
                      "then tidy (t) clears the old copy[/]")
-        lines += [f"[b $warning]! {_esc(n)}[/]" for n in result.tls_notes]
+        lines += [f"[b $warning]! {_esc(n)}[/]" for n in result.notes + result.tls_notes]
         self.query_one("#run-done", Static).update("\n".join(lines))
         self.set_status("")
         self._finish()

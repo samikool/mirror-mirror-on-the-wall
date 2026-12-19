@@ -388,8 +388,9 @@ class SshRoot:
     def move_out_info(self, key: str) -> dict:
         return self._call("move-out-info", key)
 
-    def move_in(self, key: str, info: dict) -> bool:
-        return self._call("move-in", key, input=json.dumps(info).encode())["changed"]
+    def move_in(self, key: str, info: dict) -> tuple[bool, list[str]]:
+        got = self._call("move-in", key, input=json.dumps(info).encode())
+        return got["changed"], got.get("lines", [])          # an older far side says no lines
 
     def move_out_finish(self, key: str, to: str, info: dict) -> bool:
         return self._call("move-out-finish", key, to, input=json.dumps(info).encode())["changed"]

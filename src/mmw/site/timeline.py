@@ -95,8 +95,7 @@ def import_rows(db, store, repo: str, label: str, bases: list[str], rows: dict[s
         raise
     for pid in here:                     # its files had landed: marked only now the import is in
         db.set_complete(pid, True)
-    upgrade_placeholders(db, store, repo)
-    lines = check_pending_releases(db, store, repo)
+    lines = follow_up(db, store, repo)
     if said is not None:
         said.extend(lines)
     return out
@@ -155,11 +154,27 @@ def _named(store, draft):
     return replace(draft, ident=ident, date=date, fields=fields or draft.fields, warnings=warnings)
 
 
-def upgrade_placeholders(db, store, repo: str) -> int:
+def point_phrase(label: str, suite: str, date: str) -> str:
+    """How a line names a point: "Debian bookworm 2026-11-01"."""
+    from mmw.site.versionref import day
+    return f"{label} {suite} {day(date)}"
+
+
+def track_suite(track) -> str:
+    return track.suite or track.codename or track.name.rsplit("/", 1)[-1]
+
+
+def _point_said(db, repo: str, track, date: str) -> str:
+    state = db.repo_state(repo)
+    return point_phrase(state.label if state else repo, track_suite(track), date)
+
+
+def upgrade_placeholders(db, store, repo: str, said: list[str] | None = None) -> int:
     """Name each of the repository's placeholder points whose InRelease is
     now in the store by its real Release (dated by it, its track described
-    by it) — joining that Release's point when the track has it. How many
-    were renamed."""
+    by it) — joining that Release's point when the track has it (a path the
+    two hold differently stays as the Release's point has it: said in
+    `said`). How many were renamed."""
     n = 0
     for t in db.tracks(repo):
         for p in db.points(t.id, stubs=True):
@@ -167,9 +182,30 @@ def upgrade_placeholders(db, store, repo: str) -> int:
             if blob is not None and store.has(blob):
                 ident, date, fields, _ = _release_of(store, blob, p.date)
                 db.ensure_track(repo, t.name, fields, commit=False)
-                db.reident_point(p.id, ident, date=date)
+                clashes: list[str] = []
+                db.reident_point(p.id, ident, date=date, clashes=clashes)
                 n += 1
+                if said is not None:
+                    said.extend(f"{_point_said(db, repo, t, date)}: {path} differs between its placeholder and "
+                                "the Release's point it joined — kept this mirror's copy" for path in clashes)
     return n
+
+
+def follow_up(db, store, repo: str) -> list[str]:
+    """After an import has committed: name the placeholders now readable and
+    check the Releases now checkable. Lines to say; a failure here is a
+    warning line, never a failed import (it runs again with the next one)."""
+    lines: list[str] = []
+    for step in (lambda: upgrade_placeholders(db, store, repo, lines),
+                 lambda: lines.extend(check_pending_releases(db, store, repo))):
+        try:
+            step()
+        except Exception as e:                    # noqa: BLE001 — the import is in; this is a follow-up
+            db.rollback()
+            state = db.repo_state(repo)
+            lines.append(f"{state.label if state else repo}: could not finish checking its Releases "
+                         f"({type(e).__name__}: {e}) — it is tried again with the next import")
+    return lines
 
 
 UNCHECKED = "release-unchecked:"     # meta key prefix; + f"{track id}:{ident}"
@@ -184,9 +220,8 @@ def check_pending_releases(db, store, repo: str) -> list[str]:
     marked = db.metas(UNCHECKED)
     if not marked:
         return []
-    state = db.repo_state(repo)
-    label = state.label if state else repo
     lines: list[str] = []
+    cleared: list[str] = []
     for t in db.tracks(repo):
         for p in db.points(t.id, stubs=True):
             key = f"{UNCHECKED}{p.track}:{p.ident}"
@@ -198,13 +233,12 @@ def check_pending_releases(db, store, repo: str) -> list[str]:
                 continue                          # its InRelease still isn't here
             if ok is False:
                 db.mark_unmatched(p, {f"{t.name}/InRelease": p.ident}, commit=False)
-                lines.append(f"{label} {t.suite or t.codename or t.name.rsplit('/', 1)[-1]} "
-                             f"{p.date[:4]}-{p.date[4:6]}-{p.date[6:8]}: its Release isn't the one it was "
+                lines.append(f"{_point_said(db, repo, t, p.date)}: its Release isn't the one it was "
                              "recorded with — marked: its recorded Release and its InRelease disagree; delete "
                              "that point here (mmw site delete) and bring it again (a bundle with that point, "
                              "or adopt a good copy)")
-            db.delete_meta(key)
-    db.commit()
+            cleared.append(key)
+    db.delete_metas(cleared)
     return lines
 
 
@@ -250,8 +284,7 @@ def import_points(db, store, repo: str, label: str, bases: list[str], points, si
         db.set_complete(pid, True)
     for key in unchecked:
         db.set_meta(key, "1")
-    upgrade_placeholders(db, store, repo)
-    lines = check_pending_releases(db, store, repo)
+    lines = follow_up(db, store, repo)
     if said is not None:
         said.extend(lines)
     return out

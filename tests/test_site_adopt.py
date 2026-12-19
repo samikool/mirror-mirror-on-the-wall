@@ -602,3 +602,82 @@ def test_adopt_says_when_a_pending_release_turns_out_wrong(site, tmp_path):
     assert any("its Release isn't the one it was recorded with" in line for line in r.lines)
     with SiteDB(home) as db:
         assert db.metas(UNCHECKED) == {}
+
+
+def test_adopting_a_good_copy_refills_a_wrong_inrelease_stub(site, tmp_path):
+    import io
+
+    from mmw.site import ops
+    from mmw.site.home import load_site
+    from mmw.site.roots import Roots
+    from mmw.site.timeline import UNCHECKED, check_pending_releases, import_points
+    from mmw.site.tracks import PointDraft
+    home, root = site
+    good = make_tree(tmp_path / "good", day=1)
+    other = make_tree(tmp_path / "other", day=2)
+    for tree in (good, other):                                  # unsigned, but each its own blob
+        (tree / "dists/bookworm/InRelease").write_bytes((tree / "dists/bookworm/Release").read_bytes())
+    (good_tree,) = find_trees(good)
+    ident = good_tree.tracks[0].ident
+    wrong = (other / "dists/bookworm/InRelease").read_bytes()
+    cs = hashlib.sha256(wrong).hexdigest()
+    track = f"{BASE}/dists/bookworm"
+    roots = Roots(load_site(home))
+    store = roots.store(roots.primary)
+    with SiteDB(home) as db:
+        draft = PointDraft(track, ident, "20261101T000000Z", {"Suite": "stable", "Codename": "bookworm"},
+                           {f"{track}/InRelease": cs})
+        import_points(db, store, "R", "Debian", [BASE], [(draft, "20261101T000000Z", None)], {cs: 1}, set())
+        assert len(db.metas(UNCHECKED)) == 1
+        store.add_stream(io.BytesIO(wrong))
+        (line,) = check_pending_releases(db, store, "R")
+        assert "its Release isn't the one it was recorded with" in line
+    ops.delete_point(home, "R", "2026-11-01", force=True)
+    with SiteDB(home) as db:
+        assert db.metas("unmatched:")                          # the stub keeps its mark
+    r = _adopt(home, good, repo="R")
+    assert not r.refused
+    with SiteDB(home) as db:
+        (t,) = [t for t in db.tracks("R") if t.name == track]
+        (p,) = db.points(t.id)
+        assert p.ident == ident and p.held and db.unmatched(p) == {}
+        assert db.point_files(p.id)[f"{track}/InRelease"] == hashlib.sha256(
+            (good / "dists/bookworm/InRelease").read_bytes()).hexdigest()
+    assert ops.marks(home, "R") == []
+
+
+def test_dropping_a_repository_clears_its_changes_cache(site, tmp_path):
+    home, _root = site
+    r, tid, _path, _promised = _damaged(home, tmp_path)
+    with SiteDB(home) as db:
+        pid = db.points(tid)[0].id
+        for key in (f"changes:{pid}:900", f"changes:900:{pid}", "changes:900:901"):
+            db.set_meta(key, "[]")
+        db.drop_repo(r.repo)
+        assert set(db.metas("changes:")) == {"changes:900:901"}
+
+
+def test_a_short_stamp_is_said_as_it_is_not_garbled():
+    """Dates are said by one helper: a stamp too short to cut into
+    year-month-day stays whole, and a full one is cut as before."""
+    from mmw.site.adopt import AdoptResult
+    from mmw.site.provider_tree import take_outcomes
+    from mmw.site.timeline import TrackOutcome
+
+    def said(date):
+        result = AdoptResult.__new__(AdoptResult)
+        result.lines, result.refused, result.differs = [], {}, {}
+        db = type("Db", (), {"point": staticmethod(lambda pid: None),
+                             "mark_unmatched": staticmethod(lambda *a, **k: None),
+                             "unmatched": staticmethod(lambda p: {})})()
+        take_outcomes(db, "pypi", [TrackOutcome("t", "s", 1, date, "new", 0, "")], {}, result)
+        return result.lines
+    assert said("2026")[0].split("  ")[2].startswith("2026 ") and "--" not in said("2026")[0]
+    assert "2026-11-01 " in said("20261101T000000Z")[0]
+
+
+def test_a_short_stamp_is_said_whole_by_the_apply_and_move_helpers():
+    from mmw.commands.site import _day_time
+    from mmw.site.apply import _day
+    assert _day("2026") == "2026" and _day("20261101T000000Z") == "2026-11-01"
+    assert _day_time("2026") == "2026" and _day_time("20261101T123456Z") == "2026-11-01 12:34"

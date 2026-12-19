@@ -151,6 +151,7 @@ def take_outcomes(db, repo: str, outcomes, promised: dict[str, str], result: Ado
     """What importing `repo`'s point came to, into `result`: a conflict
     refused, missing files incomplete, and each path held with another
     checksum than `promised` marked on the point."""
+    from mmw.site.versionref import day
     label = PROVIDER_LABELS[repo]
     for o in outcomes:
         if o.status == "conflict":
@@ -167,7 +168,7 @@ def take_outcomes(db, repo: str, outcomes, promised: dict[str, str], result: Ado
             marked = len(set(db.unmatched(point)) - before)
             if marked:
                 result.differs[repo] = marked
-        result.lines.append(f"  {label}  {o.date[:4]}-{o.date[4:6]}-{o.date[6:8]} "
+        result.lines.append(f"  {label}  {day(o.date)} "
                             f"{'stored, incomplete' if o.status == 'incomplete' or o.missing else o.status}")
 
 

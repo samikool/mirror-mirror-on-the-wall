@@ -206,3 +206,78 @@ def test_a_later_bundle_triggers_the_check(env, tmp_path):  # noqa: F811
     with SiteDB(home) as db:
         assert db.metas(UNCHECKED) == {}
     assert not [x for x in res.lines if "isn't the one it was recorded with" in x]
+
+
+def _wrong_pending(env, tmp_path):  # noqa: F811
+    """A point recorded under another Release's ident (its InRelease not yet
+    here); the bundle bringing that InRelease is returned, unapplied."""
+    cfg, net, md, home = env
+    a = _key(cfg, "a")
+    _apply(home, _bundle(cfg, net, md, tmp_path / "b1", from_ref=None))
+    base = "example.com/a"
+    r = Repo(base)
+    r.deb("x.deb")
+    r.suite("stable", DAYS[2], ["x.deb"], flat=True, release=False)
+    elsewhere = Repo(base)
+    elsewhere.deb("x.deb")
+    elsewhere.suite("stable", DAYS[3], ["x.deb"], flat=True, release=False)
+    (d,) = split_tracks(r.rows, [base], r.read, "20261102T000000Z")
+    (other,) = split_tracks(elsewhere.rows, [base], elsewhere.read, "20261102T000000Z")
+    assert other.ident != d.ident
+    wrong = d.__class__(d.track, other.ident, d.date, d.fields, d.files)
+    ir = r.rows[f"{base}/InRelease"]
+    apply_bundle(home, write_format3(tmp_path / "f1.tar", net.name,
+                                     {a: ("a", [base], [(wrong, "20261102T120000Z", None)])},
+                                     {c: b for c, b in r.blobs.items() if c != ir}, created="20261116T000000Z"),
+                 say=lambda *x: None)
+    with SiteDB(home) as db:
+        assert len(db.metas(UNCHECKED)) == 1
+    # The Release as it really is arrives with its InRelease: the recorded one is found out.
+    return write_format3(tmp_path / "f2.tar", net.name, {a: ("a", [base], [(d, "20261102T130000Z", None)])},
+                         {ir: r.blobs[ir]}, created="20261117T000000Z")
+
+
+WRONG_LINE = "its Release isn't the one it was recorded with"
+
+
+def test_a_wrong_inrelease_reaches_apply_lines(env, tmp_path):  # noqa: F811
+    cfg, net, md, home = env
+    res = apply_bundle(home, _wrong_pending(env, tmp_path), say=lambda *x: None)
+    assert any(WRONG_LINE in x for x in res.lines), res.lines
+    with SiteDB(home) as db:
+        assert db.metas(UNCHECKED) == {}
+
+
+def test_a_wrong_inrelease_reaches_the_cli_output(env, tmp_path):  # noqa: F811
+    from typer.testing import CliRunner
+
+    from mmw import cli
+    cfg, net, md, home = env
+    path = _wrong_pending(env, tmp_path)
+    r = CliRunner().invoke(cli.app, ["site", "apply", str(path), "--root", f"*={tmp_path / 'srv'}"])
+    assert r.exit_code == 0, r.output
+    assert WRONG_LINE in r.output and "mmw site delete" in r.output
+
+
+def test_a_wrong_inrelease_reaches_the_tui_apply_result(env, tmp_path, monkeypatch):  # noqa: F811
+    import asyncio
+
+    from mmw.tui.site.app import SiteApp
+    from mmw.tui.site.apply_flow import ApplyChoice, ApplyRun
+    from waiting import until
+    cfg, net, md, home = env
+    from mmw.site import recents
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    recents.remember(str(tmp_path / "srv"))
+    path = _wrong_pending(env, tmp_path)
+
+    async def go():
+        app = SiteApp(open_set())
+        async with app.run_test(size=(160, 50)) as pilot:
+            await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage")
+            page = ApplyRun(ApplyChoice(str(path), frozenset(), 1, ()))
+            app.start_job(page)
+            await until(pilot, lambda: page.finished, timeout=20)
+            text = " ".join(str(page.query_one("#run-done").render()).split())
+            assert WRONG_LINE in text
+    asyncio.run(go())

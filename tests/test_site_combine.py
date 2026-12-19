@@ -270,3 +270,24 @@ def test_a_point_that_gains_a_slice_says_it(two_slices):
         assert status == "widened"
         said = notes(db, repo)
     assert "amd64,arm64" in said[newest.id]
+
+
+def test_combine_says_a_pending_release_check_it_settles(two_slices):
+    """Storing the combined point runs the repository's pending Release
+    checks: a wrong one is said in the combine's own lines."""
+    from mmw.site.tracks import PointDraft
+    from mmw.site.timeline import UNCHECKED
+    home, _root, repo, _k = two_slices
+    t, pts = _points(home, repo)
+    with SiteDB(home) as db:
+        release = db.point_files(pts[0].id)[f"{t.name}/Release"]
+        sid = f"{BASE}/dists/sid"
+        tid = db.ensure_track(repo, sid, {"Suite": "sid"})
+        pid, _ = db.import_point(tid, PointDraft(sid, "release:" + "ab" * 32, "20261101T000000Z", {},
+                                                 {f"{sid}/Release": release}),
+                                 db.blob_sizes({release}), "20261101T000000Z", None)
+        db.set_meta(f"{UNCHECKED}{tid}:release:{'ab' * 32}", "1")
+    r = combine(home, repo, "bookworm", ["2026-11-01", "2026-11-02"], "site")
+    assert any("Debian sid 2026-11-01: its Release isn't the one it was recorded with" in ln for ln in r.lines)
+    with SiteDB(home) as db:
+        assert db.metas(UNCHECKED) == {} and db.point(pid) is not None

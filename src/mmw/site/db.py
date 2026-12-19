@@ -249,7 +249,8 @@ class SiteDB:
         found = self.version(repo, number)
         if found is not None:
             if found.digest != digest:
-                raise ValueError(f"{label} as of {found.stamp[:4]}-{found.stamp[4:6]}-{found.stamp[6:8]} in the destination root "
+                from mmw.site.versionref import day
+                raise ValueError(f"{label} as of {day(found.stamp)} in the destination root "
                                  f"({self.home.parent.parent}) differs from the one being moved in — it already "
                                  "holds another version under that date, and nothing was switched (what was copied stays); "
                                  "mmw site verify --points on the destination root shows whether its copy is damaged "
@@ -565,19 +566,22 @@ class SiteDB:
         return pid, status
 
     def reident_point(self, point_id: int, ident: str, *, date: str | None = None,
-                      commit: bool = True) -> int:
+                      commit: bool = True, clashes: list[str] | None = None) -> int:
         """Name a point `ident` (its marks go with it; dated `date` when
         given — that Release's Date:). When its track already
         has a point of `ident`, the point joins that one as a second recording
         of it would (`import_point`; a stub's files are not here, so a held
         point takes none of them), dated by the older arrival, named, pinned
-        and served in its place. That point's id, else `point_id`."""
+        and served in its place. That point's id, else `point_id`. A path the
+        two have with different checksums stays as that point has it; each is
+        appended to `clashes`."""
         c = self._conn
         point = self.point(point_id)
         if point is None or point.ident == ident:
             return point_id
         into = self.point_by_ident(point.track, ident)
-        old_keys = {kind: f"{kind}:{point.track}:{point.ident}" for kind in ("unmatched", "unverified", "release-unchecked")}
+        old_keys = {kind: f"{kind}:{point.track}:{point.ident}"
+                    for kind in ("unmatched", "unverified", "release-unchecked")}
         try:
             if into is None:
                 c.execute("UPDATE points SET ident = ?, date = COALESCE(?, date) WHERE id = ?",
@@ -588,8 +592,10 @@ class SiteDB:
                 files = self.point_files(point_id)
                 if point.held or not into.held:
                     draft = PointDraft(point.track, ident, into.date, {}, files)
-                    self.import_point(point.track, draft, self.blob_sizes(files.values()), into.stamp,
-                                      None, commit=False)
+                    _, status = self.import_point(point.track, draft, self.blob_sizes(files.values()), into.stamp,
+                                                  None, commit=False)
+                    if status.startswith("kept:") and clashes is not None:
+                        clashes.append(status.split(":", 1)[1])
                     if not point.held:          # two stubs stay one stub
                         c.execute("UPDATE points SET held = 0 WHERE id = ?", (into.id,))
                 c.execute("UPDATE points SET stamp = MIN(stamp, ?), snap_label = COALESCE(snap_label, ?) "
@@ -921,6 +927,11 @@ class SiteDB:
 
     def delete_meta(self, key: str) -> None:
         self._conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+        self._conn.commit()
+
+    def delete_metas(self, keys) -> None:
+        """Delete several meta keys in one commit."""
+        self._conn.executemany("DELETE FROM meta WHERE key = ?", [(k,) for k in keys])
         self._conn.commit()
 
     def set_meta(self, key: str, value: str) -> None:

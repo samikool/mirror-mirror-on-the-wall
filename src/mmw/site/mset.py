@@ -304,7 +304,7 @@ class LocalRoot:
         from mmw.site import ops
         return ops.move_out_info(self.home, key)
 
-    def move_in(self, key: str, info: dict) -> bool:
+    def move_in(self, key: str, info: dict) -> tuple[bool, list[str]]:
         from mmw.site import ops
         return ops.move_in(self.home, key, info)
 

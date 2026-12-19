@@ -612,3 +612,36 @@ def test_another_networks_new_repository_is_offered_unticked(two_mirrors, tmp_pa
         app.screen.query_one("#btn-deploy-go").press()
         await until(pilot, lambda: _name(app) == "PlacePage")
     _run(open_set([str(r1)]), check)
+
+
+def test_move_shows_what_moved_incomplete(two_mirrors, tmp_path):  # noqa: F811
+    from textual.widgets import DataTable, Select
+    from mmw.site import ops
+    from mmw.site.db import SiteDB
+    from mmw.site.tracks import PointDraft
+    from test_site_set_ops import _one_hostname_two_roots
+    _one_hostname_two_roots(two_mirrors, tmp_path)
+    root, key = ops.on_repo(open_set(), "a")
+    with SiteDB(root.home) as db:
+        track = f"{db.repo_state(key).bases[0]}/dists/sid"
+        tid = db.ensure_track(key, track, {"Suite": "sid"})
+        db.import_point(tid, PointDraft(track, "release:" + "cd" * 32, "20261101T000000Z", {"Suite": "sid"},
+                                        {f"{track}/InRelease": "e" * 64}), {"e" * 64: 1}, "20261101T000000Z", None)
+
+    async def check(app, pilot):
+        await until(pilot, lambda: _name(app) == "SiteHomePage")
+        t = app.screen.query_one("#site-repos", DataTable)
+        await until(pilot, lambda: t.row_count == 2)
+        mirror = await to_section(pilot, app, "mirror")
+        await until(pilot, lambda: len(mirror._states) == 2)
+        mirror._move(mirror._states[0].repo)
+        await until(pilot, lambda: _name(app) == "MoveRootPage" and app.screen.query("#move-root"))
+        app.screen.query_one("#move-root", Select).value = "r2"
+        app.screen.query_one("#btn-move-go").press()
+        await until(pilot, lambda: _name(app) == "ConfirmDialog" and app.screen.query("#confirm"))
+        app.screen.query_one("#confirm").press()
+        await until(pilot, lambda: job_named(app, "MoveRun") and job_view(app).query("#run-done"))
+        page = job_view(app)
+        await shows(pilot, lambda: page.query_one("#run-done").render(),
+                    "sid 2026-11-01: moved incomplete", "1 file(s) not in r1's store")
+    _run(open_set(), check)

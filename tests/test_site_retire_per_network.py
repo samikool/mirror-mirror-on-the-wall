@@ -210,3 +210,166 @@ def test_move_keeps_a_pending_release_check(site, tmp_path):
         (p,) = [p for t in db.tracks(REPO) for p in db.points(t.id, stubs=True)
                 if p.ident == draft.ident]
         assert list(db.metas(UNCHECKED)) == [f"{UNCHECKED}{p.track}:{p.ident}"]
+
+
+def test_a_held_pending_point_moves_incomplete_and_says_so(site, tmp_path):
+    """A held point whose InRelease never arrived has a blob this root lacks:
+    the move carries it incomplete, with its mark, and says so."""
+    from mmw.site.home import load_site
+    from mmw.site.roots import Roots
+    from mmw.site.timeline import UNCHECKED, import_points
+    from mmw.site.tracks import PointDraft
+    home, _root = site
+    _apply(site, tmp_path, "oak", 1, "bookworm")
+    track = f"{BASE}/dists/sid"
+    draft = PointDraft(track, "release:" + "cd" * 32, "20261101T000000Z", {"Suite": "sid"},
+                       {f"{track}/InRelease": "e" * 64})
+    roots = Roots(load_site(home))
+    with SiteDB(home) as db:
+        (o,) = import_points(db, roots.store(roots.primary), REPO, "Debian", [BASE],
+                             [(draft, "20261101T000000Z", None)], {"e" * 64: 1}, set())
+        assert db.point(o.point).held and len(db.metas(UNCHECKED)) == 1
+    other = tmp_path / "other"
+    ops.add_root(open_set(), str(other))
+    assert ops.move_preview(open_set(), REPO, "other").copies >= 0
+    result = ops.move_repo(open_set(), REPO, "other")
+    assert any("Debian sid 2026-11-01: moved incomplete — 1 file(s) not in main's store" in n
+               for n in result.notes)
+    with SiteDB(other / ".mmw" / "site") as db:
+        (p,) = [p for t in db.tracks(REPO) for p in db.points(t.id, stubs=True) if p.ident == draft.ident]
+        assert p.held and db.point_files(p.id) == draft.files
+        assert list(db.metas(UNCHECKED)) == [f"{UNCHECKED}{p.track}:{p.ident}"]
+
+
+def test_a_move_names_a_placeholder_its_inrelease_can_settle(site, tmp_path):
+    """The move runs the follow-ups on the destination: a placeholder whose
+    InRelease came along is named by its Release there."""
+    import hashlib
+    from mmw.site.home import load_site
+    from mmw.site.roots import Roots
+    from mmw.site.tracks import PLACEHOLDER_PREFIX, PointDraft, release_ident
+    home, _root = site
+    _apply(site, tmp_path, "oak", 1, "bookworm")
+    data = b"Origin: Debian\nSuite: sid\nCodename: sid\nDate: 02 Nov 2026 00:00:00 UTC\n"
+    cs = hashlib.sha256(data).hexdigest()
+    roots = Roots(load_site(home))
+    roots.store(roots.primary).add_stream(io.BytesIO(data))
+    track = f"{BASE}/dists/sid"
+    with SiteDB(home) as db:
+        tid = db.ensure_track(REPO, track, {"Suite": "sid"})
+        db.import_point(tid, PointDraft(track, PLACEHOLDER_PREFIX + cs, "20261102T000000Z", {"Suite": "sid"},
+                                        {f"{track}/InRelease": cs}), {cs: len(data)}, "20261102T000000Z", None)
+    other = tmp_path / "other"
+    ops.add_root(open_set(), str(other))
+    ops.move_repo(open_set(), REPO, "other")
+    with SiteDB(other / ".mmw" / "site") as db:
+        idents = {p.ident for t in db.tracks(REPO) for p in db.points(t.id, stubs=True)}
+    assert release_ident(None, data) in idents
+    assert not any(i.startswith(PLACEHOLDER_PREFIX) for i in idents)
+
+
+def _settleable(site, tmp_path):
+    """A served placeholder whose InRelease is in the store, beside a point
+    already named by that Release: a move settles one into the other."""
+    import hashlib
+    from mmw.site.home import load_site
+    from mmw.site.roots import Roots
+    from mmw.site.tracks import PLACEHOLDER_PREFIX, PointDraft, release_ident
+    home, _root = site
+    _apply(site, tmp_path, "oak", 1, "bookworm")
+    data = b"Origin: Debian\nSuite: sid\nCodename: sid\nDate: 02 Nov 2026 00:00:00 UTC\n"
+    cs = hashlib.sha256(data).hexdigest()
+    roots = Roots(load_site(home))
+    roots.store(roots.primary).add_stream(io.BytesIO(data))
+    track = f"{BASE}/dists/sid"
+    with SiteDB(home) as db:
+        tid = db.ensure_track(REPO, track, {"Suite": "sid"})
+        files = {f"{track}/InRelease": cs}
+        real, _ = db.import_point(tid, PointDraft(track, release_ident(None, data), "20261102T000000Z",
+                                                  {"Suite": "sid"}, files), {cs: len(data)}, "20261102T000000Z", None)
+        placeholder, _ = db.import_point(tid, PointDraft(track, PLACEHOLDER_PREFIX + cs, "20261102T000000Z",
+                                                         {"Suite": "sid"}, files), {cs: len(data)},
+                                         "20261102T000000Z", None)
+        serving = db.repo_state(REPO).serving.id
+        db.set_state_points(serving, [*db.state_points(serving), placeholder])
+    return data, real, placeholder
+
+
+def test_a_served_placeholder_the_move_settles_leaves_valid_served_points(site, tmp_path):
+    from mmw.site.tracks import release_ident
+    data, _real, _placeholder = _settleable(site, tmp_path)
+    other = tmp_path / "other"
+    ops.add_root(open_set(), str(other))
+    ops.move_repo(open_set(), REPO, "other")
+    with SiteDB(other / ".mmw" / "site") as db:
+        serving = db.repo_state(REPO).serving
+        pts = db.state_points(serving.id)
+        assert pts and all(db.point(p) is not None for p in pts)
+        assert release_ident(None, data) in {db.point(p).ident for p in pts}
+
+
+def test_a_moves_follow_up_lines_reach_its_result(site, tmp_path):
+    from mmw.site.timeline import UNCHECKED
+    from mmw.site.tracks import PointDraft
+    home, _root = site
+    _apply(site, tmp_path, "oak", 1, "bookworm")
+    track = f"{BASE}/dists/sid"
+    with SiteDB(home) as db:
+        (t,) = [t for t in db.tracks(REPO) if t.name.endswith("bookworm")]
+        release = next(iter(db.point_files(db.points(t.id)[0].id).values()))
+        tid = db.ensure_track(REPO, track, {"Suite": "sid"})
+        db.import_point(tid, PointDraft(track, "release:" + "ab" * 32, "20261101T000000Z", {"Suite": "sid"},
+                                        {f"{track}/Release": release}), db.blob_sizes({release}),
+                        "20261101T000000Z", None)
+        db.set_meta(f"{UNCHECKED}{tid}:release:{'ab' * 32}", "1")
+    other = tmp_path / "other"
+    ops.add_root(open_set(), str(other))
+    result = ops.move_repo(open_set(), REPO, "other")
+    assert any("Debian sid 2026-11-01: its Release isn't the one it was recorded with" in n for n in result.notes)
+
+
+def _incomplete_setup(site, tmp_path, cs="e" * 64):
+    from mmw.site.home import load_site
+    from mmw.site.roots import Roots
+    from mmw.site.timeline import import_points
+    from mmw.site.tracks import PointDraft
+    home, _root = site
+    _apply(site, tmp_path, "oak", 1, "bookworm")
+    track = f"{BASE}/dists/sid"
+    draft = PointDraft(track, "release:" + "cd" * 32, "20261101T000000Z", {"Suite": "sid"},
+                       {f"{track}/InRelease": cs})
+    roots = Roots(load_site(home))
+    with SiteDB(home) as db:
+        import_points(db, roots.store(roots.primary), REPO, "Debian", [BASE], [(draft, "20261101T000000Z", None)],
+                      {cs: 1}, set())
+    return draft
+
+
+def test_the_incomplete_note_counts_only_what_the_destination_lacks(site, tmp_path):
+    """The source never had a file, but the destination does: nothing is
+    missing there, so nothing is said to be."""
+    import hashlib
+    from mmw.site.home import load_site, read_root
+    from mmw.site.roots import Roots
+    blob = b"an InRelease only the destination holds"
+    cs = hashlib.sha256(blob).hexdigest()
+    _incomplete_setup(site, tmp_path, cs)
+    other = tmp_path / "other"
+    ops.add_root(open_set(), str(other))
+    roots = Roots(load_site(read_root(str(other)).home))
+    roots.store(roots.primary).add_stream(io.BytesIO(blob), expect=cs)
+    result = ops.move_repo(open_set(), REPO, "other")
+    assert not [n for n in result.notes if "moved incomplete" in n]
+    with SiteDB(other / ".mmw" / "site") as db:
+        assert any(p.ident == "release:" + "cd" * 32 for t in db.tracks(REPO) for p in db.points(t.id, stubs=True))
+
+
+def test_move_says_its_notes_on_the_cli(site, tmp_path):
+    from typer.testing import CliRunner
+    from mmw import cli
+    _incomplete_setup(site, tmp_path)
+    other = tmp_path / "other"
+    ops.add_root(open_set(), str(other))
+    r = CliRunner().invoke(cli.app, ["site", "move", REPO, "other", "--root", str(site[1]), "--yes"])
+    assert r.exit_code == 0, r.output
+    assert "! Debian sid 2026-11-01: moved incomplete — 1 file(s) not in main's store" in r.output

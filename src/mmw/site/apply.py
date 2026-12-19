@@ -961,7 +961,8 @@ def plan_apply(target, src: str) -> ApplyPlan:
 
 
 def _day(stamp: str) -> str:
-    return f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}" if len(stamp) >= 8 else stamp
+    from mmw.site.versionref import day
+    return day(stamp)
 
 
 def _suite_of(track) -> str:

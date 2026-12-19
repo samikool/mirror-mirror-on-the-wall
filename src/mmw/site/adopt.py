@@ -535,6 +535,7 @@ def adopt_tree(home: Path, tree: FoundTree, check: TreeCheck, *, repo: str | Non
     from mmw.core.publisher.manifest import now_stamp
     from mmw.site.apply import generates_nginx, write_root_nginx
     from mmw.site.ops import _render, _reserve, _session
+    from mmw.site.versionref import day
     from mmw.site.timeline import _reader, import_points
     from mmw.site.tracks import split_tracks
 
@@ -600,7 +601,7 @@ def adopt_tree(home: Path, tree: FoundTree, check: TreeCheck, *, repo: str | Non
                     else:
                         db.set_meta(unverified_key(point), "1")
                         result.unverified.append(suite)
-            result.lines.append(f"  {label}  {suite} {d.date[:4]}-{d.date[4:6]}-{d.date[6:8]} "
+            result.lines.append(f"  {label}  {suite} {day(d.date)} "
                                 f"{'stored, incomplete' if o.status == 'incomplete' or o.missing else o.status}")
         if new and state is None:
             from mmw.core.config import MirrorConfig
@@ -1016,6 +1017,7 @@ def recheck_signatures(home: Path, keyring: Path) -> list[tuple[str, str, str]]:
     import tempfile
 
     from mmw.site.ops import _session, suite_of
+    from mmw.site.versionref import day
     out = []
     with _session(home) as (db, roots), tempfile.TemporaryDirectory() as tmp:
         marked = set(db.metas("unverified:"))
@@ -1036,7 +1038,7 @@ def recheck_signatures(home: Path, keyring: Path) -> list[tuple[str, str, str]]:
                     verdict = _signature(d, keyring)
                     if verdict == "verified":
                         db.delete_meta(key)
-                    out.append((st.label, f"{suite_of(t)} {p.date[:4]}-{p.date[4:6]}-{p.date[6:8]}", verdict))
+                    out.append((st.label, f"{suite_of(t)} {day(p.date)}", verdict))
     return out
 
 

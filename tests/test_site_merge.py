@@ -122,3 +122,45 @@ def test_site_merge_refuses_a_path_that_differs_inside_one_release(two):
         merge_site_repositories(home, "old", "new")
     assert _days(home, OLD) == ["20261101", "20261103"]
     assert _days(home, NEW) == ["20261103", "20261105"]
+
+
+def test_site_merge_names_a_placeholder_its_inrelease_can_now_settle(two):
+    """The merge runs the follow-ups on the repository that keeps the
+    points: a placeholder whose InRelease is in the store is named."""
+    import hashlib
+    import io
+
+    from mmw.site.home import load_site
+    from mmw.site.merge import merge_site_repositories
+    from mmw.site.roots import Roots
+    from mmw.site.tracks import PLACEHOLDER_PREFIX, PointDraft, release_ident
+    home, _root = two
+    data = b"Origin: Debian\nSuite: stable\nCodename: bookworm\nDate: 02 Nov 2026 00:00:00 UTC\n"
+    cs = hashlib.sha256(data).hexdigest()
+    roots = Roots(load_site(home))
+    roots.store(roots.primary).add_stream(io.BytesIO(data))
+    track = f"{OLD_BASE}/dists/bookworm"
+    with SiteDB(home) as db:
+        (t,) = [t for t in db.tracks(OLD) if t.name == track]
+        db.import_point(t.id, PointDraft(track, PLACEHOLDER_PREFIX + cs, "20261102T000000Z", {},
+                                         {f"{track}/InRelease": cs}), {cs: len(data)}, "20261102T000000Z", None)
+    merge_site_repositories(home, "old", "new")
+    with SiteDB(home) as db:
+        idents = {p.ident for t in db.tracks(NEW) if t.name for p in db.points(t.id, stubs=True)}
+    assert release_ident(None, data) in idents
+    assert not any(i.startswith(PLACEHOLDER_PREFIX) for i in idents)
+
+
+def test_site_merge_stays_done_when_its_follow_up_fails(two, monkeypatch):
+    from mmw.site import timeline
+    from mmw.site.merge import merge_site_repositories
+
+    def boom(*a, **k):
+        raise RuntimeError("store unreadable")
+    monkeypatch.setattr(timeline, "upgrade_placeholders", boom)
+    home, _root = two
+    result = merge_site_repositories(home, "old", "new")
+    assert any("new: could not finish checking its Releases" in ln and "store unreadable" in ln
+               for ln in result.lines), result.lines
+    assert _days(home, OLD) is None
+    assert _days(home, NEW) == ["20261101", "20261103", "20261105"]

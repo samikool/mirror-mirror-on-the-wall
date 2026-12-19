@@ -143,6 +143,9 @@ def merge_site_repositories(home: Path, older: str, newer: str, *, dry_run: bool
                 db.commit()
             if t.pinned in mapped and db.track(tid).pinned is None:
                 db.set_pin(tid, mapped[t.pinned])
+        # Placeholders and pending Releases the merged points settle — after the pins carry, which they follow.
+        from mmw.site.timeline import follow_up
+        result.lines.extend(follow_up(db, roots.store(roots.of(n)), p.newer))
         switched = _reserve(db, roots, p.newer)
         served_new = set(db.served_files(db.repo_state(p.newer).serving.id, db.repo_overlay(p.newer))) \
             if db.repo_state(p.newer).serving else set()

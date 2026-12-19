@@ -635,7 +635,8 @@ def status(root: Path | None = None) -> int:
 
 
 def _day_time(stamp: str) -> str:
-    return f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]} {stamp[9:11]}:{stamp[11:13]}" if len(stamp) >= 13 else stamp
+    from mmw.site.versionref import day
+    return f"{day(stamp)} {stamp[9:11]}:{stamp[11:13]}" if len(stamp) >= 13 else stamp
 
 
 def history(repo: str, root: Path | None = None) -> int:
@@ -826,6 +827,8 @@ def move(repo: str, to_root: str, root: Path | None = None, yes: bool = False, b
     except (LockHeld, *_ERRORS) as e:
         return _fail(e)
     print(f"moved {', '.join(r.moved)}: {r.files} file(s), {fmt_size(r.copied_bytes)} copied")
+    for note in r.notes:
+        print(f"! {note}")
     for note in r.tls_notes:
         print(f"! {note}")
     if r.nginx_changed:

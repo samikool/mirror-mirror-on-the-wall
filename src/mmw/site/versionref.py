@@ -87,7 +87,7 @@ def _other_years(versions: list[VersionInfo], prefix: str) -> str:
     same = sorted({v.stamp[:8] for v in versions if v.stamp[4:8] == prefix[4:8]}, reverse=True)
     if not same:
         return ""
-    named = ", ".join(f"{s[:4]}-{s[4:6]}-{s[6:]}" for s in same)
+    named = ", ".join(day(s) for s in same)
     return f" — that day in another year: {named} (say the year)"
 
 

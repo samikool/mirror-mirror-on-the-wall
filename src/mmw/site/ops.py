@@ -17,7 +17,7 @@ from mmw.site.lock import SiteLock
 from mmw.site.store import Store
 from mmw.site.roots import Roots
 from mmw.site.switch import SwitchResult, resume_switches, switch_in
-from mmw.site.timeline import UNCHECKED, migrate
+from mmw.site.timeline import UNCHECKED, migrate, point_phrase
 
 
 def resolve_repo(db: SiteDB, ref: str) -> str:
@@ -663,12 +663,13 @@ def marks(home: Path, repo: str) -> list[str]:
     not checked, signatures bad, files differing from their Release — each
     only when there is something to say."""
     from mmw.site.adopt import unverified_key
+    from mmw.site.versionref import day
     with SiteDB(home) as db:
         marked = db.metas("unverified:")
         unchecked, bad, differs, disagree = [], [], [], []
         for t in db.tracks(repo):
             for p in db.points(t.id):
-                when = f"{suite_of(t)} {p.date[:4]}-{p.date[4:6]}-{p.date[6:8]}"
+                when = f"{suite_of(t)} {day(p.date)}"
                 sig = marked.get(unverified_key(p))
                 if sig is not None:
                     if sig.startswith("bad:"):
@@ -968,6 +969,7 @@ class MoveResult:
     nginx_changed: list[str]
     tls_notes: list[str] = field(default_factory=list)
     moved: list[str] = field(default_factory=list)        # labels: the repository, and any sharing its hostname
+    notes: list[str] = field(default_factory=list)        # what to say: points that moved incomplete
 
 
 @dataclass(frozen=True)
@@ -1139,9 +1141,9 @@ def move_out_info(home: Path, key: str) -> dict:
                 "sharing_keys": [s.repo for s in db.repo_states() if s.repo != key and hosts & _hosts_of(s.bases)]}
 
 
-def move_in(home: Path, key: str, info: dict) -> bool:
+def move_in(home: Path, key: str, info: dict) -> tuple[bool, list[str]]:
     """Record a moved repository's versions here (blobs already in the
-    store), place its served version; whether nginx changed."""
+    store), place its served version; (whether nginx changed, lines to say)."""
     from mmw.core.publisher import replay_kind
     from mmw.site.apply import generates_nginx, place_served_file, write_root_nginx
     from mmw.site.switch import PHASES, _base
@@ -1188,6 +1190,12 @@ def move_in(home: Path, key: str, info: dict) -> bool:
                 db.restore_track_presence(tid, t["networks"], t["gone"])
         if served_id is not None and serving_points:
             db.set_state_points(served_id, serving_points)
+        lines: list[str] = []
+        if info.get("tracks"):
+            # A placeholder or pending Release its InRelease can now settle — after the served points are
+            # set, so a merge that renames them leaves the served version naming points that exist.
+            from mmw.site.timeline import follow_up
+            lines = follow_up(db, store, key)
         if served_id is not None:                     # placed, in package → index → release order
             for kind in PHASES:
                 for rel in sorted(served):
@@ -1211,7 +1219,7 @@ def move_in(home: Path, key: str, info: dict) -> bool:
                 disk_io.ops.copy_file(store.path(c), dest)
     if info.get("layer") and served_id is not None:
         relayer(home, key)               # serve it with its layer here (held, with why, if it cannot be)
-    return changed
+    return changed, lines
 
 
 def move_out_finish(home: Path, key: str, to: str, info: dict) -> bool:
@@ -1288,12 +1296,38 @@ def _move_plan(mset, ref: str, to_root: str):
     sizes.update({c: size for info in infos.values() for t in info.get("tracks", []) for pt in t["points"]
                   if pt["held"] for _rel, c, size in pt["files"]})
     sizes.update({c: size for info in infos.values() for _rel, c, size in info.get("layer_files", [])})
+    notes, gone = _incomplete_notes(src, dst, infos)
+    for c in gone:
+        sizes.pop(c, None)                       # not in the old root's store: nothing to copy
     lacking = set(sizes) - dst.has(set(sizes))
-    return src, dst, group, infos, sizes, lacking
+    return src, dst, group, infos, sizes, lacking, notes
+
+
+def _incomplete_notes(src, dst, infos: dict[str, dict]) -> tuple[list[str], set[str]]:
+    """A held point whose files the old root never had (its InRelease still
+    to arrive) moves incomplete — its present files copied, the rest recorded
+    as missing, its marks kept. (lines to say, the checksums it lacks)."""
+    held = {c for info in infos.values() for t in info.get("tracks", []) for pt in t["points"] if pt["held"]
+            for _rel, c, _size in pt["files"]}
+    required = {c for info in infos.values() for v in info["versions"] for _rel, c, _size in v["files"]}
+    required |= {c for info in infos.values() for _rel, c, _size in info.get("layer_files", [])}
+    gone = (held - required) - src.has(held - required) if held else set()
+    lacking = gone - dst.has(gone) if gone else set()           # what the destination still won't have
+    lines: list[str] = []
+    for key in sorted(infos, key=lambda k: infos[k]["label"].lower()):
+        info = infos[key]
+        for t in info.get("tracks", []):
+            for pt in t["points"]:
+                n = sum(1 for _rel, c, _size in pt["files"] if c in lacking) if pt["held"] else 0
+                if n:
+                    suite = t.get("suite") or t.get("codename") or t["name"].rsplit("/", 1)[-1]
+                    lines.append(f"{point_phrase(info['label'], suite, pt['date'])}: moved incomplete — "
+                                 f"{n} file(s) not in {src.info.name}'s store")
+    return lines, gone
 
 
 def move_preview(mset, ref: str, to_root: str) -> MovePreview:
-    _src, _dst, group, infos, sizes, lacking = _move_plan(mset, ref, to_root)
+    _src, _dst, group, infos, sizes, lacking, _notes = _move_plan(mset, ref, to_root)
     return MovePreview([infos[k]["label"] for k in group],
                        sorted({h for info in infos.values() for h in info["hosts"]}),
                        sum(sizes[c] for c in lacking), list(group))
@@ -1320,7 +1354,7 @@ def move_repo(mset, ref: str, to_root: str, progress=None, stop_event=None) -> M
     roots."""
     from mmw.core.format import fmt_size
     say = progress or (lambda *a, **k: None)
-    src, dst, group, infos, sizes, lacking = _move_plan(mset, ref, to_root)
+    src, dst, group, infos, sizes, lacking, notes = _move_plan(mset, ref, to_root)
     labels = ", ".join(infos[k]["label"] for k in group)
     need, free = sum(sizes[c] for c in lacking), dst.free_bytes()
     if need > free:
@@ -1349,7 +1383,9 @@ def move_repo(mset, ref: str, to_root: str, progress=None, stop_event=None) -> M
     changed: list[str] = []
     for k in group:
         say("switch", repo=k)
-        if dst.move_in(k, infos[k]) and dst.info.name not in changed:
+        moved_nginx, said = dst.move_in(k, infos[k])
+        notes += said
+        if moved_nginx and dst.info.name not in changed:
             changed.append(dst.info.name)
         if src.move_out_finish(k, dst.info.name, infos[k]) and src.info.name not in changed:
             changed.insert(0, src.info.name)
@@ -1359,7 +1395,7 @@ def move_repo(mset, ref: str, to_root: str, progress=None, stop_event=None) -> M
         root.set_identity(hosts={**root.hosts_map(), **{h: dst.info.name for h in hosts}})
     say("done")
     return MoveResult(need, len(lacking), changed, dst.tls_notes() + src.tls_notes(),
-                      [infos[k]["label"] for k in group])
+                      [infos[k]["label"] for k in group], notes)
 
 
 def tidy_set(mset, progress=None) -> list[str]:

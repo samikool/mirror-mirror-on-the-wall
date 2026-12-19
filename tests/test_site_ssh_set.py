@@ -242,3 +242,92 @@ def test_an_older_far_side_move_in_reply_has_no_lines(hosts, tmp_path, monkeypat
     root = next(r for r in open_set().roots if r.info.name == "r2")
     monkeypatch.setattr(sshroot.SshRoot, "_call", lambda self, *a, **k: {"changed": True})
     assert root.move_in("k", {}) == (True, [])
+
+
+def test_an_ssh_root_knows_straight_away_which_repositories_it_deployed(hosts, tmp_path, monkeypatch):  # noqa: F811
+    """A foreign bundle deploys a repository, every root recording it. The ssh root's own cached
+    `info` is refreshed by the apply, so the same open set (and a fresh one) reads it back from
+    `foreign_repos()` itself — not only from a local root that happened to record it too — and a
+    second bundle keeps updating its keys/. Its keys can't be checked here, and the line says so."""
+    from mmw.site.apply import _deployed_before
+    from test_site_apply_timeline import _add_c
+    from test_site_foreign_keys import _key_bytes
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    elm = net.model_copy(update={"name": "elm", "root": tmp_path / "pub-elm"})
+    cfg2 = _add_c(cfg, md).model_copy(update={"networks": [net, elm]})
+    mset = open_set()
+    ssh_root = next(r for r in mset.roots if not r.is_local)
+    assert ssh_root.foreign_repos() == set()
+    _key_bytes(md, b"old key")
+    first = apply_to_set(mset, str(_bundle(cfg2, elm, md, tmp_path / "y1", from_ref=None)),
+                         place={"*": f"farhost:{r2}"}, deploy={"c"}, say=quiet)
+    assert first.foreign and (r2 / "example.net/c/c.deb").read_bytes() == b"c" * 120
+    assert (r2 / "keys/c/key.gpg").read_bytes() == b"old key"
+    c = "https://example.net/c"
+    assert ssh_root.foreign_repos() == {c}                           # the same object, no new probe
+    assert _deployed_before(roots=[ssh_root]) == {c}
+    fresh = next(r for r in open_set().roots if not r.is_local)
+    assert fresh.foreign_repos() == {c}                              # and a freshly opened set
+    _key_bytes(md, b"rotated key")
+    second = apply_to_set(mset, str(_bundle(cfg2, elm, md, tmp_path / "y2", from_ref=None)), say=quiet)
+    assert (r2 / "keys/c/key.gpg").read_bytes() == b"rotated key"
+    assert any("over ssh) can't be checked" in line and "keys/c/" in line for line in second.lines)
+
+
+@pytest.mark.parametrize("failure", [ValueError("boom"), None, {"foreign": "oops", "hostnames": []},
+                                     {"foreign": [], "hostnames": [1]}])
+def test_a_failed_info_refresh_never_fails_a_finished_apply(hosts, tmp_path, monkeypatch, failure):  # noqa: F811
+    from mmw.site.sshroot import RemoteApply, SshRoot
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    from test_bundle_mmw import _change_b
+    _change_b(md)
+    mset = open_set()
+    ssh_root = next(r for r in mset.roots if not r.is_local)
+    before = dict(ssh_root._info)
+    real, real_commit, committed = SshRoot._call, RemoteApply.commit, []
+
+    def commit(self, **kw):
+        committed.append(True)                            # from here the remote has applied
+        return real_commit(self, **kw)
+
+    def call(self, verb, *args, **kw):
+        if verb == "info" and committed:
+            if isinstance(failure, Exception):
+                raise failure
+            return failure                                 # an odd (None) or malformed reply
+        return real(self, verb, *args, **kw)
+    monkeypatch.setattr(SshRoot, "_call", call)
+    monkeypatch.setattr(RemoteApply, "commit", commit)
+    result = apply_to_set(mset, str(_bundle(cfg, net, md, tmp_path / "2")), say=quiet)
+    assert committed and result.created and ssh_root._info == before
+    assert any(line == "  r2: couldn't re-read what it serves after this apply — it is re-read next time "
+               "mmw opens it" for line in result.lines)           # applied, said so, cache as it was
+
+
+def test_an_older_far_sides_reply_without_foreign_refreshes_cleanly(hosts, tmp_path, monkeypatch):  # noqa: F811
+    from mmw.site.sshroot import RemoteApply, SshRoot
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    from test_bundle_mmw import _change_b
+    _change_b(md)
+    mset = open_set()
+    ssh_root = next(r for r in mset.roots if not r.is_local)
+    ssh_root._info["foreign"] = ["stale"]
+    real, real_commit, committed = SshRoot._call, RemoteApply.commit, []
+
+    def commit(self, **kw):
+        committed.append(True)
+        return real_commit(self, **kw)
+
+    def call(self, verb, *args, **kw):
+        out = real(self, verb, *args, **kw)
+        if verb == "info" and committed:                  # an older mmw: no "foreign", hostnames as they are
+            out = {k: v for k, v in out.items() if k != "foreign"}
+            out["hostnames"] = [*out["hostnames"], "new.example"]
+        return out
+    monkeypatch.setattr(SshRoot, "_call", call)
+    monkeypatch.setattr(RemoteApply, "commit", commit)
+    result = apply_to_set(mset, str(_bundle(cfg, net, md, tmp_path / "2")), say=quiet)
+    assert committed and ssh_root.foreign_repos() == set()
+    assert "new.example" in ssh_root.hostnames()
+    assert not any("couldn't re-read" in line for line in result.lines)

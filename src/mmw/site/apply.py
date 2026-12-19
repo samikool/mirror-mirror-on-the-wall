@@ -197,8 +197,8 @@ class RootApply:
                 header, kept, _, _ = _foreign(network, {st.repo for st in self.db.repo_states()} | self._claimable,
                                               header,
                                               [(p, c, r, None) for p, c, r in rows], set(), result,
-                                              deployed_before=_deployed_before(self.db),
-                                              **_served_keys(self.db))
+                                              deployed_before=_deployed_before(db=self.db),
+                                              **_served_keys(db=self.db))
                 self._foreign_input = (header, [(p, c, r) for p, c, r, _size in kept], result)
                 self._kept_members = set(_member_checksums(header, kept))
                 self.foreign = True
@@ -339,6 +339,9 @@ class RootApply:
             header, rows, result = self._foreign_input
             result.created = header.created
             got = {name: value for name, value in got.items() if name in self._kept_members}
+            by_repo = {}                      # the deployed repositories' keys/ files go with them (renamed too)
+            for p, c, r in rows:
+                by_repo.setdefault(r, []).append((p, c))
         sizes = {cs: size for cs, size in got.values()}
 
         def have(cs):
@@ -1073,6 +1076,7 @@ class SetApplyPlan:
     locations: dict[str, str] = field(default_factory=dict)     # root name → location, for the roots here
     foreign: bool = False                       # another network's bundle
     not_here: dict[str, str] = field(default_factory=dict)      # its repositories this mirror lacks: key → label
+    lines: tuple[str, ...] = ()                 # what applying it would say about another network's bundle
 
 
 @dataclass
@@ -1302,45 +1306,47 @@ def plan_set_apply(mset, src: str, deploy: set[str] | None = None) -> SetApplyPl
             header, rows = identity.rekey(header, rows, same.mapping, same.rebase)
             claimable = same.adopted
         not_here: dict[str, str] = {}
+        said = SetApplyResult()                    # what `_foreign` says about this bundle: the review shows it
         if foreign:
             held = {st.repo for _n, st in ops.set_status(mset)} | claimable
             not_here = {k: m["label"] for k, m in _repo_meta(header).items() if k not in held}
             header, rows, _dropped, _fm = _foreign(mset.network, held, header, rows,
-                                                   set(deploy or ()), SetApplyResult(),
-                                                   deployed_before=_deployed_before(mset),
-                                                   **_served_keys(mset))
+                                                   set(deploy or ()), said,
+                                                   deployed_before=_deployed_before(roots=mset.roots),
+                                                   **_served_keys(roots=mset.roots))
         plan, _ = _plan(mset, header, rows, src, Path(tmp))
     from dataclasses import replace
-    return replace(plan, foreign=foreign, not_here=not_here)
+    return replace(plan, foreign=foreign, not_here=not_here, lines=tuple(said.lines))
 
 
-def _deployed_before(source) -> set[str]:
+def _deployed_before(*, roots=None, db=None) -> set[str]:
     """The repositories an earlier bundle deployed from another network:
-    every root's `foreign_mirrors` of a set, or one site database's."""
-    if hasattr(source, "roots"):
-        return {k for root in source.roots for k in root.foreign_repos()}
-    return set(json.loads(source.get_meta("foreign_mirrors") or "{}"))
+    every root's `foreign_repos` of a set (`roots`), or one site database's."""
+    if db is not None:
+        return set(json.loads(db.get_meta("foreign_mirrors") or "{}"))
+    return {k for root in roots or () for k in root.foreign_repos()}
 
 
-def _served_keys(source) -> dict:
+def _served_keys(*, roots=None, db=None) -> dict:
     """What this mirror serves under keys/ (`served_keys`, path → checksum:
     its network files and every repository's, but not those deployed from
     another network, which are the ones being replaced) and the keys/ paths
     those deployed repositories serve now (`own_keys`) — for `_foreign`.
-    A set reads each of its local roots; an ssh root exposes no served files."""
+    A set (`roots`) reads each of its local roots; an ssh root exposes no
+    served files. One site database (`db`) is read as it is."""
     from mmw.site.mset import LocalRoot, keys_served
     served: dict[str, str] = {}
     own: set[str] = set()
     ssh: list[tuple[str, str]] = []
-    if hasattr(source, "roots"):
+    if db is not None:
+        parts = [keys_served(db)]
+    else:
         parts = []
-        for root in source.roots:
+        for root in roots or ():
             if isinstance(root, LocalRoot):
                 parts.append(root.served_keys())
             else:
                 ssh.append((root.info.name, root.info.location))
-    else:
-        parts = [keys_served(source)]
     for part_served, part_own in parts:
         served.update(part_served)
         own |= part_own
@@ -1348,7 +1354,7 @@ def _served_keys(source) -> dict:
 
 
 def _foreign(network: str, held: set[str], header, rows, deploy: set[str], result, *,
-             deployed_before: set[str] = frozenset(), served_keys: dict[str, str] = {},
+             deployed_before: set[str] = frozenset(), served_keys: dict[str, str] | None = None,
              own_keys: set[str] = frozenset(), ssh_roots: list[tuple[str, str]] = ()) -> tuple:
     """Another network's bundle: only its repositories — the ones this
     mirror holds, plus those `deploy` names (label or key) — and, for each
@@ -1359,6 +1365,7 @@ def _foreign(network: str, held: set[str], header, rows, deploy: set[str], resul
 
     from mmw.core.config import MirrorConfig
     from mmw.core.repos import repository_key
+    served_keys = served_keys or {}
     labels = {k: m["label"] for k, m in _repo_meta(header).items()}
     wanted = {k for k in labels if k in held or k in deploy or labels[k] in deploy}
     deployed = {k for k in wanted if k not in held}
@@ -1399,7 +1406,7 @@ def _foreign(network: str, held: set[str], header, rows, deploy: set[str], resul
     result.lines += said
     if with_keys:
         result.lines += [f"  keys/ on root {name} (over ssh) can't be checked for a clash here — if it serves its "
-                         f"own keys/{sorted(with_keys)[0]}/, check it after this apply (mmw site status --root {loc})"
+                         f"own {' or '.join(f'keys/{label}/' for label in sorted(with_keys))}, check it after this apply (mmw site status --root {loc})"
                          for name, loc in ssh_roots]
     result.lines += [f"  {lab}  not mirrored here — skipped (deploy it: mmw site apply BUNDLE --deploy '{lab}')"
                      for lab in result.skipped]
@@ -1600,8 +1607,8 @@ def apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_run
         if foreign:
             held = {st.repo for _name, st in ops.set_status(mset)} | claimable
             header, rows, dropped, foreign_mirrors = _foreign(network, held, header, rows, set(deploy or ()), result,
-                                                         deployed_before=_deployed_before(mset),
-                                                         **_served_keys(mset))
+                                                         deployed_before=_deployed_before(roots=mset.roots if mset else ()),
+                                                         **_served_keys(roots=mset.roots if mset else ()))
         plan, extra = _plan(mset, header, rows, src, Path(tmp))
         result.created = header.created
         rows, host_of = extra["rows"], extra["host_of"]

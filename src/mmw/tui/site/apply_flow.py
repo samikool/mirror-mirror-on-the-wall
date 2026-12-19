@@ -86,9 +86,10 @@ class ApplyReviewPage(Page):
             "Older points are stored; rollback and removing retained points are explicit site actions.\n"
             "Unticked and held repositories store arrivals and keep serving their current points.")
 
-    def __init__(self, plan, src: str):
+    def __init__(self, plan, src: str, lines: tuple[str, ...] = ()):
         super().__init__()
         self._plan, self._src = plan, src
+        self._lines = tuple(lines)              # what applying another network's bundle would say (dry run too)
         self.subtitle = f"{Path(src).name} · {plan.network} → {plan.created}"
         self._changed = [r for r in plan.rows if not r.unchanged]
 
@@ -103,6 +104,8 @@ class ApplyReviewPage(Page):
         for r in self._plan.rows:
             if r.unchanged:
                 yield Label(f"[dim]  {r.label}  already at {_on(r.serving_date, 'it')}[/]")
+        if self._lines:
+            yield Static("\n".join(self._lines), id="review-foreign", markup=False)
         picked = {r.repo for r in self._changed if not r.held}
         yield Static(self._notes(picked), id="review-notes")
         yield Static(self._totals(), id="review-totals")

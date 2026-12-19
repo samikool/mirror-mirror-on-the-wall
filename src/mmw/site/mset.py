@@ -117,7 +117,11 @@ class LocalRoot:
             return keys_served(db)
 
     def foreign_repos(self) -> set[str]:
-        """The repositories deployed here from another network."""
+        """The repositories deployed here from another network. Like every
+        read of a root (`status`, `served_keys`, `newest`) it takes no lock:
+        a write holds it to change the files, a read only needs one
+        consistent database snapshot, which SQLite gives (and taking the
+        lock here would stall a plan behind a running apply)."""
         import json
 
         from mmw.site.db import SiteDB

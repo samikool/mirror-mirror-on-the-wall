@@ -143,8 +143,10 @@ class SshRoot:
         return self._call("info").get("hosts_at", "")
 
     def foreign_repos(self) -> set[str]:
-        """Deployed from another network (an older remote says none)."""
-        return set(self._call("info").get("foreign", ()))
+        """Deployed from another network (an older remote says none) — from
+        the `info` this root already fetched when the set opened it (planning
+        makes no extra round-trip); an apply to this root refreshes it."""
+        return set(self._info.get("foreign", ()))
 
     def set_identity(self, *, members=None, hosts=None) -> None:
         self._call("set-identity", input=json.dumps({k: v for k, v in (("members", members), ("hosts", hosts))
@@ -599,7 +601,32 @@ class RemoteApply:
         event = self._wait("result")
         self.first_time = bool(event.get("first_time"))
         self._done = True
-        return ApplyResult(**event["result"])
+        result = ApplyResult(**event["result"])
+        if not self.dry_run and not self._refresh_info():
+            result.lines.append(f"  {self.root.info.name}: couldn't re-read what it serves after this apply — "
+                                "it is re-read next time mmw opens it")
+        return result
+
+    def _refresh_info(self) -> bool:
+        """The apply changed the root: what the cached `info` says of its
+        mutable fields (foreign, hostnames) is stale. Only those are taken —
+        name, set id and members stay as `self.root.info` has them — and only
+        when they are lists of strings. The apply has succeeded, so a failed
+        or odd reply keeps the old cache; False says so."""
+        try:
+            fresh = self.root._call("info")
+        except Exception:  # noqa: BLE001 — ssh, remote and apply errors alike: never fail a finished apply
+            return False
+        if not isinstance(fresh, dict):
+            return False
+        taken = {}
+        for key in ("foreign", "hostnames"):
+            value = fresh.get(key, [] if key == "foreign" else None)    # an older remote says no foreign
+            if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+                return False
+            taken[key] = value
+        self.root._info.update(taken)
+        return True
 
     def __exit__(self, *exc) -> None:
         try:

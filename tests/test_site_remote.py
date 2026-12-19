@@ -34,6 +34,16 @@ def _root(hosts, tmp_path):  # noqa: F811
     return cfg, net, md, r1
 
 
+def test_info_names_the_repositories_deployed_from_another_network(hosts, tmp_path):  # noqa: F811
+    cfg, net, md, r1 = _root(hosts, tmp_path)
+    code, out = _call(["info", str(r1)])
+    assert code == 0 and _lines(out)[0]["foreign"] == []
+    with SiteDB(read_root(str(r1)).home) as db:
+        db.set_meta("foreign_mirrors", json.dumps({"https://example.net/c": []}))
+    code, out = _call(["info", str(r1)])
+    assert _lines(out)[0]["foreign"] == ["https://example.net/c"]
+
+
 def test_info_round_trip(hosts, tmp_path):  # noqa: F811
     cfg, net, md, r1 = _root(hosts, tmp_path)
     code, out = _call(["info", str(r1)])

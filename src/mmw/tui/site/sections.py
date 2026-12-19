@@ -248,20 +248,21 @@ class BundlesSection(SiteSection):
         remember(path)
         self._deploy = deploy
         here = placing.locations if placing is not None else {}
+        said = placing.lines if placing is not None else ()
         if placing is not None and any(o not in here for o in placing.owner.values()):
             # A new hostname needs a root, or a root is missing: place first.
             from mmw.tui.site.place import PlacePage
             self.set_status("")
             self.app.push_screen(PlacePage(placing, path, self.app.mset),
                                  lambda c: c and self.app.push_screen(
-                                     ApplyReviewPage(plan, path), lambda r: self._chosen(r, c.place)))
+                                     ApplyReviewPage(plan, path, said), lambda r: self._chosen(r, c.place)))
             return
         banner = self.query_one("#bundles-banner", Static)
         banner.update(f"▶ {Path(path).name}: {plan.network} → {plan.created} · "
                       f"{sum(1 for r in plan.rows if not r.unchanged)} repositories change")
         banner.display = True
         self.set_status("")
-        self.app.push_screen(ApplyReviewPage(plan, path), self._chosen)
+        self.app.push_screen(ApplyReviewPage(plan, path, said), self._chosen)
 
     def _chosen(self, choice, place=None) -> None:
         self.query_one("#bundles-banner").display = False       # its review is over: applied, or not

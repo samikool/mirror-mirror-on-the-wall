@@ -30,9 +30,8 @@ def test_an_older_remote_without_foreign_says_none(monkeypatch):
     from mmw.site import sshroot
     info = {"path": "/x", "name": "x", "set_id": "s", "network": "n", "members": ["x"], "hostnames": []}
     root = sshroot.SshRoot("h:/x", info)
-    monkeypatch.setattr(root, "_call", lambda verb, *a, **k: dict(info))
     assert root.foreign_repos() == set()
-    monkeypatch.setattr(root, "_call", lambda verb, *a, **k: {**info, "foreign": ["k"]})
+    root._info["foreign"] = ["k"]
     assert root.foreign_repos() == {"k"}
 
 
@@ -153,9 +152,109 @@ def test_an_ssh_root_says_its_keys_cannot_be_checked(two_nets, tmp_path):  # noq
     assert not any("over ssh" in line for line in lines)
 
 
+def test_an_ssh_line_names_every_label_with_keys(two_nets, tmp_path):  # noqa: F811
+    from dataclasses import replace
+    header, rows, _key = _parts(two_nets, tmp_path)
+    meta = next(iter(header.points.values()))
+    header = replace(header, points={"k2": {**meta, "label": "d"}, **header.points})
+    rows = rows + [("keys/d/key.gpg", "f" * 64, None, None)]
+    from mmw.site.apply import ApplyResult, _foreign
+    res = ApplyResult()
+    _foreign("oak", set(), header, rows, {"c", "d"}, res, ssh_roots=[("far", "me@far:/srv")])
+    lines = res.lines
+    assert ("  keys/ on root far (over ssh) can't be checked for a clash here — if it serves its own "
+            "keys/c/ or keys/d/, check it after this apply (mmw site status --root me@far:/srv)") in lines
+
+
 def test_served_keys_names_the_ssh_roots_of_a_set(monkeypatch):
     from types import SimpleNamespace
 
     from mmw.site.apply import _served_keys
     root = SimpleNamespace(info=SimpleNamespace(name="far", location="me@far:/srv"))
-    assert _served_keys(SimpleNamespace(roots=[root]))["ssh_roots"] == [("far", "me@far:/srv")]
+    assert _served_keys(roots=[root])["ssh_roots"] == [("far", "me@far:/srv")]
+
+
+def test_the_default_served_keys_is_none_not_a_shared_dict():
+    import inspect
+
+    from mmw.site.apply import _foreign
+    assert inspect.signature(_foreign).parameters["served_keys"].default is None
+
+
+def test_an_ssh_root_reuses_the_info_it_fetched(monkeypatch):
+    from mmw.site import sshroot
+    info = {"path": "/x", "name": "x", "set_id": "s", "network": "n", "members": ["x"], "hostnames": [],
+            "foreign": ["k"]}
+    root = sshroot.SshRoot("h:/x", info)
+    monkeypatch.setattr(root, "_call", lambda *a, **k: pytest.fail("a second round-trip"))
+    assert root.foreign_repos() == {"k"}
+
+
+def test_a_single_root_apply_updates_a_deployed_key_and_serves_a_clash_beside(two_nets, tmp_path):  # noqa: F811
+    from mmw.site.apply import apply_bundle
+    from mmw.site.home import read_root
+    root, cfg2, elm, md = _clash(two_nets, tmp_path, b"A", b"B")
+    _set_apply(root, _bundle(cfg2, elm, md, tmp_path / "y1", from_ref=None), deploy={"c"})
+    assert (root / "keys/elm-c/key.gpg").read_bytes() == b"B"
+    _key_bytes(md, b"B2")                                    # now the single-root path: `RootApply.begin`
+    result = apply_bundle(read_root(str(root)).home, _bundle(cfg2, elm, md, tmp_path / "y2", from_ref=None),
+                          say=lambda *a: None)
+    assert result.foreign
+    assert (root / "keys/c/key.gpg").read_bytes() == b"A"
+    assert (root / "keys/elm-c/key.gpg").read_bytes() == b"B2"
+    assert any("served at keys/elm-c/key.gpg instead" in line for line in result.lines)
+
+
+def test_the_dry_run_shows_the_rename_on_the_cli(two_nets, tmp_path):  # noqa: F811
+    from typer.testing import CliRunner
+
+    from mmw import cli
+    root, cfg2, elm, md = _clash(two_nets, tmp_path, b"A", b"B")
+    bundle = _bundle(cfg2, elm, md, tmp_path / "y1", from_ref=None)
+    r = CliRunner().invoke(cli.app, ["site", "apply", str(bundle), "--dry-run", "--deploy", "c",
+                                     "--root", f"*={root}"])
+    assert r.exit_code == 0, r.output
+    assert "served at keys/elm-c/key.gpg instead" in r.output
+    assert not (root / "keys/elm-c").exists()
+
+
+def test_the_plan_carries_the_rename_lines(two_nets, tmp_path):  # noqa: F811
+    from mmw.site.apply import plan_set_apply
+    from mmw.site.mset import open_set
+    root, cfg2, elm, md = _clash(two_nets, tmp_path, b"A", b"B")
+    bundle = _bundle(cfg2, elm, md, tmp_path / "y1", from_ref=None)
+    plan = plan_set_apply(open_set([str(root)]), str(bundle), deploy={"c"})
+    assert any("served at keys/elm-c/key.gpg instead" in line for line in plan.lines)
+    assert plan_set_apply(open_set([str(root)]), str(bundle)).lines[0].startswith("this bundle is for network 'elm'")
+
+
+def test_the_tui_review_shows_the_rename(two_nets, tmp_path):  # noqa: F811
+    import asyncio
+
+    from mmw.site.mset import open_set
+    from mmw.tui.site.app import SiteApp
+    from waiting import until
+    root, cfg2, elm, md = _clash(two_nets, tmp_path, b"A", b"B")
+    bundle = str(_bundle(cfg2, elm, md, tmp_path / "y1", from_ref=None))
+    name = lambda app: type(app.screen).__name__  # noqa: E731
+
+    async def go():
+        app = SiteApp(open_set([str(root)]))
+        async with app.run_test(size=(140, 40)) as pilot:
+            await until(pilot, lambda: name(app) == "SiteHomePage")
+            await app.resume_bundle(bundle)
+            await until(pilot, lambda: name(app) == "DeployPage" and app.screen.query("#deploy-repos"))
+            app.screen.query_one("#deploy-repos").select_all()
+            app.screen.query_one("#btn-deploy-go").press()
+            await until(pilot, lambda: name(app) in ("PlacePage", "ApplyReviewPage"))
+            if name(app) == "PlacePage":
+                page = app.screen
+                await until(pilot, lambda: page.query("#btn-place-go") and "choose a root" in page.hosts_text())
+                for h in page._plan.owner:
+                    page.choose_root(h, next(iter(page._plan.locations)))
+                await until(pilot, lambda: not page.query_one("#btn-place-go").disabled)
+                page.query_one("#btn-place-go").press()
+                await until(pilot, lambda: name(app) == "ApplyReviewPage")
+            shown = str(app.screen.query_one("#review-foreign").render())
+            assert "served at keys/elm-c/key.gpg instead" in shown
+    asyncio.run(go())

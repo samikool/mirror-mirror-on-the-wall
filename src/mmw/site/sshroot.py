@@ -132,7 +132,9 @@ class SshRoot:
         rows = self._call("status")
         self._newest = {r["repo"]: r["newest"] for r in rows}
         return [RepoState(r["repo"], r["label"], r["bases"], _version({**r["serving"], "repo": r["repo"]})
-                          if r["serving"] else None, r["held"], merge_from=r.get("merge_from")) for r in rows]
+                          if r["serving"] else None, r["held"], merge_from=r.get("merge_from"),
+                          merge_label=r.get("merge_label") or r.get("merge_from"),
+                          merge_gating=r.get("merge_gating", True)) for r in rows]
 
     def newest(self, repo: str) -> int | None:
         if not hasattr(self, "_newest"):
@@ -231,6 +233,32 @@ class SshRoot:
 
     def merge(self, older: str, newer: str, *, confirmed: bool = False) -> list[str]:
         return self._call("merge", older, newer, *(["--confirmed"] if confirmed else []))["lines"]
+
+    def abandon_merge(self, older: str, newer: str, *, dry_run: bool = False) -> list[str]:
+        try:
+            return self._call("merge-abandon", older, newer, *(["--dry-run"] if dry_run else []))["lines"]
+        except ValueError as e:
+            if "unknown verb" in str(e):
+                raise ValueError(f"{self.info.name}: its mmw is older — update it to abandon a merge") from None
+            raise
+
+    def merge_finishing(self) -> dict:
+        try:
+            got = self._call("merge-finishing")
+        except ValueError as e:
+            if "unknown verb" in str(e):    # an older mmw there: nothing to wait for
+                return {"finishing": False, "stale": None}
+            raise
+        return {"finishing": bool(got.get("finishing")), "stale": got.get("stale"),
+                "holder": got.get("holder"), "kind": got.get("kind")}
+
+    def merge_notes(self, *, take: bool = False) -> list[tuple[str | None, str]]:
+        try:
+            return [tuple(n) for n in self._call("merge-notes", *(["--take"] if take else []))["notes"]]
+        except ValueError as e:
+            if "unknown verb" in str(e):    # an older mmw there: it has none to say
+                return []
+            raise
 
     def marks(self, repo: str) -> list[str]:
         try:

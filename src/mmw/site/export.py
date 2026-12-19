@@ -271,8 +271,11 @@ class _Spool:
             import os
             import tempfile
             fd, name = tempfile.mkstemp(dir=beside.parent, prefix=f"{beside.name}.", suffix=SPOOL_SUFFIX)
-            os.close(fd)
             self.path = Path(name)                                # ours: the only file close() removes
+            try:
+                _probe_room(fd)
+            finally:
+                os.close(fd)
             self._open(name)
         except sqlite3.Error as e:
             self.close()
@@ -303,7 +306,7 @@ class _Spool:
             except sqlite3.Error as e:
                 where = self.path if self.path is not None else f"the temporary folder ({_sqlite_tmpdir()})"
                 raise ValueError(f"couldn't use the export's working file in {where} ({e}) — "
-                                 "nothing was written; free space there and try again") from e
+                                 "nothing was written; free space or check the disk there, and try again") from e
         return guard()
 
     def keep_fresh(self) -> None:
@@ -383,21 +386,38 @@ STALE_SPOOL = 24 * 3600            # seconds: an older spool beside a bundle was
 FRESH_EVERY = 60                   # seconds: how often a live export touches its spool
 
 
+PROBE_BYTES = 4 * 65536            # a few SQLite pages, written once to the new spool file and taken back
+
+
+def _probe_room(fd: int) -> None:
+    """Write a few pages to the new spool file and take them back, so a full
+    disk, a quota (EDQUOT) or a read-only mount arrives as the OSError it is
+    and is refused. SQLite reports every failed write but ENOSPC as "disk I/O
+    error", which Python 3.10 can't tell from a folder it only can't lock in:
+    this write is how they are told apart there."""
+    import os
+    left = PROBE_BYTES
+    while left:
+        left -= os.write(fd, b"\0" * left)
+    os.ftruncate(fd, 0)
+
+
 def _no_room(e) -> bool:
     """An SQLite error that means the folder can't take the bundle at all
-    (full, read-only) — not one only SQLite has (it can't lock there)."""
+    (full, read-only, failing writes) — not one only SQLite has (it can't
+    lock there)."""
     text = str(e).lower()
-    if "quota exceeded" in text:
-        return True
     code = getattr(e, "sqlite_errorcode", None)               # Python 3.11+
     if code is not None:
         return code == 778 or code & 0xFF in (13, 8)                          # SQLITE_IOERR_WRITE, FULL, READONLY
+    # Python 3.10: no code. "disk I/O error" is a failed lock as often as a failed write, and the probe
+    # (`_probe_room`) has already shown the disk takes writes: it falls back, as a lock failure must.
     return "disk is full" in text or "readonly database" in text
 
 
 def _refused(beside: Path, why: str) -> ValueError:
     return ValueError(f"can't write the bundle's working spool in {beside.parent} ({why}) — "
-                      "nothing was written; free space there or write the bundle elsewhere")
+                      "nothing was written; free space or check the disk there, or write the bundle elsewhere")
 
 
 class _SpoolUnusable(Exception):

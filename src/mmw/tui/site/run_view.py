@@ -280,7 +280,8 @@ class RunView(Vertical):
             result = self.job(self._progress, self._stop)
         except Exception as e:  # noqa: BLE001 — the lock, a refusal, a stop: said on the page
             if not self.handled(e):
-                self.app.call_from_thread(self._failed, str(e))
+                from mmw.site.db import error_words
+                self.app.call_from_thread(self._failed, error_words(e))
             return
         self._progress("done")                     # hands over the last files counted, too
         self.app.call_from_thread(self._job_done_safely, result)
@@ -319,6 +320,8 @@ class RunView(Vertical):
         # A stop says what it left itself; any other failure happened before
         # anything changed.
         self._failed_once = True
+        words = getattr(self.app, "status_words", None)
+        message = words(message) if words is not None else message
         text = f"[b $error]✗ {escape_markup(message)}[/]"
         if "stopped" not in message and self.UNCHANGED:
             text += f"\n{self.UNCHANGED}"

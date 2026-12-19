@@ -1151,3 +1151,51 @@ def test_no_tui_handler_does_blocking_io_on_the_event_loop():
         + "\n\nHand it to a thread (`await asyncio.to_thread(...)`, or "
           "`@work(thread=True)`), or add it to _ALLOWED with a reason."
     )
+
+
+from test_repository_identity import site  # noqa: E402,F401 — the far side the merge fixtures build on
+from test_site_merge import NEW, OLD, two  # noqa: E402,F401
+
+
+@pytest.mark.parametrize("how", ["merge", "resume"])
+def test_a_merge_is_planned_off_the_event_loop(two, monkeypatch, how):  # noqa: F811
+    """Planning a merge reads both roots' status and the plan — over ssh, a
+    round trip each: never on the event loop. The ask comes back after."""
+    from mmw.site import ops
+    from mmw.site.mset import open_set
+    from mmw.tui.site.app import SiteApp
+    from mmw.tui.site.home import SiteHomePage
+    from mmw.tui.ui.dialog import ConfirmDialog
+
+    home, root = two
+    gate, ran_on = threading.Event(), []
+    real = ops.merge_apart
+
+    def slow(*args):
+        ran_on.append(threading.current_thread().name)
+        gate.wait(3.0)
+        return real(*args)
+    monkeypatch.setattr(ops, "merge_apart", slow)
+
+    async def scenario():
+        app = SiteApp(open_set([str(root)]))
+        async with app.run_test(size=(140, 42)) as pilot:
+            await _until(lambda: isinstance(app.screen, SiteHomePage) and len(app.screen._states) == 2)
+            page = app.screen
+            new = next(s for s in page._states if s.repo == NEW)
+            loop_name = threading.current_thread().name
+            t = time.monotonic()
+            if how == "merge":
+                page._confirm_merge(OLD, "old", new)
+            else:
+                page._resume_or_abandon(replace(new, merge_from=OLD, merge_label="old"))
+            returned_in = time.monotonic() - t
+            await _until(lambda: ran_on)
+            gate.set()
+            await _until(lambda: isinstance(app.screen, ConfirmDialog))
+            await pilot.pause()
+            assert returned_in < 1.0, f"asking blocked the loop for {returned_in:.2f}s"
+            assert loop_name not in ran_on, f"planned on the event loop ({ran_on})"
+
+    from dataclasses import replace
+    asyncio.run(scenario())

@@ -145,7 +145,8 @@ class Page(LiveHitTest, Screen):
         status = next(iter(self.query("#page-status").results(Static)), None)
         if status is None:
             return
-        status.update(message)
+        words = getattr(self.app, "status_words", None)        # the app's own way of saying a refusal
+        status.update(words(message) if words is not None else message)
         for k in _STATUS_KINDS:
             status.set_class(k == kind, f"-{k}")
 

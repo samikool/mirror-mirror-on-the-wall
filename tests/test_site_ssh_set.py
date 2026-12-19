@@ -459,3 +459,61 @@ def test_every_open_root_knows_a_root_added_to_the_mirror(hosts, tmp_path):  # n
         assert set(root.info.members) == {"r1", "r2", "r3"}, root
     ssh_root = next(r for r in mset.roots if not r.is_local)
     assert ssh_root.info.name == "r2" and ssh_root.info.location == f"farhost:{r2}"
+
+
+def _merge_record(home, older, newer, **extra):
+    import json
+    with SiteDB(home) as db:
+        db.set_meta("merge-in-progress", json.dumps({
+            "plan": {"older": older, "newer": newer, "points": 0, "tracks": {}, "proof": "identity"},
+            "old_label": "gone-old", "moved": 0, "same": 1, **extra}))
+
+
+def test_an_unfinished_merge_is_abandoned_and_its_notes_said_over_ssh(hosts, tmp_path):  # noqa: F811
+    from typer.testing import CliRunner
+
+    from mmw import cli
+    from mmw.site.lock import MergePending, SiteLock
+    from mmw.site.sshroot import SshRoot
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    home = read_root(str(r2)).home
+    far = next(r for r in open_set().roots if isinstance(r, SshRoot))
+    (st,) = far.status()
+    _merge_record(home, "http://gone.example/debian", st.repo)
+    with pytest.raises(MergePending):
+        with SiteLock(home):
+            pass
+    (st,) = far.status()
+    assert (st.merge_from, st.merge_label) == ("http://gone.example/debian", "gone-old")
+    r = CliRunner().invoke(cli.app, ["site", "status"])               # an ssh root's, as a local one's
+    assert "unfinished merge of gone-old — mmw site merge gone-old b (or --abandon)" in r.output, r.output
+    lines = far.abandon_merge("gone-old", st.repo)
+    assert lines and lines[0].startswith("abandoned the merge of gone-old into b")
+    with SiteLock(home):
+        pass
+    with SiteDB(home) as db:                                      # what an unfinishable record leaves
+        db.set_meta("merge-in-progress", "not json")
+    r = CliRunner().invoke(cli.app, ["site", "status"])
+    assert r.exit_code == 0, r.output
+    assert r.output.count("an unfinished merge's record could not be read") == 1, r.output
+    assert far.merge_notes() == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes anywhere")
+def test_a_database_failure_on_an_ssh_root_is_relayed_in_words(hosts, tmp_path):  # noqa: F811
+    """The far side's SQLite error crosses ssh in the same words a local
+    root's gets — never "the remote mmw failed"."""
+    from mmw.site.sshroot import SshRoot
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    far = next(r for r in open_set().roots if isinstance(r, SshRoot))
+    (st,) = far.status()
+    db = read_root(str(r2)).home / "site.db"
+    db.chmod(0o444)
+    try:
+        with pytest.raises(Exception) as e:
+            far.hold(st.repo)
+    finally:
+        db.chmod(0o644)
+    assert "remote mmw failed" not in str(e.value)
+    assert str(e.value).startswith("the site database failed (attempt to write a readonly database) — check its "
+                                   "disk and permissions"), str(e.value)

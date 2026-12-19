@@ -7,6 +7,7 @@ network filesystem cannot give), and exclusion is the site lock's job, not
 SQLite's. Paths and checksums are stored once and shared, as the pool's
 snapshot tables do — consecutive versions are nearly identical.
 """
+import contextlib
 import json
 import sqlite3
 import time
@@ -137,9 +138,93 @@ class RepoState:
     serving: VersionInfo | None
     held: bool
     root: str | None = None      # the root it is placed in; None: the primary
+    merge_from: str | None = None  # status: older repository of an interrupted merge into this one
+    merge_label: str | None = None  # status: and its label
+    merge_gating: bool = True       # status: older not yet forgotten (False: only the last steps are left)
 
 
 STARTED = "adoption-started"   # meta: this root's repositories are a conversion's, cleared when it completes
+
+
+class SiteDBDamaged(ValueError, sqlite3.DatabaseError):
+    """The site database is damaged — a refusal naming it and the fix, still
+    the DatabaseError it was to code that catches SQLite's errors."""
+
+
+def unreadable(home: Path, e: sqlite3.Error) -> ValueError:
+    """A site database SQLite can't use, as a refusal naming it and the fix."""
+    if isinstance(e, SiteDBDamaged):
+        return e
+    path = Path(home) / DB_FILE
+    if isinstance(e, sqlite3.OperationalError):           # locked, unopenable, failing disk: it may be fine
+        return ValueError(f"can't use the site database {path} ({e}) — check its disk and permissions, "
+                          "then run the command again")
+    return SiteDBDamaged(f"the site database {path} is damaged ({e}) — restore it from a backup, or move it "
+                         "aside and adopt the served trees again (mmw site adopt PATH)")
+
+
+def error_words(e: BaseException) -> str:
+    """How any refusal is said — the CLI, an ssh root's relay and the TUI
+    alike. An SQLite error is said with its fix; anything else as it is."""
+    if isinstance(e, sqlite3.Error) and not isinstance(e, ValueError):     # a named one says itself
+        if type(e) in (sqlite3.OperationalError, sqlite3.DatabaseError):     # a disk, a lock, a permission
+            return f"the site database failed ({e}) — check its disk and permissions, then run the command again"
+        # Integrity, programming, interface and the rest: no disk or permission mends them — mmw's own mistake.
+        return (f"mmw hit an internal database error ({type(e).__name__}: {e}) — this is a bug in mmw, not your "
+                "disk: please report it with the command you ran and this message")
+    return str(e).strip("'\"")
+
+
+def _guard(conn, call, *args):
+    """`call`, its damage ("database disk image is malformed" — plain
+    DatabaseError, whichever later query first reads the bad page) named."""
+    try:
+        return call(*args)
+    except sqlite3.DatabaseError as e:
+        if type(e) is sqlite3.DatabaseError:
+            raise unreadable(conn.home, e) from e
+        raise
+
+
+class _Cursor(sqlite3.Cursor):
+    def execute(self, *args):
+        return _guard(self.connection, super().execute, *args)
+
+    def executemany(self, *args):
+        return _guard(self.connection, super().executemany, *args)
+
+    def fetchone(self):
+        return _guard(self.connection, super().fetchone)
+
+    def fetchmany(self, *args):
+        return _guard(self.connection, super().fetchmany, *args)
+
+    def fetchall(self):
+        return _guard(self.connection, super().fetchall)
+
+    def __next__(self):
+        return _guard(self.connection, super().__next__)
+
+
+class _Connection(sqlite3.Connection):
+    """The site database's connection: damage found by any query is the
+    named refusal (`unreadable`), wherever the CLI or the TUI says it."""
+    home: Path
+
+    def cursor(self, factory=_Cursor):
+        return super().cursor(factory)
+
+    def execute(self, sql, parameters=()):
+        return self.cursor().execute(sql, parameters)
+
+    def executemany(self, sql, parameters):
+        return self.cursor().executemany(sql, parameters)
+
+    def executescript(self, script):
+        return _guard(self, super().executescript, script)
+
+    def commit(self):
+        return _guard(self, super().commit)
 
 
 class SiteDB:
@@ -149,16 +234,35 @@ class SiteDB:
 
     def __init__(self, home: Path):
         self.home = Path(home)                   # site layers live beside the database
-        self._conn = sqlite3.connect(Path(home) / DB_FILE)
+        self._conn = sqlite3.connect(Path(home) / DB_FILE, factory=_Connection)
+        self._conn.home = self.home
         try:
             self._conn.execute("PRAGMA foreign_keys=OFF")
             if self._conn.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
                 self._conn.execute("PRAGMA journal_mode=DELETE")
             if self._conn.execute("PRAGMA user_version").fetchone()[0] == 0:
-                with self._conn:
+                with self._transaction():
                     self._initialize_schema()
+        except sqlite3.DatabaseError as e:
+            self._conn.close()
+            if type(e) is not sqlite3.DatabaseError:       # SQLite's own word, named already, or not damage
+                raise
+            raise unreadable(home, e) from e                      # not a database, or a damaged one
         except BaseException:
             self._conn.close()
+            raise
+
+    @contextlib.contextmanager
+    def _transaction(self):
+        """What `with connection:` does — commit, or roll back on an error —
+        through the wrapper: that one commits in C, so damage first seen at
+        the commit would go unnamed."""
+        try:
+            yield self._conn
+            self._conn.commit()
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):     # the failure that matters is the one being raised
+                self._conn.rollback()
             raise
 
     def _initialize_schema(self) -> None:
@@ -472,7 +576,7 @@ class SiteDB:
 
     def restore_legacy_selection(self, repo: str, names: set[str], *, network: str | None) -> None:
         """Preserve the selection of the last version when converting a pre-timeline site."""
-        with self._conn as c:
+        with self._transaction() as c:
             tracks = c.execute("SELECT id, name FROM tracks WHERE repo = ?", (repo,)).fetchall()
             if network is None:
                 c.executemany("UPDATE tracks SET gone = ? WHERE id = ?",
@@ -486,13 +590,20 @@ class SiteDB:
     def track_networks(self, track: int) -> dict[str, int]:
         return dict(self._conn.execute("SELECT network, present FROM track_networks WHERE track = ?", (track,)))
 
-    def restore_track_presence(self, track: int, networks: dict[str, int], gone: bool) -> None:
+    def restore_track_presence(self, track: int, networks: dict[str, int], gone: bool, *,
+                               commit: bool = True) -> None:
         """Restore a track's contribution history after moving it to a new root."""
-        with self._conn as c:
+        c = self._conn
+        try:
             c.execute("DELETE FROM track_networks WHERE track = ?", (track,))
             c.executemany("INSERT INTO track_networks (track, network, present) VALUES (?, ?, ?)",
                           ((track, network, int(bool(present))) for network, present in networks.items()))
             c.execute("UPDATE tracks SET gone = ? WHERE id = ?", (int(gone), track))
+            if commit:
+                c.commit()
+        except BaseException:
+            c.rollback()
+            raise
 
     def known_complete(self, point_id: int) -> bool:
         row = self._conn.execute("SELECT complete FROM points WHERE id = ?", (point_id,)).fetchone()
@@ -701,9 +812,10 @@ class SiteDB:
         self._conn.execute("UPDATE tracks SET lag = ? WHERE id = ?", (lag, track_id))
         self._conn.commit()
 
-    def set_pin(self, track_id: int, point_id: int | None) -> None:
+    def set_pin(self, track_id: int, point_id: int | None, *, commit: bool = True) -> None:
         self._conn.execute("UPDATE tracks SET pinned = ? WHERE id = ?", (point_id, track_id))
-        self._conn.commit()
+        if commit:
+            self._conn.commit()
 
     def set_previous(self, track_id: int, point_id: int | None, *, commit: bool = True) -> None:
         self._conn.execute("UPDATE tracks SET previous = ? WHERE id = ?", (point_id, track_id))

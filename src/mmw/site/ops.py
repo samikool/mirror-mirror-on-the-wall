@@ -164,14 +164,32 @@ def _render(roots: Roots, db: SiteDB | None = None) -> None:
 
 
 @contextmanager
-def _session(home: Path):
+def _session(home: Path, *, merging: tuple[str, str] | None = None):
     """Lock the site, open its database, and finish any switch a killed run
     left halfway — before anything else looks at what is served."""
     roots = _roots(home)
-    with SiteLock(home), SiteDB(home) as db:
+    with SiteLock(home, merging=merging), SiteDB(home) as db:
         migrate(db, roots)
         resume_switches(db, roots)
+        _finish_merge(db, roots, merging)
         yield db, roots
+
+
+def _finish_merge(db: SiteDB, roots: Roots, merging) -> None:
+    """A merge stopped after older was forgotten: its last steps (nginx, the
+    pages) are this session's first — what it would say kept for the next
+    command and status. Not finishable now (a full disk): left for the next
+    session, never stopping this one."""
+    from mmw.site import merge
+    record, why = merge.read_pending(db)
+    if record is None or why is not None or merge.gates(record) or merging == merge.pair_of(record):
+        return
+    import sqlite3
+    try:
+        merge.finish(db, roots, record, keep_note=True)
+    except (OSError, sqlite3.Error):
+        # Said by status ("its last steps didn't finish on their own"), and why by the merge run again.
+        db.rollback()
 
 
 def serve(home: Path, ref: str, when: str, track: str | None = None, progress=None) -> SwitchResult:
@@ -624,23 +642,66 @@ def _ensure_migrated(home: Path) -> None:
 
 
 def converted_notice(home: Path) -> str | None:
-    """Take the pending conversion notice once, under the site's lock."""
+    """Take the one-time notices once, under the site's lock: the conversion
+    to timelines, and what became of a merge nobody finished (status keeps
+    showing that until it has — `merge_notes`). Several: one per line."""
     from mmw.site.lock import LockHeld
+    from mmw.site.merge import _notes, untold_notes
     import json
-    with SiteDB(home) as db:
-        if not db.get_meta("timeline") or not db.get_meta("timeline_conversion_notice"):
+    with SiteDB(home) as db:               # read first: the lock only when there is something to say
+        conversion = db.get_meta("timeline") and db.get_meta("timeline_conversion_notice")
+        if not conversion and all(n.get("told") for n in _notes(db)):
             return None
+    said = []
     try:
         with SiteLock(home), SiteDB(home) as db:
-            raw = db.get_meta("timeline_conversion_notice")
-            if not raw:
-                return None
-            paths = json.loads(raw)
-            db.set_meta("timeline_conversion_notice", "")
+            raw = db.get_meta("timeline") and db.get_meta("timeline_conversion_notice")
+            if raw:
+                said.append("converted to timelines (one-way) — the old database is kept in "
+                            + ", ".join(json.loads(raw)) + "; remove it once you're satisfied")
+                db.set_meta("timeline_conversion_notice", "")
+            said.extend(untold_notes(db))
     except LockHeld:
         return None
-    return ("converted to timelines (one-way) — the old database is kept in "
-            + ", ".join(paths) + "; remove it once you're satisfied")
+    return "\n".join(said) or None
+
+
+def merge_finishing(home: Path) -> dict:
+    """Whether another run is finishing (or clearing) a merge record right
+    now — its note is still to come: status waits for it to be said.
+    `finishing`: wait; `stale`: the lock's holder, when the run that holds
+    it looks gone — nothing to wait for, said instead; `holder`, `kind`: who
+    holds it and what is known of that run (`lock.lock_holder`) — a run on
+    another machine is never waited for."""
+    from mmw.site.lock import ALIVE, GONE, lock_holder
+    from mmw.site.merge import gates, read_pending
+    with SiteDB(home) as db:
+        record, why = read_pending(db)
+    if record is None or (why is None and gates(record)):
+        return {"finishing": False, "stale": None}
+    held = lock_holder(home)
+    if held is None:
+        return {"finishing": False, "stale": None}
+    holder, kind = held
+    return {"finishing": kind == ALIVE, "stale": holder if kind == GONE else None, "holder": holder, "kind": kind}
+
+
+def merge_notes(home: Path, *, take: bool = False) -> list[tuple[str | None, str]]:
+    """What became of a merge nobody finished: (repository it is about, or
+    None; the words). `take`: said by status — forgotten (kept when another
+    run holds the site: the next status says it)."""
+    from mmw.site.lock import LockHeld
+    from mmw.site.merge import NOTES, notes
+    with SiteDB(home) as db:
+        found = notes(db)
+    if take and found:
+        try:
+            with SiteLock(home), SiteDB(home) as db:
+                found = notes(db)
+                db.delete_meta(NOTES)
+        except LockHeld:
+            pass
+    return found
 
 
 def conversion_backups(home: Path) -> list[str]:
@@ -652,10 +713,38 @@ def conversion_backups(home: Path) -> list[str]:
 def status(home: Path):
     """Every repository's state, by label — a suite serving with a lag moved
     on first, if time has made a newer point old enough."""
+    from dataclasses import replace
     _ensure_migrated(home)
     catch_up(home)
+    _settle_merge(home)
+    from mmw.site.merge import gates, read_pending
     with SiteDB(home) as db:
-        return db.repo_states()
+        states = db.repo_states()
+        record, why = read_pending(db)
+        if record is not None and why is None:
+            older, newer = record["plan"]["older"], record["plan"]["newer"]
+            return [replace(st, merge_from=older, merge_label=record["old_label"], merge_gating=gates(record))
+                    if st.repo == newer else st for st in states]
+        return states
+
+
+def _settle_merge(home: Path) -> None:
+    """A merge record no merge can finish is cleared, and one past older's
+    forgetting finished, by taking the session (see `_session`) — so status
+    says what became of them."""
+    from mmw.site.lock import LockHeld
+    from mmw.site.merge import gates, read_pending
+    with SiteDB(home) as db:
+        record, why = read_pending(db)
+    if record is None or (why is None and gates(record)):
+        return
+    try:
+        with _session(home):
+            pass
+    except LockHeld:
+        pass                       # another run is on it: status says the record as it stands
+    # Any other failure (the migration, the resumed switches, the clearing) is said, not hidden
+    # behind the merge's "last steps": a refusal that names it and its fix.
 
 
 def marks(home: Path, repo: str) -> list[str]:
@@ -995,6 +1084,23 @@ def set_status(mset) -> list[tuple[str, "RepoState"]]:
     """Every repository of every root here: (root name, its state)."""
     out = [(root.info.name, st) for root in mset.roots for st in root.status()]
     return sorted(out, key=lambda x: x[1].label.lower())
+
+
+def merge_apart(mset, older: str, newer: str) -> str | None:
+    """The refusal when `older` and `newer` are in different roots of the
+    set — merging happens inside one root, where the other isn't found."""
+    from mmw.site.lock import merge_apart_words
+    try:
+        o_root, o_key = mset.root_for_repo(older)
+        n_root, n_key = mset.root_for_repo(newer)
+    except KeyError:
+        return None
+    if o_root.info.name == n_root.info.name:
+        return None
+    old = next((s for s in o_root.status() if s.repo == o_key), None)
+    new = next((s for s in n_root.status() if s.repo == n_key), None)
+    return merge_apart_words(old.label if old else older, new.label if new else newer,
+                             (o_root.info.name, n_root.info.name), pending=bool(new and new.merge_from))
 
 
 def on_repo(mset, ref: str):

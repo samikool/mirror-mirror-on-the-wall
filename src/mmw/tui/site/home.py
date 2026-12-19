@@ -104,6 +104,7 @@ class SiteHomePage(SiteSection):
     def __init__(self):
         super().__init__()
         self._states = []
+        self._locks: dict[str, str] = {}                           # root → the lock line shown with Break lock
         self._root_of: dict[str, str] = {}
         self._kept: dict[str, tuple[int, int]] = {}
         self._last_apply: tuple[str, str] | None = None           # the mirror's: (stamp, kind), any root
@@ -182,6 +183,9 @@ class SiteHomePage(SiteSection):
     def compose_body(self) -> ComposeResult:
         from mmw.tui.site.start import WaysIn
         yield WaysIn()
+        with Horizontal(id="site-lock-row"):
+            yield Static("", id="site-lock")
+            yield Button("Break lock", id="btn-site-break-lock", variant="warning", compact=True)
         yield ListDetail(
             DataTable(cursor_type="row", zebra_stripes=True, id="site-repos"),
             _HistoryPane(), id="site-split")
@@ -194,6 +198,7 @@ class SiteHomePage(SiteSection):
         self._load(done, kind)                   # said once the list is back
 
     def first_load(self) -> None:
+        self.query_one("#site-lock-row").display = False
         t = self.query_one("#site-repos", DataTable)
         t.show_header = False
         t.add_column("Repository")
@@ -264,21 +269,62 @@ class SiteHomePage(SiteSection):
                 points = [(p, total) for _t, rows in history for p, total, _f, mark in rows if mark != "stub"]
                 # For the card: how many points are kept here, and the biggest.
                 kept[st.repo] = (len(points), max((total for _p, total in points), default=0))
-            from mmw.commands.site import conversion_notices
-            notices = conversion_notices(self.app.mset)
+            from mmw.commands.site import conversion_notices, merge_notes
+            # What became of a merge nobody finished: said here as status says it, so forgotten — first, so
+            # the one-time notices don't say it twice.
+            locks: dict[str, str] = {}
+            notices = [f"{name}: {text}" for name, found in merge_notes(self.app.mset, locks).items()
+                       for _repo, text in found]
+            notices += conversion_notices(self.app.mset)
         except Exception as e:  # noqa: BLE001 — shown on the page
-            self.app.call_from_thread(self._failed, gen, str(e))
+            from mmw.site.db import error_words
+            self.app.call_from_thread(self._failed, gen, error_words(e))
             return
         self.app.call_from_thread(self._loaded, gen, states, newest, done, root_of, kept, kind, said, last)
+        self.app.call_from_thread(self._show_locks, locks)
         if notices:
             self.app.call_from_thread(self._converted, notices)
+
+    def _show_locks(self, locks: dict[str, str]) -> None:
+        """A lock whose run looks gone (or can't be told) over an unfinished
+        merge: its line beside Break lock — on the page, not a dialog every
+        load."""
+        if not self.is_attached:
+            return
+        self._locks = locks
+        row = self.query_one("#site-lock-row")
+        row.display = bool(locks)
+        self.query_one("#site-lock", Static).update(_esc("\n".join(f"{n}: {t}" for n, t in locks.items())))
+
+    @on(Button.Pressed, "#btn-site-break-lock")
+    def _break_lock_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.action_break_lock()
+
+    def action_break_lock(self) -> None:
+        """Remove the lock (`mmw site verify --break-lock`) — asked first: a
+        run that is still working would be cut under."""
+        if not self._locks:
+            return
+        from mmw.tui.ui.dialog import ConfirmDialog
+        names = set(self._locks)
+        self.app.push_screen(
+            ConfirmDialog("Break the site lock?", "Only if the run that holds it is gone — one still working "
+                          f"would be cut under.\n\n{_esc(chr(10).join(self._locks.values()))}",
+                          confirm_label="Break lock", confirm_variant="error", cancel_variant="default"),
+            lambda ok: ok and self._act("lock removed — the unfinished merge can finish", self._break_locks, names))
+
+    def _break_locks(self, names: set[str]) -> None:
+        from mmw.commands.site import break_locks
+        break_locks(self.app.mset, names)
 
     def _converted(self, notices) -> None:
         if not self.is_attached:
             return
         from mmw.tui.ui.dialog import ConfirmDialog
+        converted = all("converted to timelines" in n for n in notices)
         self.app.push_screen(ConfirmDialog(
-            "Converted to timelines", _esc("\n".join(notices)),
+            "Converted to timelines" if converted else "Notices", _esc("\n".join(notices)),
             confirm_label="OK", cancel_label="Close", confirm_variant="primary"))
 
     def _failed(self, gen: int, message: str) -> None:
@@ -310,6 +356,8 @@ class SiteHomePage(SiteSection):
             serving = f"▶ {_date(max(served))}" if served else "nothing served"
             kept, size = self._kept.get(s.repo, (0, 0))
             card = Text(s.label, style="bold")
+            if s.merge_from:
+                card.append(" · unfinished merge (M)", style="bold")
             card.append(f"\n{serving} · ")
             state = "held" if s.held else "pinned" if info.get("pinned") else "current"
             card.append(state, style=colour["mmw-ok" if state == "current" else "mmw-warn"])
@@ -580,15 +628,24 @@ class SiteHomePage(SiteSection):
         self.set_status(f"working out what serving {ops.suite_of(track)} {_date(point.date)} changes…")
         self._serve_preview(repo, track, point)
 
+    def _post(self, fn, *args) -> None:
+        """From an exclusive thread worker: hand `fn` to the screen — unless a
+        later press has cancelled this worker (a thread can't be stopped, so
+        its answer would still land over the newer one's)."""
+        from textual.worker import get_current_worker
+        if not get_current_worker().is_cancelled:
+            self.app.call_from_thread(fn, *args)
+
     @work(thread=True, exclusive=True, group="site-preview", exit_on_error=False)
     def _serve_preview(self, repo: str, track, point) -> None:
         from mmw.site.versionref import name_of
+        from mmw.site.db import error_words
         try:                                     # over ssh, a round trip: never on the screen's thread
             p = self.app.root_of(repo).serve_preview(repo, name_of(point), ops.suite_of(track))
         except Exception as e:  # noqa: BLE001
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self._post(self.set_status, error_words(e), "error")
             return
-        self.app.call_from_thread(self._confirm_serve, repo, track, point, p)
+        self._post(self._confirm_serve, repo, track, point, p)
 
     def _confirm_serve(self, repo: str, track, point, p) -> None:
         from mmw.tui.ui.dialog import ConfirmDialog
@@ -649,12 +706,13 @@ class SiteHomePage(SiteSection):
 
     @work(thread=True, exclusive=True, group="site-preview", exit_on_error=False)
     def _forward_plan(self, repo: str) -> None:
+        from mmw.site.db import error_words
         try:                                     # from the root itself (ssh: off the screen)
             rows = self.app.root_of(repo).history(repo)
         except Exception as e:  # noqa: BLE001
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self._post(self.set_status, error_words(e), "error")
             return
-        self.app.call_from_thread(self._forward, repo, rows)
+        self._post(self._forward, repo, rows)
 
     def _forward(self, repo: str, rows) -> None:
         state = next((s for s in self._states if s.repo == repo), None)
@@ -814,6 +872,9 @@ class SiteHomePage(SiteSection):
             self.set_status("Select the repository to merge first.", "error")
             return
         state = next(s for s in self._states if s.repo == repo)
+        if state.merge_from:
+            self._resume_or_abandon(state)
+            return
         others = [s for s in self._states if s.repo != repo]
         options = [f"{s.label} ({s.repo})" for s in others]
         self.app.push_screen(
@@ -827,15 +888,87 @@ class SiteHomePage(SiteSection):
         if len(choice) != 1:
             self.set_status("Pick one repository to merge into.", "error")
             return
-        target = others[options.index(choice[0])]
-        root = self.app.root_of(target.repo)
+        self._confirm_merge(state.repo, state.label, others[options.index(choice[0])])
+
+    def _resume_or_abandon(self, state) -> None:
+        """The unfinished merge into `state`: finish it, or give it up
+        (`mmw site merge OLD NEW` / `--abandon`) — read on a thread (both
+        roots' status, the plan, maybe over ssh), then asked here."""
+        self._read_resume(state)
+
+    @work(thread=True, exclusive=True, group="site-merge-plan", exit_on_error=False)
+    def _read_resume(self, state) -> None:
+        """**Blocking.**"""
+        older = state.merge_from
+        from mmw.site.db import error_words
         try:
-            plan = root.merge_plan(state.repo, target.repo)
+            root = self.app.root_of(state.repo)
+            apart = ops.merge_apart(self.app.mset, state.merge_label or older, state.repo)
+            plan = root.merge_plan(older, state.repo)
         except Exception as e:  # noqa: BLE001 — said on the page
-            self.set_status(str(e), "error")
+            self._post(self.set_status, error_words(e), "error")
+            return
+        self._post(self._ask_resume, state, root, apart, plan)
+
+    def _ask_resume(self, state, root, apart, plan) -> None:
+        from mmw.site.merge import describe
+        from mmw.tui.ui.dialog import ConfirmDialog
+        if not self.is_attached:
+            return
+        older = state.merge_from
+        first = f"{self.app.status_words(apart)}.\n\n" if apart else ""
+        if not state.merge_gating:            # older is part of it already: only the last steps are left
+            self.app.push_screen(
+                ConfirmDialog("Unfinished merge", f"{first}{state.merge_label or older} is already part of "
+                              f"{state.label}; only the merge's last steps (nginx, the pages) are left. Finish "
+                              "does them.", confirm_label="Finish", confirm_variant="primary",
+                              cancel_variant="default"),
+                lambda choice: self._resumed(state, older, root, choice))
+            return
+        self.app.push_screen(
+            ConfirmDialog("Unfinished merge", f"{first}{describe(plan)}\n\nResume finishes it. Abandon gives it up: "
+                          f"{state.label} keeps the points already carried, the other keeps its own, and you can "
+                          "merge again later.", confirm_label="Resume", other_label="Abandon",
+                          confirm_variant="primary", cancel_variant="default"),
+            lambda choice: self._resumed(state, older, root, choice))
+
+    def _resumed(self, state, older, root, choice) -> None:
+        label = state.merge_label or older              # the job is titled by names, not keys
+        if choice is True:
+            self._run_action(f"Merging {label} into {state.label}", [(state.repo, state.label)],
+                             lambda progress: root.merge(older, state.repo, confirmed=True),
+                             lambda lines: " ".join(lines))
+        elif choice == "other":
+            self._run_action(f"Abandoning the merge of {label} into {state.label}", [(state.repo, state.label)],
+                             lambda progress: root.abandon_merge(older, state.repo),
+                             lambda lines: " ".join(lines))
+
+    def _confirm_merge(self, older, old_label, target) -> None:
+        """Ask before merging `older` into `target` — what it would do read on
+        a thread (both roots' status, the plan, maybe over ssh)."""
+        self._read_merge_plan(older, old_label, target)
+
+    @work(thread=True, exclusive=True, group="site-merge-plan", exit_on_error=False)
+    def _read_merge_plan(self, older, old_label, target) -> None:
+        """**Blocking.**"""
+        from mmw.site.db import error_words
+        try:
+            root = self.app.root_of(target.repo)
+            apart = ops.merge_apart(self.app.mset, older, target.repo)
+            plan = None if apart is not None else root.merge_plan(older, target.repo)
+        except Exception as e:  # noqa: BLE001 — said on the page
+            self._post(self.set_status, error_words(e), "error")
+            return
+        self._post(self._ask_merge, older, old_label, target, root, apart, plan)
+
+    def _ask_merge(self, older, old_label, target, root, apart, plan) -> None:
+        if not self.is_attached:
+            return
+        if apart is not None:
+            self.set_status(apart, "error")
             return
         if plan.proof is None:
-            self.set_status(f"Nothing shows {state.label} and {target.label} are one repository: no identical "
+            self.set_status(f"Nothing shows {old_label} and {target.label} are one repository: no identical "
                             "Release, no suite in common.", "error")
             return
         from mmw.site.merge import describe
@@ -843,8 +976,8 @@ class SiteHomePage(SiteSection):
         self.app.push_screen(
             ConfirmDialog("Merge repositories?", describe(plan), confirm_label="Merge"),
             lambda ok: ok and self._run_action(
-                f"Merging {state.label} into {target.label}", [(target.repo, target.label)],
-                lambda progress: root.merge(state.repo, target.repo, confirmed=True),
+                f"Merging {old_label} into {target.label}", [(target.repo, target.label)],
+                lambda progress: root.merge(older, target.repo, confirmed=True),
                 lambda lines: " ".join(lines)))
 
     # ── settings and upkeep ──────────────────────────────────────────────────

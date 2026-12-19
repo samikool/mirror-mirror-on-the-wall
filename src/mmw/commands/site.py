@@ -23,9 +23,8 @@ def _set(root: Path | None, break_lock: bool = False, *, convert: bool = True):
         set_id = found.info.set_id
     mset = open_set(set_id=set_id)
     if break_lock:
-        for r in mset.roots:
-            if r.break_lock():
-                eprint(f"removed the lock in {r.info.name}")
+        for line in break_locks(mset):
+            eprint(line)
     if convert:
         from mmw.site import ops
         ops.set_status(mset)
@@ -34,15 +33,71 @@ def _set(root: Path | None, break_lock: bool = False, *, convert: bool = True):
     return mset
 
 
+def break_locks(mset, names: set[str] | None = None) -> list[str]:
+    """Remove the site lock a dead run left, in every root of the mirror (or
+    the roots `names`) — what mmw site verify --break-lock does, and the TUI's Break lock. One line
+    per lock removed."""
+    return [f"removed the lock in {r.info.name}" for r in mset.roots
+            if (names is None or r.info.name in names) and r.break_lock()]
+
+
 def conversion_notices(mset) -> list[str]:
     """The shared CLI/TUI door to the roots' one-time conversion messages."""
     notices = []
     for root in mset.roots:
         take = getattr(root, "converted_notice", None)
         notice = take() if take else None
-        if notice:
-            notices.append(f"{root.info.name}: {notice}")
+        notices.extend(f"{root.info.name}: {line}" for line in (notice or "").splitlines() if line)
     return notices
+
+
+FINISHING_WAIT = 10.0          # seconds status waits for another run to finish a merge record and say it
+
+
+def lock_line(state: dict, *, timed_out: bool) -> str | None:
+    """What an unfinished merge's wait found of the lock's holder, when
+    there is nothing to wait for (or the wait ran out): who, and the command
+    that frees the site if that run is gone."""
+    holder, kind = state.get("holder") or state.get("stale"), state.get("kind")
+    free = "if that run is gone: mmw site verify --break-lock"
+    if state.get("stale"):
+        return (f"the site lock is held by {state['stale']}, which looks gone — an unfinished merge waits for it; "
+                f"{free}")
+    if kind == "elsewhere":
+        return f"the site lock is held by {holder} on another machine — an unfinished merge waits for it; {free}"
+    if kind == "unknown":
+        return f"the site lock is held by {holder}, and whether that run is alive can't be told here; {free}"
+    if timed_out:
+        return (f"the site lock is still held by {holder} after {FINISHING_WAIT:.0f} s — it is running "
+                f"the merge's last steps; look again shortly, {free}")
+    return None
+
+
+def merge_notes(mset, locks: dict[str, str] | None = None) -> dict[str, list[tuple[str | None, str]]]:
+    """What became of merges nobody finished, by root — taken: status (CLI
+    and TUI) is where they are said last. Another run finishing one right now
+    is waited for, so its note is said on this look, not the next. What the
+    wait found of a lock's holder is said with the notes — or, given `locks`,
+    kept there by root (the TUI shows it beside its Break lock)."""
+    import time
+    out = {}
+    for root in mset.roots:
+        take = getattr(root, "merge_notes", None)
+        if take is None:
+            continue
+        finishing = getattr(root, "merge_finishing", lambda: {"finishing": False, "stale": None})
+        end = time.monotonic() + FINISHING_WAIT
+        state = finishing()
+        while state["finishing"] and time.monotonic() < end:
+            time.sleep(0.1)
+            state = finishing()
+        out[root.info.name] = take(take=True)
+        line = lock_line(state, timed_out=bool(state["finishing"]))
+        if line and locks is not None:
+            locks[root.info.name] = line
+        elif line:
+            out[root.info.name].append((None, line))
+    return out
 
 
 def removable_conversion_backups(mset) -> list[str]:
@@ -60,8 +115,9 @@ def _repo(root: Path | None, repo: str, break_lock: bool = False):
 
 
 def _fail(e: Exception) -> int:
+    from mmw.site.db import error_words
     from mmw.site.lock import LockHeld
-    eprint(str(e).strip("'\""))
+    eprint(error_words(e))
     return 5 if isinstance(e, LockHeld) else 1
 
 
@@ -70,7 +126,12 @@ def _ssh_error():
     return SshError
 
 
-_ERRORS = (ValueError, LookupError, OSError, KeyError, _ssh_error())
+def _sqlite_error():
+    import sqlite3
+    return sqlite3.Error
+
+
+_ERRORS = (ValueError, LookupError, OSError, KeyError, _sqlite_error(), _ssh_error())
 
 
 def _place(specs: list[str]) -> dict[str, str]:
@@ -572,10 +633,19 @@ def lag_suite(repo: str, track: str, value: str, root: Path | None = None) -> in
 def status(root: Path | None = None) -> int:
     from mmw.site import ops
     try:
-        mset = _set(root)
+        mset = _set(root, convert=False)
         rows = ops.set_status(mset)
+        # Said by status, so forgotten — taken before the one-time notices, which would say them again.
+        notes = merge_notes(mset)
+        for notice in conversion_notices(mset):
+            eprint(notice)
     except _ERRORS as e:
         return _fail(e)
+    shown = {(name, s.repo) for name, s in rows}
+    for name, found in notes.items():
+        for _repo_key, text in found:
+            if (name, _repo_key) not in shown:
+                print(f"  {name}: {text}" if len(mset.roots) > 1 else f"  {text}")
     if not rows:
         print("nothing applied yet — `mmw site apply BUNDLE --root '*'=PATH`")
         return 0
@@ -612,6 +682,16 @@ def status(root: Path | None = None) -> int:
         print(f"  {where}{s.label:<36} {serving:<36} {state}{local}")
         if extra.get("layer_hold"):
             print(f"  {where}{'':<36} held by its local packages: {extra['layer_hold']}")
+        if s.merge_from:
+            old = s.merge_label or s.merge_from
+            if s.merge_gating:
+                print(f"  {where}{'':<36} unfinished merge of {old} — mmw site merge {old} {s.label} (or --abandon)")
+            else:
+                print(f"  {where}{'':<36} unfinished merge of {old} — its last steps didn't finish on their own; "
+                      f"mmw site merge {old} {s.label} finishes them (and says why, if it can't)")
+        for _repo_key, text in notes.get(name, []):
+            if _repo_key == s.repo:
+                print(f"  {where}{'':<36} {text}")
         for line in roots_by[name].narrowing(s.repo):
             print(f"  {where}{'':<36} {line}")
         if name not in dated_by_root:                   # one read per root, not one per repository
@@ -698,13 +778,43 @@ def package_history(repo: str, name: str, root: Path | None = None) -> int:
     return 0
 
 
-def merge(older: str, newer: str, dry_run: bool = False, yes: bool = False, root: Path | None = None) -> int:
+def merge(older: str, newer: str, dry_run: bool = False, yes: bool = False, root: Path | None = None,
+          abandon: bool = False) -> int:
     """Make one repository of an archive held here under two URLs: `older`'s
-    points join `newer`'s history, `newer` serves, `older` is forgotten."""
+    points join `newer`'s history, `newer` serves, `older` is forgotten.
+    `abandon`: give up an unfinished one instead (`mmw.site.merge.abandon`)."""
     import sys
     from mmw.site.merge import describe
+    if abandon:
+        try:
+            r_, _k = _repo(root, newer)
+            said = r_.abandon_merge(older, newer, dry_run=True)        # what it would do: asked about, as merge is
+            for line in said:
+                print(line)
+            if dry_run or said[0].startswith("no unfinished merge"):
+                return 0
+            if not yes:
+                if not sys.stdin.isatty():
+                    eprint("pass --yes to abandon it (no terminal to ask on)")
+                    return 1
+                from mmw.site.merge import FINISH_INSTEAD
+                ask = (f"Finish the merge of {older} into {newer}?" if FINISH_INSTEAD in said[0]
+                       else f"Abandon the merge of {older} into {newer}?")
+                if input(f"{ask} [y/N] ").strip().lower() not in ("y", "yes"):
+                    return 1
+            lines = r_.abandon_merge(older, newer)
+        except _ERRORS as e:
+            return _fail(e)
+        for line in lines:
+            print(line)
+        return 0
     try:
-        r_, _k = _repo(root, newer)
+        from mmw.site import ops
+        mset = _set(root)
+        apart = ops.merge_apart(mset, older, newer)
+        if apart is not None:
+            raise ValueError(apart)
+        r_, _k = ops.on_repo(mset, newer)
         plan = r_.merge_plan(older, newer)
     except _ERRORS as e:
         return _fail(e)

@@ -172,6 +172,18 @@ class LocalRoot:
         from mmw.site.merge import merge_site_repositories
         return merge_site_repositories(self.home, older, newer, confirmed=confirmed).lines
 
+    def abandon_merge(self, older: str, newer: str, *, dry_run: bool = False) -> list[str]:
+        from mmw.site.merge import abandon
+        return abandon(self.home, older, newer, dry_run=dry_run)
+
+    def merge_notes(self, *, take: bool = False) -> list[tuple[str | None, str]]:
+        from mmw.site import ops
+        return ops.merge_notes(self.home, take=take)
+
+    def merge_finishing(self) -> dict:
+        from mmw.site import ops
+        return ops.merge_finishing(self.home)
+
     def narrowing(self, key: str) -> list[str]:
         """Each suite of `key` serving fewer slices than an older point held."""
         from mmw.site import ops

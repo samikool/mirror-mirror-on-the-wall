@@ -108,10 +108,13 @@ def _state(st, newest) -> dict:
     serving = ({"number": st.serving.number, "stamp": st.serving.stamp, "snap_label": st.serving.snap_label,
                 "digest": st.serving.digest} if st.serving else None)
     return {"repo": st.repo, "label": st.label, "bases": st.bases, "serving": serving, "held": st.held,
-            "newest": newest, **({"merge_from": st.merge_from} if st.merge_from else {})}
+            "newest": newest,
+            **({"merge_from": st.merge_from, "merge_label": st.merge_label, "merge_gating": st.merge_gating}
+               if st.merge_from else {})}
 
 
 def serve_root_command(argv: list[str], stdin: BinaryIO, stdout: BinaryIO) -> int:
+    import sqlite3
     from mmw.site.apply import ApplyError
     from mmw.site.home import read_root
     from mmw.site.lock import LockHeld
@@ -142,8 +145,9 @@ def serve_root_command(argv: list[str], stdin: BinaryIO, stdout: BinaryIO) -> in
     except (EOFError, ConnectionError) as e:
         _emit(stdout, {"event": "error", "code": 5, "message": f"the connection dropped — nothing changed ({e})"})
         return 5
-    except (ValueError, LookupError, FileNotFoundError, OSError) as e:
-        _emit(stdout, {"event": "error", "code": 1, "message": str(e).strip("'\"")})
+    except (ValueError, LookupError, FileNotFoundError, OSError, sqlite3.Error) as e:
+        from mmw.site.db import error_words
+        _emit(stdout, {"event": "error", "code": 1, "message": error_words(e)})
         return 1
 
 
@@ -366,6 +370,9 @@ _VERBS = {
     "package-history": _simple(_package_history),
     "merge-plan": _simple(lambda r, a, i: __import__("dataclasses").asdict(r.merge_plan(a[0], a[1]))),
     "merge": _simple(lambda r, a, i: {"lines": r.merge(a[0], a[1], confirmed="--confirmed" in a[2:])}),
+    "merge-abandon": _simple(lambda r, a, i: {"lines": r.abandon_merge(a[0], a[1], dry_run="--dry-run" in a[2:])}),
+    "merge-finishing": _simple(lambda r, a, i: r.merge_finishing()),
+    "merge-notes": _simple(lambda r, a, i: {"notes": r.merge_notes(take="--take" in a)}),
     "csr": _simple(_csr),
     "cert": _simple(_cert),
     "move-out-info": _simple(_move_out_info),

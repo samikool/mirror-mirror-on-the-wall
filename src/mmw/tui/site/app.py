@@ -122,6 +122,24 @@ class SiteApp(SectionedApp):
         if seen and root is not None:
             root.reload()
 
+    def status_words(self, message: str) -> str:
+        """A refusal as the TUI says it: an unfinished merge is finished or
+        abandoned with M on its repository's card, not a command."""
+        import re
+
+        from mmw.site.lock import MERGE_PENDING
+        home = self.section("repositories")
+
+        def label(ref):
+            return next((s.label for s in getattr(home, "_states", []) if ref in (s.repo, s.label)), ref)
+        found = MERGE_PENDING.search(message)
+        if found is not None:
+            message = (message[:found.start()] + f"finish the interrupted merge first: press M on "
+                       f"{label(found.group(2))} to finish or abandon it" + message[found.end():])
+        message = re.sub(r"\(mmw site merge \S+ (\S+) --abandon(: [^)]*)?\)",
+                         lambda m: f"(M on {label(m.group(1))}, then Abandon{m.group(2) or ''})", message)
+        return message.replace("(mmw site move)", "(Move, in Mirror)")
+
     def root_of(self, repo: str):
         """The root holding `repo` (its interface: local now, ssh too)."""
         return self.mset.root_for_repo(repo)[0]

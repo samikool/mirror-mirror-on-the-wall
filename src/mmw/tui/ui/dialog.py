@@ -16,8 +16,11 @@ class ConfirmDialog(LiveHitTest, ModalScreen[bool]):
 
     def __init__(self, title: str, message: str, confirm_label: str = "Confirm",
                  cancel_label: str = "Cancel", confirm_variant: str = "error",
-                 cancel_variant: str = "primary", details: str = ""):
+                 cancel_variant: str = "primary", details: str = "", other_label: str | None = None):
+        """`other_label`: a second way on, between the two — dismissed with
+        "other" (a choice, not a yes/no: Resume or Abandon)."""
         super().__init__()
+        self._other_label = other_label
         self._title = title
         self._message = message
         self._confirm_label = confirm_label
@@ -36,6 +39,8 @@ class ConfirmDialog(LiveHitTest, ModalScreen[bool]):
             with Horizontal(id="confirm-bar"):
                 yield Button(self._cancel_label, variant=self._cancel_variant, id="cancel",
                              compact=True)
+                if self._other_label:
+                    yield Button(self._other_label, variant="warning", id="other", compact=True)
                 yield Button(self._confirm_label, variant=self._confirm_variant, id="confirm",
                              compact=True)
 
@@ -50,6 +55,10 @@ class ConfirmDialog(LiveHitTest, ModalScreen[bool]):
     @on(Button.Pressed, "#confirm")
     def _confirm(self) -> None:
         self.dismiss(True)
+
+    @on(Button.Pressed, "#other")
+    def _other(self) -> None:
+        self.dismiss("other")
 
 
 class HelpDialog(LiveHitTest, ModalScreen[None]):

@@ -411,6 +411,8 @@ _HistoryPane { height: 1fr; }
 #site-point { height: auto; padding: 0 1; margin-bottom: 1; }
 #site-version-actions { dock: bottom; height: 1; }
 #site-version-actions Button { margin-left: 1; min-width: 0; width: auto; }
+#site-lock-row { height: auto; padding: 0 1; }
+#site-lock { width: 1fr; height: auto; }
 
 /* Recovery review edits the same config Setup will save. */
 BundleConfigReviewPage #recovered-config { height: 24; margin-top: 1; }

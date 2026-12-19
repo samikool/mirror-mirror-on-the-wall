@@ -353,6 +353,33 @@ def _unlockable(monkeypatch):
     monkeypatch.setattr(export._Spool, "_open", refuse)
 
 
+@pytest.mark.parametrize("code", [None, 3850])         # Python 3.10's shape (no code); SQLITE_IOERR_LOCK
+def test_a_spool_sqlite_cant_lock_falls_back_though_it_says_disk_io_error(far, tmp_path, monkeypatch, code):
+    """The probe wrote: the disk takes writes. "disk I/O error" from SQLite
+    then — with no code to tell (Python 3.10), or a lock's — is a folder it
+    can't hold a database in, not a full one: the temporary folder is used."""
+    import sqlite3
+
+    from mmw.site import export
+    r1, r2 = far
+    real = export._Spool._open
+
+    def unlockable(self, where):
+        if where:
+            e = sqlite3.OperationalError("disk I/O error")
+            if code is not None:
+                e.sqlite_errorcode = code
+            raise e
+        real(self, where)
+    monkeypatch.setattr(export._Spool, "_open", unlockable)
+    out = tmp_path / "out"
+    out.mkdir()
+    r = export_bundle(open_set([str(r1), str(r2)]), "pine", str(out / "all.tar"), mode="all")
+    assert _sha(out / "all.tar") == GOLDEN_ALL
+    (note,) = r.notes
+    assert note.startswith("the bundle's folder can't hold its working spool (disk I/O error) — using ")
+
+
 def test_a_folder_that_cant_hold_the_spool_uses_the_temp_folder(far, tmp_path, monkeypatch):
     r1, r2 = far
     _unlockable(monkeypatch)
@@ -507,8 +534,9 @@ def test_a_spool_read_error_names_the_spool(far, tmp_path, monkeypatch):
         self._db.execute("DROP TABLE carry")
         return real(self)
     monkeypatch.setattr(export._Spool, "totals", broken)
-    with pytest.raises(ValueError, match=r"working file in .*all\.tar\.\w+\.spool \(no such table"):
+    with pytest.raises(ValueError, match=r"working file in .*all\.tar\.\w+\.spool \(no such table") as e:
         export_bundle(open_set([str(r1), str(r2)]), "pine", str(tmp_path / "all.tar"), mode="all")
+    assert str(e.value).endswith("nothing was written; free space or check the disk there, and try again")
     assert _spools(tmp_path) == []
 
 
@@ -578,7 +606,7 @@ def test_a_folder_the_spool_cant_be_made_in_is_refused_at_once(far, tmp_path, mo
     with pytest.raises(ValueError) as e:
         export_bundle(open_set([str(r1), str(r2)]), "pine", str(out / "all.tar"), mode="all")
     assert str(e.value) == (f"can't write the bundle's working spool in {out} (No space left on device) — "
-                            "nothing was written; free space there or write the bundle elsewhere")
+                            "nothing was written; free space or check the disk there, or write the bundle elsewhere")
     assert sorted(p.name for p in out.iterdir()) == []
 
 
@@ -597,8 +625,7 @@ def test_a_read_only_bundle_folder_is_refused_at_once(far, tmp_path):
 
 @pytest.mark.parametrize("message,code", [("database or disk is full", 13),
                                           ("database or disk is full", None),
-                                          ("disk I/O error", 778),
-                                          ("Disk quota exceeded", 10)])
+                                          ("disk I/O error", 778)])
 def test_a_full_disk_sqlite_reports_is_refused_not_moved_to_the_temp_folder(far, tmp_path, monkeypatch, message, code):
     """The spool file made, the disk then full: SQLite says so (SQLITE_FULL)
     — refused like any full folder, never a fallback that fills another disk."""
@@ -621,4 +648,29 @@ def test_a_full_disk_sqlite_reports_is_refused_not_moved_to_the_temp_folder(far,
     with pytest.raises(ValueError, match=rf"can't write the bundle's working spool in {out} "
                                          rf"\({message}\)"):
         export_bundle(open_set([str(r1), str(r2)]), "pine", str(out / "all.tar"), mode="all")
+    assert sorted(p.name for p in out.iterdir()) == []
+
+
+@pytest.mark.parametrize("code,why", [("EDQUOT", "Disk quota exceeded"), ("ENOSPC", "No space left on device"),
+                                      ("EROFS", "Read-only file system")])
+def test_a_spool_the_disk_cant_take_is_refused_from_the_probe_write(far, tmp_path, monkeypatch, code, why):
+    """A quota SQLite would report only as "disk I/O error" (and, on Python
+    3.10, with no code to tell it from a lock it can't take) arrives as the
+    OSError it is: the spool file's first write is a plain one."""
+    import errno
+
+    from mmw.site import export
+    r1, r2 = far
+    out = tmp_path / "out"
+    out.mkdir()
+    real = os.write
+
+    def write(fd, data):
+        if os.readlink(f"/proc/self/fd/{fd}").endswith(export.SPOOL_SUFFIX):
+            raise OSError(getattr(errno, code), why)
+        return real(fd, data)
+    monkeypatch.setattr(os, "write", write)
+    with pytest.raises(ValueError) as e:
+        export_bundle(open_set([str(r1), str(r2)]), "pine", str(out / "all.tar"), mode="all")
+    assert f"can't write the bundle's working spool in {out} ({why})" in str(e.value)
     assert sorted(p.name for p in out.iterdir()) == []

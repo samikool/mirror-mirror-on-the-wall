@@ -1214,12 +1214,16 @@ def cmd_site_clean(root: Path = _ROOT,
 def cmd_site_merge(older: str = typer.Argument(..., help="The repository to fold in: its label or key"),
                    newer: str = typer.Argument(..., help="The repository it is: its history goes here"),
                    dry_run: bool = typer.Option(False, "--dry-run", help="Say what would move; change nothing"),
+                   abandon: bool = typer.Option(False, "--abandon",
+                                                help="Give up an unfinished merge: NEWER keeps the points already "
+                                                     "carried, OLDER keeps its own; run the merge again later"),
                    yes: bool = _YES, root: Path = _ROOT):
     """Make one repository of an archive held here under two URLs (http and
     https, or a renamed host): OLDER's points join NEWER's history, NEWER
-    serves, and OLDER's paths stop being served."""
+    serves, and OLDER's paths stop being served. Run again, it finishes one
+    that was interrupted."""
     from mmw.commands.site import merge
-    raise typer.Exit(merge(older, newer, dry_run, yes, root))
+    raise typer.Exit(merge(older, newer, dry_run, yes, root, abandon))
 
 
 @site_app.command("combine")

@@ -150,7 +150,8 @@ class SiteSection(Page):
         except Exception as e:  # noqa: BLE001 — a refusal, the lock: said on the page
             # Re-read all the same: part of it may have happened (several
             # repositories, one root's lock held part-way).
-            self.app.call_from_thread(self.after, str(e), "error")
+            from mmw.site.db import error_words
+            self.app.call_from_thread(self.after, error_words(e), "error")
             return
         notes = getattr(result, "tls_notes", [])
         self.app.call_from_thread(self.after, "; ".join([done, *notes]))

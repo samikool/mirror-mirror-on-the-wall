@@ -8,6 +8,13 @@ from mmw.cli import app
 from mmw.site.lock import LockHeld
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "mmw"
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _help(command):
+    return ANSI.sub("", CliRunner().invoke(app, ["site", command, "--help"]).output)
+
+
 NAMED = re.compile(r"mmw site ([a-z-]+)(?: [^\"'\n`]*?)? --break-lock")
 
 
@@ -15,7 +22,7 @@ def test_the_lock_refusal_names_a_command_that_exists_and_takes_it():
     said = str(LockHeld("host 1 2026-12-12T10:00:00"))
     assert "--break-lock" in said and NAMED.search(said), said
     command = NAMED.search(said).group(1)
-    out = CliRunner().invoke(app, ["site", command, "--help"]).output
+    out = _help(command)
     assert "--break-lock" in out, out
 
 
@@ -35,5 +42,5 @@ def test_every_message_in_the_source_naming_break_lock_names_a_command_that_take
             named.add(found.group(1))
     assert named
     for command in named:
-        out = CliRunner().invoke(app, ["site", command, "--help"]).output
+        out = _help(command)
         assert "--break-lock" in out, f"mmw site {command} has no --break-lock"

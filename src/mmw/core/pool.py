@@ -990,18 +990,18 @@ class Pool:
             disk_io.ops.mkdir(self._tmp_dir, parents=True, exist_ok=True)
             disk_io.ops.mkdir(db_path.parent, parents=True, exist_ok=True)
             self._conn = sqlite3.connect(db_path, check_same_thread=False)
-            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._enable_wal()
             self._conn.executescript(SCHEMA)
             self._migrate_repository_points()
             # Pre-kind databases: CREATE TABLE IF NOT EXISTS won't add the
             # column, so patch it in (instant in SQLite; keeps existing pools usable).
             if "last_seen" not in {r[1] for r in self._conn.execute("PRAGMA table_info(network_points)")}:
-                self._conn.execute("ALTER TABLE network_points ADD COLUMN last_seen TEXT NOT NULL DEFAULT ''")
+                self._add_column("ALTER TABLE network_points ADD COLUMN last_seen TEXT NOT NULL DEFAULT ''")
             cols = {r[1] for r in self._conn.execute("PRAGMA table_info(refs)")}
             if "kind" not in cols:
-                self._conn.execute("ALTER TABLE refs ADD COLUMN kind TEXT NOT NULL DEFAULT 'pkg'")
+                self._add_column("ALTER TABLE refs ADD COLUMN kind TEXT NOT NULL DEFAULT 'pkg'")
             if "source" not in cols:
-                self._conn.execute("ALTER TABLE refs ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+                self._add_column("ALTER TABLE refs ADD COLUMN source TEXT NOT NULL DEFAULT ''")
             # After the ALTER, never inside SCHEMA: executescript would run this
             # before the column exists on a pre-source database.
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_refs_source ON refs(source)")
@@ -1023,14 +1023,14 @@ class Pool:
             # legacy columns once. Rows already carrying dims are untouched.
             bcols = {r[1] for r in self._conn.execute("PRAGMA table_info(bundles)")}
             if "kind" not in bcols:
-                self._conn.execute("ALTER TABLE bundles ADD COLUMN kind TEXT NOT NULL DEFAULT 'bundle'")
+                self._add_column("ALTER TABLE bundles ADD COLUMN kind TEXT NOT NULL DEFAULT 'bundle'")
             if "runtime" not in bcols:
-                self._conn.execute("ALTER TABLE bundles ADD COLUMN runtime TEXT")
+                self._add_column("ALTER TABLE bundles ADD COLUMN runtime TEXT")
             mcols = {r[1] for r in self._conn.execute("PRAGMA table_info(mirrors)")}
             if "dims" not in mcols:
-                self._conn.execute("ALTER TABLE mirrors ADD COLUMN dims TEXT NOT NULL DEFAULT '{}'")
+                self._add_column("ALTER TABLE mirrors ADD COLUMN dims TEXT NOT NULL DEFAULT '{}'")
             if "options" not in mcols:
-                self._conn.execute("ALTER TABLE mirrors ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")
+                self._add_column("ALTER TABLE mirrors ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")
             # Fill pre-dims rows, and repair rows an older mmw re-recorded
             # (it updates the legacy columns only, leaving dims stale).
             rows = self._conn.execute(
@@ -1122,6 +1122,31 @@ class Pool:
         if not read_only:
             from mmw.core import legacy_points
             self.upgrade_notes = legacy_points.upgrade(self)
+
+    def _enable_wal(self, timeout: float = 30.0) -> None:
+        """Switch a fresh database to WAL, waiting out other opens doing the same.
+        SQLite answers "database is locked" to the journal-mode switch at once,
+        without consulting the busy timeout, when another connection is
+        mid-switch; so retry it here until the deadline, then raise."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                return
+            except sqlite3.OperationalError as e:
+                if "locked" not in str(e) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+
+    def _add_column(self, statement: str) -> None:
+        """`ALTER TABLE ... ADD COLUMN` for a column the caller found missing.
+        Two opens of one fresh pool can both find it missing; the loser's
+        ALTER fails with "duplicate column name", and the column is there."""
+        try:
+            self._conn.execute(statement)
+        except sqlite3.OperationalError as e:
+            if "duplicate column name" not in str(e):
+                raise
 
     def _migrate_repository_points(self) -> None:
         with self._lock:

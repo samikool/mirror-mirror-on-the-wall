@@ -19,6 +19,8 @@ class Job(Protocol):
     """A long piece of work shown in one section (a sync, a transfer, a
     far-side run). It registers itself while it runs."""
     running: bool
+    # Optional: ended for the sidebar, still finishing what it can't leave (a quit asks).
+    # finishing: bool
 
     def stop(self) -> None: ...
 
@@ -81,10 +83,13 @@ class SectionedApp(UpdateOffers, ThemedApp):
             self._sync_label()
 
     def running_jobs(self) -> list[Job]:
-        """In sidebar order, so a quit lists them the way the sidebar does."""
+        """What a quit asks about, in sidebar order, so it lists them the way
+        the sidebar does: the running jobs, and any that has ended for the
+        sidebar but is still finishing work it can't leave part-way
+        (`finishing`: a sync recording its points)."""
         order = {s.mode: i for i, s in enumerate(self.SECTIONS)}
         jobs = sorted(self.jobs.items(), key=lambda kv: order.get(kv[0], len(order)))
-        return [job for _mode, job in jobs if getattr(job, "running", False)]
+        return [job for _mode, job in jobs if getattr(job, "running", False) or getattr(job, "finishing", False)]
 
     def _job_property(mode: str):    # noqa: N805 — a property factory, used below
         def get(self):

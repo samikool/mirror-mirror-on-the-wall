@@ -183,6 +183,7 @@ class ExportRun(RunView):
     def __init__(self, choice: ExportChoice):
         super().__init__(choice.bytes, list(choice.labels))
         self._choice = choice
+        self._notes: list[str] = []             # what the plan warned of, said before anything is written
         self.subtitle = f"→ {choice.target}"
 
     def job(self, progress, stop):
@@ -190,13 +191,30 @@ class ExportRun(RunView):
         c = self._choice
         return export_bundle(self.app.mset, c.target, c.out, repos=set(c.repos), mode=c.mode, since=c.since,
                              progress=lambda _e, **d: progress("receive", bytes=d["bytes"], name=d["name"]),
-                             stop_event=stop)
+                             stop_event=stop, on_plan=self._planned)
+
+    def _planned(self, result) -> None:
+        """From the worker, once planned: its warnings said now, as the CLI
+        says them — so a write that then fails still shows them."""
+        self._notes = list(result.notes)
+        if self._notes:
+            self.app.call_from_thread(self._show_notes)
+
+    def _warnings(self, notes) -> str:
+        from textual.markup import escape
+        return "".join(f"\n[$warning]⚠ {escape(note)}[/]" for note in notes)
+
+    def _show_notes(self) -> None:
+        if self.is_attached and not self.finished:
+            self.query_one("#run-done", Static).update(self._warnings(self._notes).lstrip("\n"))
+
+    def failure_notes(self) -> str:
+        return self._warnings(self._notes)
 
     def _done(self, result) -> None:
         from textual.markup import escape
         self.query_one("#run-done", Static).update(
             f"[b $success]✓ wrote {escape(result.out)} — {result.points} point(s) for {escape(result.target)}[/]\n"
-            f"next time, only newer points are sent to {escape(result.target)}"
-            + "".join(f"\n[$warning]⚠ {escape(note)}[/]" for note in result.notes))
+            f"next time, only newer points are sent to {escape(result.target)}" + self._warnings(result.notes))
         self.set_status("")
         self._finish()

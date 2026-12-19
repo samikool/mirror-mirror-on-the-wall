@@ -96,12 +96,12 @@ GOLDEN_NEW = "8df697bc8ea27feadd583a7c986620904430365e280e675ea903dd77d0607a6e"
 def _record_some(r1):
     """elm has debian's two days: the files those carried don't go again,
     though other's points carry them too."""
-    from mmw.site.export import plan_root_export
+    from test_site_export_plan import repos_planned
     home = H.root_home(r1)
-    first = list(plan_root_export(home, "elm", repos=None, mode="new", since=None))
+    first = repos_planned(home, "elm")
     with SiteDB(home) as db:
-        db.record_export("elm", [(rx.key, p.ident, files) for rx in first for _t, p, files in rx.points
-                                 if rx.key == DEB], "20261115T000000Z")
+        db.record_export("elm", [(rx["key"], pt["ident"], pt["files"]) for rx in first for pt in rx["points"]
+                                 if rx["key"] == DEB], "20261115T000000Z")
 
 
 def test_the_bundle_is_byte_identical(far, tmp_path):
@@ -560,3 +560,65 @@ def test_the_first_touch_happens_however_early_the_clock(tmp_path, monkeypatch):
         assert spool.path.stat().st_mtime > time.time() - 3600
     finally:
         spool.close()
+
+
+def test_a_folder_the_spool_cant_be_made_in_is_refused_at_once(far, tmp_path, monkeypatch):
+    """Only a folder SQLite can't lock in moves the spool to the temporary
+    folder: one the bundle can't be written to (full, read-only, not ours)
+    is refused before anything is written, naming the folder and why."""
+    import errno
+    import tempfile
+    r1, r2 = far
+    out = tmp_path / "out"
+    out.mkdir()
+
+    def full(*a, **k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(tempfile, "mkstemp", full)
+    with pytest.raises(ValueError) as e:
+        export_bundle(open_set([str(r1), str(r2)]), "pine", str(out / "all.tar"), mode="all")
+    assert str(e.value) == (f"can't write the bundle's working spool in {out} (No space left on device) — "
+                            "nothing was written; free space there or write the bundle elsewhere")
+    assert sorted(p.name for p in out.iterdir()) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes anywhere")
+def test_a_read_only_bundle_folder_is_refused_at_once(far, tmp_path):
+    r1, r2 = far
+    out = tmp_path / "ro"
+    out.mkdir()
+    out.chmod(0o555)
+    try:
+        with pytest.raises(ValueError, match=rf"can't write the bundle's working spool in {out} \(Permission denied\)"):
+            export_bundle(open_set([str(r1), str(r2)]), "pine", str(out / "all.tar"), mode="all")
+    finally:
+        out.chmod(0o755)
+
+
+@pytest.mark.parametrize("message,code", [("database or disk is full", 13),
+                                          ("database or disk is full", None),
+                                          ("disk I/O error", 778),
+                                          ("Disk quota exceeded", 10)])
+def test_a_full_disk_sqlite_reports_is_refused_not_moved_to_the_temp_folder(far, tmp_path, monkeypatch, message, code):
+    """The spool file made, the disk then full: SQLite says so (SQLITE_FULL)
+    — refused like any full folder, never a fallback that fills another disk."""
+    import sqlite3
+
+    from mmw.site import export
+    r1, r2 = far
+    real = export._Spool._open
+
+    def full(self, where):
+        if where:
+            e = sqlite3.OperationalError(message)
+            if code is not None:
+                e.sqlite_errorcode = code
+            raise e
+        real(self, where)
+    monkeypatch.setattr(export._Spool, "_open", full)
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(ValueError, match=rf"can't write the bundle's working spool in {out} "
+                                         rf"\({message}\)"):
+        export_bundle(open_set([str(r1), str(r2)]), "pine", str(out / "all.tar"), mode="all")
+    assert sorted(p.name for p in out.iterdir()) == []

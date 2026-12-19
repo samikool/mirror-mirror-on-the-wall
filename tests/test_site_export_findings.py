@@ -8,14 +8,13 @@ from site_format3 import write_format3
 
 from mmw.site.apply import ApplyError, apply_bundle, apply_to_set
 from mmw.site.db import SiteDB
-from mmw.site.export import plan_root_export
 from mmw.site.mset import open_set
 from mmw.site.tracks import split_tracks
 
 from test_dry_run_totals import two_mirrors  # noqa: F401
 from test_site_apply_format3 import _c_mirror, flat_point, oak_set  # noqa: F401
 from test_site_apply_timeline import _apply, _bundle, env, set_a  # noqa: F401
-from test_site_export_plan import KEY, site  # noqa: F401
+from test_site_export_plan import KEY, plan, repos_planned, site  # noqa: F401
 from test_site_export_write import one_root  # noqa: F401
 from test_snapshot_repo_versions import _key
 
@@ -63,10 +62,10 @@ def test_a_format2_manifest_only_row_outside_the_root_is_refused(env, tmp_path):
 def test_an_incremental_export_says_every_size(site):  # noqa: F811
     from mmw.site.export import root_export_plan
     home, _store = site
-    first = list(plan_root_export(home, "elm", repos=None, mode="new", since=None))
+    first = repos_planned(home, "elm")
     with SiteDB(home) as db:
-        db.record_export("elm", [(KEY, p.ident, files) for rx in first for _t, p, files in rx.points
-                                 if p.date < "20261103"], "20261115T000000Z")
+        db.record_export("elm", [(KEY, pt["ident"], pt["files"]) for rx in first for pt in rx["points"]
+                                 if pt["date"] < "20261103"], "20261115T000000Z")
     plan = root_export_plan(home, "elm", repos=None, mode="new", since=None)
     every = {c for rx in plan["repos"] for pt in rx["points"] for c in pt["files"].values()}
     assert set(plan["send"]) < every                        # p1.deb, p2.deb went before …
@@ -87,17 +86,16 @@ def test_a_point_widened_after_export_goes_again(site):  # noqa: F811
     with SiteDB(home) as db:
         import_rows(db, store, KEY, "debian", [r.base], narrow, {c: len(b) for c, b in r.blobs.items()},
                     "20261109T120000Z", None, set())
-    first = list(plan_root_export(home, "elm", repos=None, mode="new", since=None))
+    first = repos_planned(home, "elm")
     with SiteDB(home) as db:
-        db.record_export("elm", [(KEY, p.ident, files) for rx in first for _t, p, files in rx.points],
+        db.record_export("elm", [(KEY, pt["ident"], pt["files"]) for rx in first for pt in rx["points"]],
                          "20261115T000000Z")
         import_rows(db, store, KEY, "debian", [r.base], r.rows, {c: len(b) for c, b in r.blobs.items()},
                     "20261110T120000Z", None, set())                      # the same Release, widened
-    again = list(plan_root_export(home, "elm", repos=None, mode="new", since=None))
-    ((_t, p, files),) = [pt for rx in again for pt in rx.points]
+    again, blobs = plan(home, "elm")
+    (files,) = [pt["files"] for rx in again for pt in rx["points"]]
     assert "ex.org/debian/pool/q2.deb" in files
-    from mmw.site.export import export_blobs
-    assert files["ex.org/debian/pool/q2.deb"] in export_blobs(home, "elm", again, "new")
+    assert files["ex.org/debian/pool/q2.deb"] in blobs
 
 
 # I3 ── an incomplete point from another far side says how to complete it there

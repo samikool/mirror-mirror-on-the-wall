@@ -5,6 +5,7 @@ never a secret."""
 import json
 import queue
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -131,7 +132,7 @@ class SshRoot:
         rows = self._call("status")
         self._newest = {r["repo"]: r["newest"] for r in rows}
         return [RepoState(r["repo"], r["label"], r["bases"], _version({**r["serving"], "repo": r["repo"]})
-                          if r["serving"] else None, r["held"]) for r in rows]
+                          if r["serving"] else None, r["held"], merge_from=r.get("merge_from")) for r in rows]
 
     def newest(self, repo: str) -> int | None:
         if not hasattr(self, "_newest"):
@@ -159,9 +160,34 @@ class SshRoot:
         makes no extra round-trip); an apply to this root refreshes it."""
         return set(self._info.get("foreign", ()))
 
-    def set_identity(self, *, members=None, hosts=None) -> None:
+    def set_identity(self, *, members=None, hosts=None) -> bool:
+        """Whether what the cached `info` says of the root was re-read after
+        (as `refresh_info`): a hosts map moved changes the hostnames it serves."""
         self._call("set-identity", input=json.dumps({k: v for k, v in (("members", members), ("hosts", hosts))
                                                       if v is not None}).encode())
+        return self.refresh_info()
+
+    def refresh_info(self) -> bool:
+        """The root changed (an apply, a move, its identity): what the cached
+        `info` says of its mutable fields (foreign, hostnames, members) is
+        stale. Only those are taken — its name, set id, network and path stay
+        as `self.info` has them — and only when they are lists of strings. The change has
+        succeeded, so a failed or odd reply keeps the old cache; False says so."""
+        try:
+            fresh = self._call("info")
+        except Exception:  # noqa: BLE001 — ssh, remote and apply errors alike: never fail a finished change
+            return False
+        if not isinstance(fresh, dict):
+            return False
+        taken = {}
+        for key in ("foreign", "hostnames", "members"):
+            value = fresh.get(key, [] if key == "foreign" else None)    # an older remote says no foreign
+            if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+                return False
+            taken[key] = value
+        self._info.update(taken)
+        self.info = replace(self.info, members=tuple(taken["members"]))     # who, where and what stay
+        return True
 
     def keep_setting(self) -> "int | str":
         keep = self._call("keep-versions")["keep"]
@@ -420,11 +446,12 @@ class SshRoot:
         return ServingFacts(**got)
 
     def move_out_info(self, key: str) -> dict:
-        return self._call("move-out-info", key)
+        return self._call("move-out-info", key, "confirms-mirror-entries")
 
-    def move_in(self, key: str, info: dict) -> tuple[bool, list[str]]:
+    def move_in(self, key: str, info: dict) -> tuple[bool, list[str], bool]:
         got = self._call("move-in", key, input=json.dumps(info).encode())
-        return got["changed"], got.get("lines", [])          # an older far side says no lines
+        # An older far side says no lines, and never that it took a mirror entry.
+        return got["changed"], got.get("lines", []), got.get("foreign") is True
 
     def move_out_finish(self, key: str, to: str, info: dict) -> bool:
         return self._call("move-out-finish", key, to, input=json.dumps(info).encode())["changed"]
@@ -634,31 +661,10 @@ class RemoteApply:
         self.first_time = bool(event.get("first_time"))
         self._done = True
         result = ApplyResult(**event["result"])
-        if not self.dry_run and not self._refresh_info():
+        if not self.dry_run and not self.root.refresh_info():
             result.lines.append(f"  {self.root.info.name}: couldn't re-read what it serves after this apply — "
                                 "it is re-read next time mmw opens it")
         return result
-
-    def _refresh_info(self) -> bool:
-        """The apply changed the root: what the cached `info` says of its
-        mutable fields (foreign, hostnames) is stale. Only those are taken —
-        name, set id and members stay as `self.root.info` has them — and only
-        when they are lists of strings. The apply has succeeded, so a failed
-        or odd reply keeps the old cache; False says so."""
-        try:
-            fresh = self.root._call("info")
-        except Exception:  # noqa: BLE001 — ssh, remote and apply errors alike: never fail a finished apply
-            return False
-        if not isinstance(fresh, dict):
-            return False
-        taken = {}
-        for key in ("foreign", "hostnames"):
-            value = fresh.get(key, [] if key == "foreign" else None)    # an older remote says no foreign
-            if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
-                return False
-            taken[key] = value
-        self.root._info.update(taken)
-        return True
 
     def __exit__(self, *exc) -> None:
         try:

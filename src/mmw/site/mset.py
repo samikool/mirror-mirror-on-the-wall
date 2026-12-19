@@ -140,6 +140,9 @@ class LocalRoot:
                 update["hosts_at"] = f"{time.time():.6f}"
             save_settings(self.home, s.model_copy(update=update))
         self._hostnames = None
+        if members is not None:                         # as it says of itself from now on
+            from dataclasses import replace
+            self.info = replace(self.info, members=tuple(members))
 
     def keep_setting(self) -> "int | str":
         from mmw.site.home import load_site
@@ -310,7 +313,7 @@ class LocalRoot:
         from mmw.site import ops
         return ops.move_out_info(self.home, key)
 
-    def move_in(self, key: str, info: dict) -> tuple[bool, list[str]]:
+    def move_in(self, key: str, info: dict) -> tuple[bool, list[str], bool]:
         from mmw.site import ops
         return ops.move_in(self.home, key, info)
 

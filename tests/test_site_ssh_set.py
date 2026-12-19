@@ -241,7 +241,7 @@ def test_an_older_far_side_move_in_reply_has_no_lines(hosts, tmp_path, monkeypat
     cfg, net, md, r1, r2 = _split(hosts, tmp_path)
     root = next(r for r in open_set().roots if r.info.name == "r2")
     monkeypatch.setattr(sshroot.SshRoot, "_call", lambda self, *a, **k: {"changed": True})
-    assert root.move_in("k", {}) == (True, [])
+    assert root.move_in("k", {}) == (True, [], False)
 
 
 def test_an_ssh_root_knows_straight_away_which_repositories_it_deployed(hosts, tmp_path, monkeypatch):  # noqa: F811
@@ -331,3 +331,131 @@ def test_an_older_far_sides_reply_without_foreign_refreshes_cleanly(hosts, tmp_p
     assert committed and ssh_root.foreign_repos() == set()
     assert "new.example" in ssh_root.hostnames()
     assert not any("couldn't re-read" in line for line in result.lines)
+
+
+def _deployed_on_ssh_root(hosts, tmp_path, monkeypatch):  # noqa: F811
+    from test_site_apply_timeline import _add_c
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    elm = net.model_copy(update={"name": "elm", "root": tmp_path / "pub-elm"})
+    cfg2 = _add_c(cfg, md).model_copy(update={"networks": [net, elm]})
+    apply_to_set(open_set(), str(_bundle(cfg2, elm, md, tmp_path / "y1", from_ref=None)),
+                 place={"*": f"farhost:{r2}"}, deploy={"c"}, say=quiet)
+    return r1, r2, "https://example.net/c"
+
+
+def test_a_deployed_repository_moves_off_an_ssh_root_with_its_mirror_entry(hosts, tmp_path, monkeypatch):  # noqa: F811
+    r1, r2, c = _deployed_on_ssh_root(hosts, tmp_path, monkeypatch)
+    ops.move_repo(open_set(), "c", "r1")
+    m = open_set()
+    local, far = (next(r for r in m.roots if r.is_local), next(r for r in m.roots if not r.is_local))
+    assert local.foreign_repos() == {c} and far.foreign_repos() == set()
+    assert "example.net" in "".join(p.read_text() for p in sorted((r1 / "nginx").rglob("*.conf")))
+
+
+def test_an_older_far_sides_move_info_without_mirror_entries_still_moves(hosts, tmp_path, monkeypatch):  # noqa: F811
+    from mmw.site.sshroot import SshRoot
+    r1, r2, c = _deployed_on_ssh_root(hosts, tmp_path, monkeypatch)
+    real = SshRoot._call
+
+    def call(self, verb, *args, **kw):
+        out = real(self, verb, *args, **kw)
+        if verb == "move-out-info":
+            out.pop("foreign_mirrors", None)                    # an older mmw doesn't say
+        return out
+    monkeypatch.setattr(SshRoot, "_call", call)
+    result = ops.move_repo(open_set(), "c", "r1")
+    assert any("r2's mmw cannot report mirror entries" in n and "--deploy 'c'" in n for n in result.notes)
+    assert _labels(r1) == ["a", "c"]
+
+
+def test_an_ssh_root_knows_what_it_serves_after_a_move_in_the_same_set(hosts, tmp_path):  # noqa: F811
+    """Both ways: the open set's ssh root re-reads its hostnames once a
+    move ends, so the set routes each hostname to its new root at once."""
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    mset = open_set()
+    ssh_root = next(r for r in mset.roots if not r.is_local)
+    assert ssh_root.hostnames() == {HOST_B}
+    ops.move_repo(mset, "b", "r1")
+    assert ssh_root.hostnames() == set() and mset.owner(HOST_B).info.name == "r1"
+    ops.move_repo(mset, "a", "r2")
+    assert ssh_root.hostnames() == {HOST_A} and mset.owner(HOST_A) is ssh_root
+
+
+def test_an_ssh_roots_identity_change_re_reads_what_it_serves(hosts, tmp_path):  # noqa: F811
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    mset = open_set()
+    ssh_root = next(r for r in mset.roots if not r.is_local)
+    ops.move_repo(open_set(), "b", "r1")                     # another set did it: this one's cache is old
+    assert ssh_root.hostnames() == {HOST_B}
+    assert ssh_root.set_identity(members=list(ssh_root.info.members)) is True
+    assert ssh_root.hostnames() == set()
+
+
+def test_a_move_says_when_an_ssh_root_cant_re_read_what_it_serves(hosts, tmp_path, monkeypatch):  # noqa: F811
+    from mmw.site.sshroot import SshRoot
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    real, switched = SshRoot._call, []
+
+    def call(self, verb, *args, **kw):
+        if verb == "set-identity":
+            switched.append(True)
+        if verb == "info" and switched:
+            raise ValueError("connection reset")
+        return real(self, verb, *args, **kw)
+    monkeypatch.setattr(SshRoot, "_call", call)
+    result = ops.move_repo(open_set(), "b", "r1")
+    assert "r2: couldn't re-read what it serves after this move — it is re-read next time mmw opens it" \
+        in result.notes
+    assert _labels(r1) == ["a", "b"]
+
+
+def test_an_older_destination_that_does_not_take_the_mirror_entry_leaves_it_with_the_old_root(hosts, tmp_path, monkeypatch):  # noqa: F811
+    """A newer mmw moving a deployed repository into a root whose mmw is
+    older (its move-in reply never says it took the entry): the old root
+    keeps the entry, and the move says so and what to do."""
+    from mmw.site.sshroot import SshRoot
+    from test_site_apply_timeline import _add_c
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    elm = net.model_copy(update={"name": "elm", "root": tmp_path / "pub-elm"})
+    cfg2 = _add_c(cfg, md).model_copy(update={"networks": [net, elm]})
+    apply_to_set(open_set(), str(_bundle(cfg2, elm, md, tmp_path / "y1", from_ref=None)),
+                 place={"*": str(r1)}, deploy={"c"}, say=quiet)
+    c = "https://example.net/c"
+    real = SshRoot._call
+
+    def call(self, verb, *args, **kw):
+        out = real(self, verb, *args, **kw)
+        if verb == "move-in":
+            out.pop("foreign", None)                           # an older mmw's reply
+        return out
+    monkeypatch.setattr(SshRoot, "_call", call)
+    result = ops.move_repo(open_set(), "c", "r2")
+    assert any(n.startswith("c: r2's mmw is older and didn't take its mirror entry") and
+               "r1 keeps it" in n for n in result.notes), result.notes
+    local = next(r for r in open_set().roots if r.is_local)
+    assert c in local.foreign_repos()
+
+
+def test_old_driver_gets_upgrade_advice_before_moving_a_deployed_repository(hosts, tmp_path, monkeypatch):  # noqa: F811
+    r1, r2, c = _deployed_on_ssh_root(hosts, tmp_path, monkeypatch)
+    far = next(r for r in open_set().roots if not r.is_local)
+    with pytest.raises(ValueError, match="Update mmw on the machine starting the move"):
+        far._call("move-out-info", c)                      # the request made by v1.5.11
+    assert c in far.foreign_repos() and _labels(r1) == ["a"]
+    info = far.move_out_info(c)
+    far.move_out_finish(c, "r1", info)                     # an unacknowledged finish still preserves the entry
+    assert c in far.foreign_repos()
+
+
+def test_every_open_root_knows_a_root_added_to_the_mirror(hosts, tmp_path):  # noqa: F811
+    """Adding a root rewrites each root's members: the open set's roots —
+    ssh and local — say so at once, not only once reopened."""
+    cfg, net, md, r1, r2 = _split(hosts, tmp_path)
+    mset = open_set()
+    ops.add_root(mset, str(tmp_path / "r3"))
+    for root in mset.roots:
+        assert set(root.info.members) == {"r1", "r2", "r3"}, root
+    ssh_root = next(r for r in mset.roots if not r.is_local)
+    assert ssh_root.info.name == "r2" and ssh_root.info.location == f"farhost:{r2}"

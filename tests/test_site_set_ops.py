@@ -233,3 +233,23 @@ def test_serve_and_tidy_say_each_file(hosts, tmp_path):  # noqa: F811
     removed = []
     assert ops.tidy_set(open_set(), progress=removed.append) == ["b"]
     assert removed and all(isinstance(p, str) for p in removed)
+
+
+def test_a_repository_with_nothing_served_yet_moves_whole(hosts, tmp_path):  # noqa: F811
+    """A repository whose only point is incomplete has no version yet: the
+    move still makes it in the new root — it is not lost between the two."""
+    from mmw.site.tracks import PointDraft
+    *_, r1, r2 = _split(hosts, tmp_path)
+    key = "https://example.net/c/"
+    with SiteDB(read_root(str(r2)).home) as db:
+        db.ensure_repo(key, "c", ["example.net/c"])
+        tid = db.ensure_track(key, "example.net/c", {})
+        db.import_point(tid, PointDraft("example.net/c", "content:c1", "20261101T000000Z", {},
+                                        {"example.net/c/c.deb": "c" * 64}), {"c" * 64: 10}, "20261101T000000Z", None)
+    ops.move_repo(open_set(), "c", "r1")
+    with SiteDB(read_root(str(r1)).home) as db:
+        st = db.repo_state(key)
+        assert st is not None and st.label == "c" and st.bases == ["example.net/c"]
+        assert [p.ident for t in db.tracks(key) for p in db.points(t.id, stubs=True)] == ["content:c1"]
+    with SiteDB(read_root(str(r2)).home) as db:
+        assert db.repo_state(key) is None

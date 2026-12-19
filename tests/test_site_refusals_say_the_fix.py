@@ -374,3 +374,57 @@ def test_adding_a_wheelhouse_that_creates_pypi_clears_a_stopped_conversions_mark
     add_pypi_packages(home, [make_wheel(tmp_path / "house", "extra", "1.0")])
     with SiteDB(home) as db:
         assert db.repo_state("pypi") is not None and db.get_meta(A.STARTED) is None
+
+
+def test_a_repository_moved_into_a_stopped_conversion_clears_its_marker(old_far, monkeypatch):  # noqa: F811
+    """A repository made here by a move is not the conversion's: its claim
+    on this root ends, as when an adopt or an apply makes one."""
+    from mmw.site import adopt as A
+    dest = old_far
+    tree = A.find_apply_tree(dest)
+    home = _stopped_and_walked_away(dest, monkeypatch)
+    info = {"label": "Other", "bases": ["other.example/x"], "held": False, "serving": None, "tracks": [],
+            "versions": [{"number": 1, "label": "Other", "digest": "d", "stamp": "20260101T000000Z",
+                          "snap_label": None, "files": []}]}
+    ops.move_in(home, "other-repo", info)
+    with SiteDB(home) as db:
+        assert db.repo_state("other-repo") is not None and db.get_meta(A.STARTED) is None
+    with pytest.raises(ValueError, match="is already an mmw mirror — nothing to convert"):
+        A.adopt_apply_tree(tree)
+
+
+def test_a_failed_adopt_into_a_stopped_conversion_keeps_its_marker(old_far, monkeypatch, tmp_path):  # noqa: F811
+    """An adopt that fails before it makes its repository leaves the
+    conversion's claim as it was: the conversion can still finish."""
+    from apt_tree import make_tree
+    from mmw.site import adopt as A
+    dest = old_far
+    tree = A.find_apply_tree(dest)
+    home = _stopped_and_walked_away(dest, monkeypatch)
+    make_tree(tmp_path / "other" / "debian")
+
+    real = A._ingest
+
+    def broken(*a, **k):
+        raise OSError("disk went away")
+    monkeypatch.setattr(A, "_ingest", broken)
+    r = CliRunner().invoke(cli.app, ["site", "adopt", str(tmp_path / "other" / "debian"), "--root", str(dest),
+                                     "--as", "other.example/debian", "--unverified", "--yes"])
+    assert r.exit_code != 0 and "disk went away" in r.output, r.output
+    with SiteDB(home) as db:
+        assert db.get_meta(A.STARTED)
+    monkeypatch.setattr(A, "_ingest", real)
+    assert A.adopt_apply_tree(tree).converted
+
+
+def test_only_a_repository_made_outside_a_conversion_ends_its_claim(home):
+    from mmw.site.db import STARTED
+    with SiteDB(home) as db:
+        db.set_meta(STARTED, "1")
+        db.converting = True
+        db.ensure_repo("conv", "conv", ["c.example/x"])
+        db.converting = False
+        db.ensure_repo("conv", "conv", ["c.example/x", "c.example/y"])     # here already: not made
+        assert db.get_meta(STARTED) == "1"
+        db.add_version("other", "Other", 1, "d", "20260101T000000Z", None, ["o.example/x"], [])
+        assert db.get_meta(STARTED) is None

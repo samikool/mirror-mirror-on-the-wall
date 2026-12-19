@@ -108,7 +108,7 @@ def _state(st, newest) -> dict:
     serving = ({"number": st.serving.number, "stamp": st.serving.stamp, "snap_label": st.serving.snap_label,
                 "digest": st.serving.digest} if st.serving else None)
     return {"repo": st.repo, "label": st.label, "bases": st.bases, "serving": serving, "held": st.held,
-            "newest": newest}
+            "newest": newest, **({"merge_from": st.merge_from} if st.merge_from else {})}
 
 
 def serve_root_command(argv: list[str], stdin: BinaryIO, stdout: BinaryIO) -> int:
@@ -193,6 +193,14 @@ def _simple(fn):
         _emit(stdout, fn(root, args, stdin))
         return 0
     return verb
+
+
+def _move_out_info(root, args, _stdin):
+    info = root.move_out_info(args[0])
+    if info.get("foreign_mirrors") and "confirms-mirror-entries" not in args[1:]:
+        raise ValueError(f"{info['label']} was deployed from another network. Update mmw on the machine "
+                         "starting the move so it can confirm delivery of the mirror entry, then retry.")
+    return info
 
 
 def _apply(root, args, stdin, stdout) -> int:
@@ -360,8 +368,8 @@ _VERBS = {
     "merge": _simple(lambda r, a, i: {"lines": r.merge(a[0], a[1], confirmed="--confirmed" in a[2:])}),
     "csr": _simple(_csr),
     "cert": _simple(_cert),
-    "move-out-info": _simple(lambda r, a, i: r.move_out_info(a[0])),
-    "move-in": _simple(lambda r, a, i: dict(zip(("changed", "lines"), r.move_in(a[0], _json_in(i))))),
+    "move-out-info": _simple(_move_out_info),
+    "move-in": _simple(lambda r, a, i: dict(zip(("changed", "lines", "foreign"), r.move_in(a[0], _json_in(i))))),
     "move-out-finish": _simple(lambda r, a, i: {"changed": r.move_out_finish(a[0], a[1], _json_in(i))}),
     "set-moving-in": _simple(lambda r, a, i: r.set_moving_in(a[0], a[1] if len(a) > 1 else "") or {"ok": True}),
 }

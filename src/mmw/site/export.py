@@ -53,17 +53,6 @@ def _prefix(mode: str, since: str | None) -> str | None:
     return _since_prefix(since) if mode == "since" else None
 
 
-def plan_root_export(home: Path, target: str, *, repos: set[str] | None, mode: str,
-                     since: str | None) -> Iterator[RepoExport]:
-    """This root's repositories' points to send `target`, a repository at a
-    time. `mode`: new | since | all."""
-    from mmw.site.ops import _ensure_migrated
-    prefix = _prefix(mode, since)
-    _ensure_migrated(home)
-    with SiteDB(home) as db:
-        yield from _plan_repos(db, home, target, repos, mode, prefix)
-
-
 def _plan_repos(db: SiteDB, home: Path, target: str, repos: set[str] | None, mode: str,
                 prefix: str | None) -> Iterator[RepoExport]:
     from mmw.site.ops import _roots, suite_of
@@ -103,16 +92,6 @@ def _plan_repos(db: SiteDB, home: Path, target: str, repos: set[str] | None, mod
                     if ident not in going and (p := db.point_by_ident(t.id, ident)) is not None:
                         rx.before.append(p.id)
         yield rx
-
-
-def export_blobs(home: Path, target: str, plans: Iterable[RepoExport], mode: str) -> dict[str, int]:
-    """checksum → size of what the bundle carries: every file of the chosen
-    points — less, by default, the files of points already sent there. The
-    plans are taken one at a time; the sets are the database's."""
-    with SiteDB(home) as db:
-        for rx in plans:
-            db.carry_points((p.id for _t, p, _f in rx.points), rx.before if mode == "new" else ())
-        return {c: s for chunk in db.carried() for c, s in chunk.items()}
 
 
 # ── one root's part, as plain data (the same over ssh) ──────────────────────
@@ -295,9 +274,14 @@ class _Spool:
             os.close(fd)
             self.path = Path(name)                                # ours: the only file close() removes
             self._open(name)
-        except (sqlite3.Error, OSError) as e:
+        except sqlite3.Error as e:
             self.close()
-            raise _SpoolUnusable(str(e)) from e
+            if _no_room(e):                                       # full or read-only: no other folder helps
+                raise _refused(beside, str(e)) from e
+            raise _SpoolUnusable(str(e)) from e                   # can't lock there (some FUSE, network mounts)
+        except OSError as e:                                      # full, read-only, not ours: no folder helps
+            self.close()
+            raise _refused(beside, e.strerror or str(e)) from e
 
     def _open(self, where: str) -> None:
         import sqlite3
@@ -399,9 +383,27 @@ STALE_SPOOL = 24 * 3600            # seconds: an older spool beside a bundle was
 FRESH_EVERY = 60                   # seconds: how often a live export touches its spool
 
 
+def _no_room(e) -> bool:
+    """An SQLite error that means the folder can't take the bundle at all
+    (full, read-only) — not one only SQLite has (it can't lock there)."""
+    text = str(e).lower()
+    if "quota exceeded" in text:
+        return True
+    code = getattr(e, "sqlite_errorcode", None)               # Python 3.11+
+    if code is not None:
+        return code == 778 or code & 0xFF in (13, 8)                          # SQLITE_IOERR_WRITE, FULL, READONLY
+    return "disk is full" in text or "readonly database" in text
+
+
+def _refused(beside: Path, why: str) -> ValueError:
+    return ValueError(f"can't write the bundle's working spool in {beside.parent} ({why}) — "
+                      "nothing was written; free space there or write the bundle elsewhere")
+
+
 class _SpoolUnusable(Exception):
     """The bundle's folder can't hold an SQLite database (some FUSE or
-    network mounts can't lock one): the spool goes to the temporary folder."""
+    network mounts can't lock one): the spool goes to the temporary folder.
+    A folder that can't be written at all is refused instead."""
 
 
 def _sqlite_tmpdir() -> str:

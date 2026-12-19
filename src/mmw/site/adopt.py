@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from mmw.core.apt_index import release_body
+from mmw.site.db import STARTED
 from mmw.site.store import ChecksumMismatch
 from mmw.site.tracks import _fields, release_date, release_ident
 
@@ -549,7 +550,6 @@ def adopt_tree(home: Path, tree: FoundTree, check: TreeCheck, *, repo: str | Non
     stamp = now_stamp()
     with _session(home) as (db, roots):
         state = db.repo_state(repo)
-        db.delete_meta(STARTED)          # a repository made this way ends a stopped conversion's claim
         if state is not None:
             label = state.label
             result.label = label
@@ -797,7 +797,6 @@ def _adoption_identity(tree):
     return dict(network=tree.network, created=tree.created, label=tree.created_label, files=content_ident(tree.rows))
 
 
-STARTED = 'adoption-started'   # meta: this root's repositories are a conversion's, cleared when it completes
 
 
 def _all_ours(db, tree) -> bool:
@@ -912,6 +911,7 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
     network = {rel: cs for rel, cs in present.items()
                if base_of(rel) is None and provider(rel) in (None, *held)}
     with _session(home) as (db, roots):
+        db.converting = in_place          # what it makes is the conversion's own: its marker stays
         if in_place:
             journal = home / 'adoption.json'
             if not disk_io.ops.exists(journal):

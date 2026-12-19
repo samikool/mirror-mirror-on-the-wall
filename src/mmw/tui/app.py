@@ -277,6 +277,11 @@ class MmwApp(SectionedApp):
         if self.active_sync is not None and self.active_sync.running:
             self.notify("A sync is already running — see the Sync section.", severity="warning")
             return
+        if self.active_sync is not None and self.active_sync.finishing:
+            # Its points are being recorded from the pool as it was synced.
+            self.notify("The last sync is still recording its points — try again in a moment.",
+                        severity="warning")
+            return
         if self.active_sync is not None and self.active_sync.draining:
             # Stopped, but its downloads in flight are still finishing and the
             # pool is not closed yet: a second session would open the same
@@ -349,17 +354,33 @@ class MmwApp(SectionedApp):
             self.notify("A sync is running — add the past point when it has finished.",
                         severity="warning")
             return
+        if self.active_sync is not None and self.active_sync.finishing:
+            # Its points are being recorded: a past fetch would replace the view still doing it.
+            self.notify("The last sync is still recording its points — add the past point in a moment.",
+                        severity="warning")
+            return
+        cfg = self.cfg
+        self._resolving = True
+        self._resolve_section = None
+        self._resolve_stop = None
+        self._resolve_gen += 1
+        gen = self._resolve_gen
         try:
-            run = await asyncio.to_thread(plan_run, self.cfg, self.cfg.settings.mirror_dir, targets)
-        except (LookupError, RuntimeError) as e:          # RuntimeError: the archive failed
-            self.notify(str(e), severity="error", timeout=10)
-            return
-        for note in run.skipped:
-            self.notify(f"Skipped: {note}", severity="warning", timeout=10)
-        mirrors = run.mirrors()
-        if not mirrors:
-            notes = [n for _t, plan in run.runs for n in plan.notes]
-            self.notify("Nothing to fetch. " + " ".join(notes), severity="warning", timeout=15)
-            return
-        await self.switch_mode("sync")
-        await self.screen.start(self.cfg, mirrors, past=run)
+            try:
+                run = await asyncio.to_thread(plan_run, cfg, cfg.settings.mirror_dir, targets)
+            except (LookupError, RuntimeError) as e:          # RuntimeError: the archive failed
+                self.notify(str(e), severity="error", timeout=10)
+                return
+            if gen != self._resolve_gen or self.cfg is not cfg:
+                return
+            for note in run.skipped:
+                self.notify(f"Skipped: {note}", severity="warning", timeout=10)
+            mirrors = run.mirrors()
+            if not mirrors:
+                notes = [n for _t, plan in run.runs for n in plan.notes]
+                self.notify("Nothing to fetch. " + " ".join(notes), severity="warning", timeout=15)
+                return
+            await self.switch_mode("sync")
+            await self.screen.start(cfg, mirrors, past=run, resolution_gen=gen)
+        finally:
+            self._resolving = False

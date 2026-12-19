@@ -620,6 +620,9 @@ class SyncView(Vertical):
         # footer shows it and the tick has stopped.
         self._final_scan = ""
         self._final_scan_done = False
+        # True from every mirror done until its points are recorded (set on the
+        # app's thread, cleared by the recording worker as its last step).
+        self._recording = False
         # dry-run aggregate totals (accumulated as results arrive)
         self._dr_total = 0
         self._dr_in_pool = 0
@@ -637,6 +640,12 @@ class SyncView(Vertical):
                 and bool(self._cards) and not all(c._done for c in self._cards.values()))
 
     @property
+    def finishing(self) -> bool:
+        """Every mirror done (no longer `running`), its points still being
+        recorded: a quit asks first, and waits for them."""
+        return self._recording
+
+    @property
     def draining(self) -> bool:
         """Stopped, but workers may still be finishing and the pool is open."""
         return not self._drained.is_set()
@@ -652,6 +661,9 @@ class SyncView(Vertical):
         return f" ▸ {done}/{total}"
 
     def quit_warning(self) -> str:
+        if self._recording and not self.running:
+            return ("A sync is recording its points and can't stop part-way — mmw quits once they are "
+                    "recorded; leave it to finish rather than kill it.")
         return ("A sync is still running: downloads stop, files already in the pool "
                 "are kept, and the next sync picks up where this one left off.")
 
@@ -915,8 +927,10 @@ class SyncView(Vertical):
         self.post_message(self.Completed(self))
         self._finish_ticking()
         if self._past is not None:
+            self._recording = True
             self._record_past()
         elif not (self._dry_run or self._retry_failed or self._stop_event.is_set()):
+            self._recording = True
             self._record_points()
         _job_ended(self.app)                  # last: the sidebar is never in the way of the work
 
@@ -940,6 +954,7 @@ class SyncView(Vertical):
                 from mmw.core.pool import release_sync_lock
                 self._past_locked = False
                 release_sync_lock()
+            self._recording = False
         self.post_message(self.PastRecorded(self, text, ok))
         self.app.call_from_thread(self.notify, text, title="Past points",
                                   severity="information" if ok else "error", timeout=15)
@@ -948,7 +963,10 @@ class SyncView(Vertical):
     def _record_points(self) -> None:
         """Every sync is a point: each network using what synced records its
         own — said as a notice, never failing the sync."""
-        notice = points_notice(self._cfg, self._mirrors, outcomes=self._point_summaries)
+        try:
+            notice = points_notice(self._cfg, self._mirrors, outcomes=self._point_summaries)
+        finally:
+            self._recording = False
         if notice:
             self.app.call_from_thread(self.notify, notice, title="Points")
 

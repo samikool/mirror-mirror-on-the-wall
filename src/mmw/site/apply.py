@@ -1052,6 +1052,30 @@ def write_root_nginx(db, roots: Roots) -> bool:
     return changed
 
 
+def settle_nginx(db, roots: Roots) -> bool:
+    """After repositories changed here: mmw's own nginx rewritten when it
+    writes it; when it no longer does (a one-root site whose last repository
+    from another network is gone), what it generated goes and the bundle's
+    own nginx is put back. Whether anything changed."""
+    if generates_nginx(db, roots):
+        return write_root_nginx(db, roots)
+    changed = False
+    for r in roots.all:
+        before = roots.generated(db, r)
+        if not before:
+            continue
+        rroot, store = Path(r.path), roots.store(r)
+        network = db.network_files() if r.name == roots.primary.name else {}
+        for rel in before:
+            disk_io.ops.remove(rroot / rel)
+        for rel, checksum in sorted(network.items()):
+            if rel.startswith("nginx/") and store.has(checksum) and not disk_io.ops.exists(rroot / rel):
+                place_served_file(store, rroot, rel, checksum, network=True)
+        db.delete_meta(f"nginx:{r.name}")
+        changed = True
+    return changed
+
+
 # ── a set of roots: one pass, routed by hostname ─────────────────────────────
 
 def _host(meta: dict, repo: str) -> str:

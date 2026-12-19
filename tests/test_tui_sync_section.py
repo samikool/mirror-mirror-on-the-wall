@@ -252,3 +252,116 @@ def test_cancelling_resolution_stops_the_resolver(tmp_path, monkeypatch):
         await until(pilot, lambda: not app._resolving)
 
     _run(tmp_path, monkeypatch, check)
+
+
+def test_quit_while_a_sync_records_its_points_asks_and_waits_for_them(tmp_path, monkeypatch):
+    """Every mirror done, its points still being recorded: no longer running
+    for the sidebar, but a quit asks first — and a second sync waits."""
+    import threading
+    release, recording, recorded = threading.Event(), threading.Event(), threading.Event()
+
+    async def finishing(mirror, *, stop_event, events=None, **_):
+        if events and events.started:
+            events.started(10)
+        return MirrorSummary(mirror=mirror.name)
+
+    def points(cfg, mirrors, **_):
+        recording.set()
+        release.wait(10)
+        recorded.set()
+        return None
+
+    async def check(app, pilot):
+        monkeypatch.setattr(sync_mod, "sync_mirror", finishing)
+        monkeypatch.setattr(sync_mod, "points_notice", points)
+        app.screen.query_one("#repo-list", ListView).focus()
+        await pilot.press("s")
+        await until(pilot, lambda: app.active_sync is not None and recording.is_set())
+        view = app.active_sync
+        assert not view.running and "▸" not in _nav_sync(app)
+        await pilot.press("q")
+        await until(pilot, lambda: isinstance(app.screen, ConfirmDialog) or not app.is_running)
+        assert app.is_running, "quit without asking while the points were being recorded"
+        assert "recording its points" in str(app.screen.query_one("#confirm-message").render())
+        await pilot.press("escape")
+        await until(pilot, lambda: not isinstance(app.screen, ConfirmDialog))
+        await pilot.press("1")
+        await until(pilot, lambda: app.current_mode == "repositories")
+        app.screen.query_one("#repo-list", ListView).focus()
+        await pilot.press("s")
+        await until(pilot, lambda: any("still recording its points" in n for n in app.notes))
+        assert app.active_sync is view
+        release.set()
+        await until(pilot, lambda: recorded.is_set() and not view.finishing)
+        await pilot.press("q")
+        await until(pilot, lambda: not app.is_running)
+    try:
+        _run(tmp_path, monkeypatch, check)
+    finally:
+        release.set()
+
+
+def test_a_past_point_waits_while_a_sync_records_its_points(tmp_path, monkeypatch):
+    """The view still recording is not replaced by a past-point fetch."""
+    import threading
+    release, recording = threading.Event(), threading.Event()
+
+    async def finishing(mirror, *, stop_event, events=None, **_):
+        if events and events.started:
+            events.started(10)
+        return MirrorSummary(mirror=mirror.name)
+
+    def points(cfg, mirrors, **_):
+        recording.set()
+        release.wait(10)
+        return None
+
+    async def check(app, pilot):
+        from mmw.commands import past_points
+        planned = []
+        monkeypatch.setattr(sync_mod, "sync_mirror", finishing)
+        monkeypatch.setattr(sync_mod, "points_notice", points)
+        monkeypatch.setattr(past_points, "plan_run", lambda *a, **k: planned.append(a) or None)
+        app.screen.query_one("#repo-list", ListView).focus()
+        await pilot.press("s")
+        await until(pilot, lambda: app.active_sync is not None and recording.is_set())
+        view = app.active_sync
+        await app.start_past([])
+        assert any("still recording its points" in n for n in app.notes), app.notes
+        assert not planned and app.active_sync is view
+        release.set()
+    try:
+        _run(tmp_path, monkeypatch, check)
+    finally:
+        release.set()
+
+
+def test_past_planning_reserves_the_sync_session(tmp_path, monkeypatch):
+    import threading
+
+    from mmw.commands import past_points
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def plan(*args):
+        calls.append(args)
+        entered.set()
+        release.wait(10)
+        raise RuntimeError("archive unavailable")
+
+    async def check(app, pilot):
+        monkeypatch.setattr(past_points, "plan_run", plan)
+        first = asyncio.create_task(app.start_past([]))
+        try:
+            await until(pilot, entered.is_set)
+            await app.start_sync([])
+            await app.start_past([])
+            assert len(calls) == 1
+            assert app.active_sync is None
+            assert any("Already resolving" in note for note in app.notes)
+        finally:
+            release.set()
+            await first
+        assert not app._resolving
+
+    _run(tmp_path, monkeypatch, check)

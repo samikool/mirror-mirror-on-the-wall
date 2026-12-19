@@ -17,7 +17,7 @@ from mmw.site.lock import SiteLock
 from mmw.site.store import Store
 from mmw.site.roots import Roots
 from mmw.site.switch import SwitchResult, resume_switches, switch_in
-from mmw.site.timeline import UNCHECKED, migrate, point_phrase
+from mmw.site.timeline import UNCHECKED, migrate, point_phrase, track_suite
 
 
 def resolve_repo(db: SiteDB, ref: str) -> str:
@@ -1127,7 +1127,11 @@ def move_out_info(home: Path, key: str) -> dict:
             tracks.append({"name": t.name, "suite": t.suite, "codename": t.codename, "points": rows,
                            "pinned": byid.get(t.pinned), "previous": byid.get(t.previous),
                            "networks": db.track_networks(t.id), "gone": t.gone})
+        # A repository deployed from another network is served by its own mirror entry: it goes with it.
+        import json
+        deployed = json.loads(db.get_meta("foreign_mirrors") or "{}").get(key)
         return {"label": state.label, "bases": state.bases, "held": state.held, "tracks": tracks,
+                "foreign_mirrors": deployed,
                 "layer": ({"signing": layer.signing, "key": layer.key, "contents": layer.contents,
                            "drop_valid_until": layer.drop_valid_until} if layer else None),
                 "layer_files": [(f"{s}/{c}/{d.path.name}", d.sha256, d.size)
@@ -1141,9 +1145,37 @@ def move_out_info(home: Path, key: str) -> dict:
                 "sharing_keys": [s.repo for s in db.repo_states() if s.repo != key and hosts & _hosts_of(s.bases)]}
 
 
-def move_in(home: Path, key: str, info: dict) -> tuple[bool, list[str]]:
+def _check_moved_mirrors(home: Path, key: str, info: dict) -> None:
+    """A deployed repository's mirror entries, as the old root sent them:
+    another root's word, so each must be a mirror entry nginx and an export
+    can use — else the move is refused before anything is recorded."""
+    from pydantic import ValidationError
+
+    from mmw.core.config import MirrorConfig
+    entries = info.get("foreign_mirrors")
+    if not entries:
+        return
+    with SiteDB(home) as db:
+        src = db.get_meta(f"moving_in:{key}") or "the old root"
+    label = info.get("label", key)
+    fix = (f"on {src}, apply that network's bundle again with --deploy '{label}' to rewrite it, "
+           f"then move {label} again")
+    if not isinstance(entries, list):
+        raise ValueError(f"{label}: the mirror entry {src} sent isn't a list — refusing the move; {fix}")
+    for entry in entries:
+        try:
+            MirrorConfig.model_validate(entry)
+        except (ValidationError, TypeError, ValueError) as e:
+            why = e.errors()[0]["msg"] if isinstance(e, ValidationError) else str(e)
+            raise ValueError(f"{label}: a mirror entry {src} sent isn't valid ({why}) — refusing the move; "
+                             f"{fix}") from None
+
+
+def move_in(home: Path, key: str, info: dict) -> tuple[bool, list[str], bool]:
     """Record a moved repository's versions here (blobs already in the
-    store), place its served version; (whether nginx changed, lines to say)."""
+    store), place its served version; (whether nginx changed, lines to say,
+    whether it took the repository's mirror entries — the old root keeps
+    them until told so)."""
     from mmw.core.publisher import replay_kind
     from mmw.site.apply import generates_nginx, place_served_file, write_root_nginx
     from mmw.site.switch import PHASES, _base
@@ -1153,8 +1185,11 @@ def move_in(home: Path, key: str, info: dict) -> tuple[bool, list[str]]:
         for rel, c, _size in files:                  # another root's word: checked, never trusted
             if not is_safe_path(rel):
                 raise ValueError(f"{rel!r} is outside the root — refusing the move")
+    _check_moved_mirrors(home, key, info)
     with _session(home) as (db, roots):
         store, path = roots.store(roots.primary), Path(roots.primary.path)
+        # Its row first: a repository with no version yet (nothing complete to serve) is still one.
+        db.ensure_repo(key, info["label"], info["bases"])
         served_id = None
         for v in info["versions"]:
             vid = db.add_version(key, info["label"], v["number"], v["digest"], v["stamp"], v["snap_label"],
@@ -1202,6 +1237,11 @@ def move_in(home: Path, key: str, info: dict) -> tuple[bool, list[str]]:
                     if replay_kind(rel, _base(rel, info["bases"])) == kind:
                         store.place(served[rel], path / rel)
             db.set_serving(key, served_id, info["held"])
+        if info.get("foreign_mirrors"):              # an older far side's info has none
+            import json
+            known = json.loads(db.get_meta("foreign_mirrors") or "{}")
+            known[key] = [dict(m) for m in info["foreign_mirrors"]]
+            db.set_meta("foreign_mirrors", json.dumps(known, sort_keys=True))
         for rel, checksum in roots.network_files(db, roots.primary).items():   # keys, the nginx image
             if not disk_io.ops.exists(path / rel) and store.has(checksum):
                 place_served_file(store, path, rel, checksum, network=True)
@@ -1219,7 +1259,7 @@ def move_in(home: Path, key: str, info: dict) -> tuple[bool, list[str]]:
                 disk_io.ops.copy_file(store.path(c), dest)
     if info.get("layer") and served_id is not None:
         relayer(home, key)               # serve it with its layer here (held, with why, if it cannot be)
-    return changed, lines
+    return changed, lines, bool(info.get("foreign_mirrors"))
 
 
 def move_out_finish(home: Path, key: str, to: str, info: dict) -> bool:
@@ -1231,7 +1271,14 @@ def move_out_finish(home: Path, key: str, to: str, info: dict) -> bool:
     with _session(home) as (db, roots):
         paths = info.get("served_paths") or (sorted(rel for rel, _c, _s in served["files"]) if served else [])
         db.set_meta(f"moved:{key}", json.dumps({"to": to, "label": info["label"], "files": paths}))
+        # Its mirror entry (deployed from another network) goes only once the new root said it took it:
+        # an older mmw on either side never says so, and the entry must never be lost between them.
+        entry = json.loads(db.get_meta("foreign_mirrors") or "{}").get(key)
         db.drop_repo(key)
+        if entry is not None and not info.get("mirrors_taken"):
+            known = json.loads(db.get_meta("foreign_mirrors") or "{}")
+            known[key] = entry
+            db.set_meta("foreign_mirrors", json.dumps(known, sort_keys=True))
         from mmw.site.layers import site_layer_dir
         folder = site_layer_dir(home, key)
         if disk_io.ops.exists(folder):
@@ -1320,8 +1367,7 @@ def _incomplete_notes(src, dst, infos: dict[str, dict]) -> tuple[list[str], set[
             for pt in t["points"]:
                 n = sum(1 for _rel, c, _size in pt["files"] if c in lacking) if pt["held"] else 0
                 if n:
-                    suite = t.get("suite") or t.get("codename") or t["name"].rsplit("/", 1)[-1]
-                    lines.append(f"{point_phrase(info['label'], suite, pt['date'])}: moved incomplete — "
+                    lines.append(f"{point_phrase(info['label'], track_suite(t), pt['date'])}: moved incomplete — "
                                  f"{n} file(s) not in {src.info.name}'s store")
     return lines, gone
 
@@ -1383,16 +1429,31 @@ def move_repo(mset, ref: str, to_root: str, progress=None, stop_event=None) -> M
     changed: list[str] = []
     for k in group:
         say("switch", repo=k)
-        moved_nginx, said = dst.move_in(k, infos[k])
+        moved_nginx, said, took = dst.move_in(k, infos[k])
         notes += said
+        if "foreign_mirrors" not in infos[k]:
+            label = infos[k]["label"]
+            notes.append(f"{label}: {src.info.name}'s mmw cannot report mirror entries. If this repository was "
+                         f"deployed from another network, apply that network's bundle again on {dst.info.name} "
+                         f"with --deploy '{label}' to serve its hostname.")
+        if infos[k].get("foreign_mirrors"):
+            if took:
+                infos[k]["mirrors_taken"] = True
+            else:
+                label = infos[k]["label"]
+                notes.append(f"{label}: {dst.info.name}'s mmw is older and didn't take its mirror entry (it was "
+                             f"deployed from another network) — {src.info.name} keeps it; update mmw on "
+                             f"{dst.info.name}, then apply that network's bundle again with --deploy '{label}'")
         if moved_nginx and dst.info.name not in changed:
             changed.append(dst.info.name)
         if src.move_out_finish(k, dst.info.name, infos[k]) and src.info.name not in changed:
             changed.insert(0, src.info.name)
         dst.set_moving_in(k, "")
     hosts = {h for info in infos.values() for h in info["hosts"]}
-    for root in mset.roots:
-        root.set_identity(hosts={**root.hosts_map(), **{h: dst.info.name for h in hosts}})
+    for root in mset.roots:          # an ssh root re-reads what it serves now, too
+        if root.set_identity(hosts={**root.hosts_map(), **{h: dst.info.name for h in hosts}}) is False:
+            notes.append(f"{root.info.name}: couldn't re-read what it serves after this move — it is re-read "
+                         "next time mmw opens it")
     say("done")
     return MoveResult(need, len(lacking), changed, dst.tls_notes() + src.tls_notes(),
                       [infos[k]["label"] for k in group], notes)

@@ -161,7 +161,13 @@ def point_phrase(label: str, suite: str, date: str) -> str:
 
 
 def track_suite(track) -> str:
-    return track.suite or track.codename or track.name.rsplit("/", 1)[-1]
+    """What a track is called when a point of it is said — a track, or a
+    track as another root describes it ({name, suite, codename})."""
+    if isinstance(track, dict):
+        suite, codename, name = track.get("suite"), track.get("codename"), track["name"]
+    else:
+        suite, codename, name = track.suite, track.codename, track.name
+    return suite or codename or name.rsplit("/", 1)[-1]
 
 
 def _point_said(db, repo: str, track, date: str) -> str:

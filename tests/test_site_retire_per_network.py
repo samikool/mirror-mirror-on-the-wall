@@ -373,3 +373,16 @@ def test_move_says_its_notes_on_the_cli(site, tmp_path):
     r = CliRunner().invoke(cli.app, ["site", "move", REPO, "other", "--root", str(site[1]), "--yes"])
     assert r.exit_code == 0, r.output
     assert "! Debian sid 2026-11-01: moved incomplete — 1 file(s) not in main's store" in r.output
+
+
+def test_a_track_is_named_alike_here_and_as_another_root_describes_it():
+    """A move's notes name a track from another root's description by the
+    one rule a track here is named by."""
+    from types import SimpleNamespace
+
+    from mmw.site.timeline import track_suite
+    for suite, codename, name in (("stable", "bookworm", "d.org/debian/dists/stable"),
+                                  (None, "sid", "d.org/debian/dists/sid"), (None, None, "d.org/flat/x")):
+        here = SimpleNamespace(suite=suite, codename=codename, name=name)
+        assert track_suite({"name": name, "suite": suite, "codename": codename}) == track_suite(here)
+    assert track_suite({"name": "d.org/debian/dists/sid"}) == "sid"         # an older mmw's: no suite fields

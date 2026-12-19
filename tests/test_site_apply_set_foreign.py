@@ -195,3 +195,82 @@ def test_single_root_classifies_members_before_a_late_manifest(env, tmp_path, mo
 
     assert result.skipped == ["c"] and a in result.incomplete
     assert not Store(tmp_path / "srv").has(checksum)
+
+
+def test_a_deployed_repository_moves_with_its_mirror_entry(two_nets, tmp_path):
+    """A repository deployed from another network is served by its foreign
+    mirror entry: moving it to another root carries the entry — that root's
+    nginx serves its hostname and its export names it — and the old root
+    no longer lists it as deployed here."""
+    from mmw.site import ops
+    from mmw.site.export import iter_root_export_plan
+    from mmw.site.home import read_root
+    cfg, oak, elm, md = two_nets
+    root = _oak_site(cfg, oak, md, tmp_path, days=(1,))
+    cfg2 = _add_c(cfg, md).model_copy(update={"networks": [oak, elm]})
+    _set_apply(root, _bundle(cfg2, elm, md, tmp_path / "y", from_ref=None), deploy={"c"})
+    r2 = tmp_path / "r2"
+    ops.add_root(open_set([str(root)]), str(r2))
+    c = _key(cfg2, "c")
+    ops.move_repo(open_set([str(root), str(r2)]), "c", "r2")
+    mset = open_set([str(root), str(r2)])
+    moved_to, old = mset.root_named("r2"), mset.root_named(read_root(str(root)).name)
+    assert moved_to.foreign_repos() == {c}
+    assert c not in old.foreign_repos()
+    assert "example.net" in _nginx(r2)
+    (part,) = [p["repo"] for p in iter_root_export_plan(read_root(str(r2)).home, "pine", repos=None, mode="all",
+                                                       since=None) if "repo" in p]
+    assert part["key"] == c and [m.get("source_url") for m in part["extra_mirrors"]] == ["https://example.net/c/"]
+
+
+@pytest.mark.parametrize("bad", [[{"provider": "apt"}], "not a list", [["x"]]])
+def test_a_malformed_mirror_entry_refuses_the_move_before_anything_is_recorded(two_nets, tmp_path, bad):
+    """The old root's mirror entries are its word: one nginx couldn't use
+    refuses the move in the new root, naming the old root and the fix."""
+    from mmw.site import ops
+    from mmw.site.home import read_root
+    cfg, oak, elm, md = two_nets
+    root = _oak_site(cfg, oak, md, tmp_path, days=(1,))
+    cfg2 = _add_c(cfg, md).model_copy(update={"networks": [oak, elm]})
+    _set_apply(root, _bundle(cfg2, elm, md, tmp_path / "y", from_ref=None), deploy={"c"})
+    r2 = tmp_path / "r2"
+    ops.add_root(open_set([str(root)]), str(r2))
+    c = _key(cfg2, "c")
+    home = read_root(str(root)).home
+    info = ops.move_out_info(home, c)
+    info["foreign_mirrors"] = bad
+    dest = read_root(str(r2)).home
+    ops.set_moving_in(dest, c, "oak-srv")
+    with pytest.raises(ValueError, match=r"^c: .*mirror entry oak-srv sent .* refusing the move; on oak-srv, "
+                                         r"apply that network's bundle again with --deploy 'c'"):
+        ops.move_in(dest, c, info)
+    with _root_db(r2) as db:
+        assert db.repo_state(c) is None and not db.get_meta("foreign_mirrors")
+
+
+def test_merging_away_the_last_deployed_repository_brings_the_bundles_nginx_back(two_nets, tmp_path, monkeypatch):
+    """One root: mmw wrote nginx itself only for the repository deployed from
+    another network. Once a merge makes that repository one of this
+    network's own, the bundle's nginx serves again — as before it came."""
+    from mmw.core import repos
+    from mmw.site.merge import merge_site_repositories
+    cfg, oak, elm, md = two_nets
+    root = _oak_site(cfg, oak, md, tmp_path, days=(1,))
+    files = lambda: {p.relative_to(root).as_posix(): p.read_bytes()  # noqa: E731
+                     for p in sorted((root / "nginx").rglob("*")) if p.is_file()}
+    bundles = files()
+    cfg2 = _add_c(cfg, md).model_copy(update={"networks": [oak, elm]})
+    _set_apply(root, _bundle(cfg2, elm, md, tmp_path / "y", from_ref=None), deploy={"c"})
+    assert files() != bundles and "example.net" in _nginx(root)
+    real = repos.repository_identity
+    monkeypatch.setattr(repos, "repository_identity",               # c is a, by another URL
+                        lambda key: real(_key(cfg, "a")) if key == _key(cfg2, "c") else real(key))
+    merge_site_repositories(read_root_home(root), "c", "a")
+    assert files() == bundles
+    with _root_db(root) as db:
+        assert db.get_meta("nginx:main") is None and not db.get_meta("foreign_mirrors")
+
+
+def read_root_home(root):
+    from mmw.site.home import read_root
+    return read_root(str(root)).home

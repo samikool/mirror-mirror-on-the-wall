@@ -139,7 +139,14 @@ class RepoState:
     root: str | None = None      # the root it is placed in; None: the primary
 
 
+STARTED = "adoption-started"   # meta: this root's repositories are a conversion's, cleared when it completes
+
+
 class SiteDB:
+    # Set by an in-place conversion's session: the repositories it makes are
+    # the conversion's own, so they keep its marker (`_add_repo_row`).
+    converting = False
+
     def __init__(self, home: Path):
         self.home = Path(home)                   # site layers live beside the database
         self._conn = sqlite3.connect(Path(home) / DB_FILE)
@@ -265,9 +272,7 @@ class SiteDB:
                             (repo, number, label, digest, stamp, snap_label)).lastrowid
             c.executemany("INSERT INTO version_files (version, path, blob) VALUES (?, ?, ?)",
                           [(vid, self._path_id(p), self._blob_id(cs, size)) for p, cs, size in rows])
-            c.execute("INSERT INTO repos (repo, label, bases) VALUES (?, ?, ?) ON CONFLICT(repo) "
-                      "DO UPDATE SET label = excluded.label, bases = excluded.bases",
-                      (repo, label, json.dumps(bases)))
+            self._add_repo_row(repo, label, bases)
             if commit:
                 c.commit()
         except BaseException:
@@ -339,6 +344,13 @@ class SiteDB:
         c.execute("DELETE FROM overlays WHERE repo = ?", (repo,))        # its site layer went with it
         c.execute("DELETE FROM site_layers WHERE repo = ?", (repo,))
         c.execute("DELETE FROM meta WHERE key = ?", (f"hold:{repo}",))
+        foreign = json.loads(self.get_meta("foreign_mirrors") or "{}")
+        if foreign.pop(repo, None) is not None:                         # nor is it deployed here any more
+            if foreign:
+                c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('foreign_mirrors', ?)",
+                          (json.dumps(foreign, sort_keys=True),))
+            else:                                   # none left: the site's own nginx serves, as before any
+                c.execute("DELETE FROM meta WHERE key = 'foreign_mirrors'")
         c.commit()
 
     # ── tracks and points ────────────────────────────────────────────────────
@@ -671,9 +683,10 @@ class SiteDB:
             "SELECT p.path, b.checksum FROM point_files f JOIN paths p ON p.id = f.path "
             "JOIN blobs b ON b.id = f.blob WHERE f.point = ?", (point_id,)).fetchall())
 
-    def stub_point(self, point_id: int) -> None:
+    def stub_point(self, point_id: int, *, commit: bool = True) -> None:
         self._conn.execute("UPDATE points SET held = 0 WHERE id = ?", (point_id,))
-        self._conn.commit()
+        if commit:
+            self._conn.commit()
 
     def set_snap_label(self, point_id: int, label: str | None) -> None:
         """Name a point (None: clear its name)."""
@@ -751,9 +764,7 @@ class SiteDB:
                              json.dumps(sorted(point_ids)))).lastrowid
             c.executemany("INSERT INTO version_files (version, path, blob) VALUES (?, ?, ?)",
                           [(vid, self._path_id(p), self._blob_id(cs, size)) for p, cs, size in rows])
-            c.execute("INSERT INTO repos (repo, label, bases) VALUES (?, ?, ?) ON CONFLICT(repo) "
-                      "DO UPDATE SET label = excluded.label, bases = excluded.bases",
-                      (repo, label, json.dumps(bases)))
+            self._add_repo_row(repo, label, bases)
             if commit:
                 c.commit()
         except BaseException:
@@ -762,11 +773,22 @@ class SiteDB:
         return vid
 
     def ensure_repo(self, repo: str, label: str, bases: list[str], *, commit: bool = True) -> None:
-        self._conn.execute("INSERT INTO repos (repo, label, bases) VALUES (?, ?, ?) ON CONFLICT(repo) "
-                           "DO UPDATE SET label = excluded.label, bases = excluded.bases",
-                           (repo, label, json.dumps(bases)))
+        self._add_repo_row(repo, label, bases)
         if commit:
             self._conn.commit()
+
+    def _add_repo_row(self, repo: str, label: str, bases: list[str]) -> None:
+        """The one place a repository row is written (its label and bases
+        updated when it is here). A repository made here outside an in-place
+        conversion ends a stopped conversion's claim on this root — in the
+        same transaction, so a failed import keeps the claim."""
+        c = self._conn
+        new = c.execute("SELECT 1 FROM repos WHERE repo = ?", (repo,)).fetchone() is None
+        c.execute("INSERT INTO repos (repo, label, bases) VALUES (?, ?, ?) ON CONFLICT(repo) "
+                  "DO UPDATE SET label = excluded.label, bases = excluded.bases",
+                  (repo, label, json.dumps(bases)))
+        if new and not self.converting:
+            c.execute("DELETE FROM meta WHERE key = ?", (STARTED,))
 
     def blob_sizes(self, checksums: Iterable[str]) -> dict[str, int]:
         wanted = sorted(set(checksums))
@@ -974,12 +996,13 @@ class SiteDB:
         self._conn.executemany("DELETE FROM meta WHERE key = ?", [(k,) for k in keys])
         self._conn.commit()
 
-    def set_meta(self, key: str, value: str) -> None:
+    def set_meta(self, key: str, value: str, *, commit: bool = True) -> None:
         self._conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
-        self._conn.commit()
+        if commit:
+            self._conn.commit()
 
     def record_applied(self, created: str, previous: str | None, kind: str) -> None:
-        self._conn.execute("DELETE FROM meta WHERE key = 'adoption-started'")   # applying ends any stopped conversion
+        self._conn.execute("DELETE FROM meta WHERE key = ?", (STARTED,))   # applying ends any stopped conversion
         self._conn.execute("INSERT INTO applied (created, previous, kind, applied_at) VALUES (?, ?, ?, ?)",
                            (created, previous, kind, time.strftime("%Y-%m-%dT%H:%M:%S")))
         self._conn.commit()

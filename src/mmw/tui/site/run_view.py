@@ -153,6 +153,11 @@ class RunView(Vertical):
     def _done(self, result) -> None:
         raise NotImplementedError
 
+    def failure_notes(self) -> str:
+        """Markup said after a failure (each line begun with a newline):
+        what the job warned of before it failed."""
+        return ""
+
     # ── progress ─────────────────────────────────────────────────────────────
 
     def _repo_lines(self) -> str:
@@ -317,6 +322,7 @@ class RunView(Vertical):
         text = f"[b $error]✗ {escape_markup(message)}[/]"
         if "stopped" not in message and self.UNCHANGED:
             text += f"\n{self.UNCHANGED}"
+        text += self.failure_notes()
         self.query_one("#run-done", Static).update(text)
         self.set_status("")
         self._finish()

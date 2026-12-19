@@ -80,6 +80,33 @@ def describe(p: SiteMergePlan) -> str:
             f"{PROOF_SAID.get(p.proof, 'nothing shows they are one repository')}")
 
 
+def _carry_marks(db, old, new, old_base: str, new_base: str, *, joined: bool) -> None:
+    """The marks `old` carries by its track and ident — differing from its
+    Release (its paths re-prefixed), adopted unverified, its Release not yet
+    checked — re-keyed to `new`, the point it became, before older's track
+    goes (and its marks with it). Uncommitted, with the merge.
+
+    `joined`: newer held that Release already ("same"): its point keeps its
+    own verdict, as adopting it again would — a differing path is still
+    marked (the union), and only a bad signature older found is carried, over
+    newer's "unverified" or none (a bad signature always wins); "unverified"
+    and an unchecked Release are not, newer having said its own word on them."""
+    from mmw.core.repos import rebase_files
+    from mmw.site.adopt import unverified_key
+    from mmw.site.timeline import UNCHECKED
+    marked = db.unmatched(old)
+    if marked:
+        db.mark_unmatched(new, rebase_files(marked, old_base, new_base), commit=False)
+    unverified = db.get_meta(unverified_key(old))
+    if unverified is not None:
+        theirs = db.get_meta(unverified_key(new))
+        if not joined or (unverified.startswith("bad:") and not (theirs or "").startswith("bad:")):
+            db.set_meta(unverified_key(new), unverified, commit=False)
+    unchecked = db.get_meta(f"{UNCHECKED}{old.track}:{old.ident}")
+    if unchecked is not None and not joined:
+        db.set_meta(f"{UNCHECKED}{new.track}:{new.ident}", unchecked, commit=False)
+
+
 def merge_site_repositories(home: Path, older: str, newer: str, *, dry_run: bool = False,
                             confirmed: bool = False) -> SiteMergeResult:
     from mmw.core import disk_io
@@ -108,28 +135,32 @@ def merge_site_repositories(home: Path, older: str, newer: str, *, dry_run: bool
         new_base = n.bases[0] if n.bases else old_base
         had = {t.name for t in db.tracks(p.newer)}
         carry = []                                # (new track, old track, old point → new point, new to newer)
-        for t in db.tracks(p.older):
-            mapped: dict[int, int] = {}
-            tid = db.ensure_track(p.newer, p.tracks[t.name],
-                                  {k: v for k, v in (("Origin", t.origin), ("Label", t.label), ("Suite", t.suite),
-                                                     ("Codename", t.codename)) if v}, commit=False)
-            for point in db.points(t.id, stubs=True):
-                files = rebase_files(db.point_files(point.id), old_base, new_base)
-                sizes = db.blob_sizes(files.values())
-                draft = PointDraft(p.tracks[t.name], point.ident, point.date, {}, files)
-                pid, status = db.import_point(tid, draft, sizes, point.stamp, point.snap_label, commit=False)
-                mapped[point.id] = pid
-                if status.startswith("kept:"):
-                    db.rollback()
-                    raise ValueError(f"{status.split(':', 1)[1]} differs between {o.label} and {n.label} inside one "
-                                     "Release — the store or one of them is damaged; mmw site verify")
-                if status == "new":
-                    result.moved += 1
-                    if not point.held:
-                        db.stub_point(pid)
-                else:
-                    result.same += 1
-            carry.append((tid, t, mapped, p.tracks[t.name] not in had))
+        try:                                      # one transaction: a refusal part-way undoes it all
+            for t in db.tracks(p.older):
+                mapped: dict[int, int] = {}
+                tid = db.ensure_track(p.newer, p.tracks[t.name],
+                                      {k: v for k, v in (("Origin", t.origin), ("Label", t.label), ("Suite", t.suite),
+                                                         ("Codename", t.codename)) if v}, commit=False)
+                for point in db.points(t.id, stubs=True):
+                    files = rebase_files(db.point_files(point.id), old_base, new_base)
+                    sizes = db.blob_sizes(files.values())
+                    draft = PointDraft(p.tracks[t.name], point.ident, point.date, {}, files)
+                    pid, status = db.import_point(tid, draft, sizes, point.stamp, point.snap_label, commit=False)
+                    mapped[point.id] = pid
+                    if status.startswith("kept:"):
+                        raise ValueError(f"{status.split(':', 1)[1]} differs between {o.label} and {n.label} inside one "
+                                         "Release — the store or one of them is damaged; mmw site verify")
+                    _carry_marks(db, point, db.point(pid), old_base, new_base, joined=status != "new")
+                    if status == "new":
+                        result.moved += 1
+                        if not point.held:
+                            db.stub_point(pid, commit=False)
+                    else:
+                        result.same += 1
+                carry.append((tid, t, mapped, p.tracks[t.name] not in had))
+        except BaseException:
+            db.rollback()
+            raise
         db.commit()
         # What older had retired stays retired, and what it pinned stays pinned.
         for tid, t, mapped, fresh in carry:
@@ -157,6 +188,8 @@ def merge_site_repositories(home: Path, older: str, newer: str, *, dry_run: bool
                 if disk_io.ops.remove(target) is not None:
                     _prune_empty_parents(str(root.path), str(target.parent))
         db.drop_repo(p.older)
+        from mmw.site.apply import settle_nginx
+        settle_nginx(db, roots)                   # older's hostname, and any mirror entry it took with it
         _render(roots, db)
         result.lines.append(f"{o.label} is now {n.label}: {result.moved} point(s) moved, {result.same} already there")
         result.lines.extend(switched.warnings)

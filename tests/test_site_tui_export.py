@@ -93,3 +93,29 @@ def test_a_known_target_with_nothing_new_says_so(one_root, tmp_path):  # noqa: F
         await until(pilot, lambda: "nothing new for elm" in str(app.screen.query_one("#page-status").render()))
         assert _name(app) == "ExportPage"
     _run(check)
+
+
+def test_the_tui_keeps_the_plans_warnings_when_the_write_fails(one_root, tmp_path, monkeypatch):  # noqa: F811
+    """What the plan warned of is said as soon as it is planned, as the CLI
+    says it — and still there after a write that then fails."""
+    from mmw.site.mset import LocalRoot
+    from test_site_export_incremental import _unlockable
+    _unlockable(monkeypatch)
+    out = tmp_path / "to-elm.tar"
+
+    def unreadable(self, checksum):
+        raise OSError("the store's disk went away")
+    monkeypatch.setattr(LocalRoot, "export_blob", unreadable)
+
+    async def check(app, pilot):
+        await _open(app, pilot)
+        app.screen.query_one("#export-target", Input).value = "elm"
+        await until(pilot, lambda: "2 point(s)" in _would(app))
+        app.screen.query_one("#export-out", Input).value = str(out)
+        app.screen.query_one("#btn-export-go").press()
+        await until(pilot, lambda: job_named(app, "ExportRun") and job_view(app).finished, timeout=30)
+        done = str(job_view(app).query_one("#run-done").render())
+        assert "the store's disk went away" in done and "can't hold its working spool" in done
+        assert not job_view(app).succeeded
+    _run(check)
+    assert not out.exists()

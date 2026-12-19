@@ -9,6 +9,8 @@ Writing itself goes through a `Sink` (`sinks.py`): this module owns
 enumeration, ordering and accounting, not filesystem writes.
 """
 import posixpath
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from mmw.core import disk_io
@@ -352,8 +354,33 @@ def file_checksum(path: Path) -> str:
     missing or corrupted **key** — the one artefact that makes every package
     beside it verifiable — was exactly what the far side's integrity check
     could not detect.
+
+    Inside `checksums_once()` a file unchanged since it was hashed (same
+    size, mtime, ctime and inode) is not read again.
     """
-    return disk_io.hash_file(path)
+    memo = _checksums.get()
+    if memo is None:
+        return disk_io.hash_file(path)
+    st = disk_io.ops.stat(path)
+    key = (str(path), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev)
+    if key not in memo:
+        memo[key] = disk_io.hash_file(path)
+    return memo[key]
+
+
+# Inside `checksums_once()`: each file's checksum, so one recording hashes a
+# key or upstream file once — when its fingerprint asks, and its walk reuses it.
+_checksums: ContextVar = ContextVar("mmw_file_checksums", default=None)
+
+
+@contextmanager
+def checksums_once():
+    """Within this block `file_checksum` hashes each unchanged file once."""
+    token = _checksums.set({})
+    try:
+        yield
+    finally:
+        _checksums.reset(token)
 
 
 def _key_groups(mirrors: list[MirrorConfig]) -> set[str]:

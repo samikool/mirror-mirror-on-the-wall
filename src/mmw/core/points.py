@@ -271,8 +271,11 @@ def _digest(data) -> str:
 def walk_fingerprint(pool, network, cfg, mirror_dir, repository_files, point_views, layered, *,
                      inputs: str | None = None) -> str:
     """sha256 over what a walk of `network` reads (`walk_inputs`; computed
-    when not given) and what its last recording left: equal fingerprints,
-    equal walks and recordings."""
+    when not given) and what its last recording left (`_recorded_state`):
+    that recording's point ids, those points' rows — `held` included, so a
+    point dropped since makes a walk — and the network's linked points,
+    slices, slice dates and latest settings. Equal fingerprints, equal walks
+    and recordings."""
     if inputs is None:
         inputs = walk_inputs(pool, network, cfg, mirror_dir, repository_files, point_views, layered)
     return _digest({"format": _FINGERPRINT_FORMAT, "inputs": inputs,
@@ -325,7 +328,8 @@ def record_network_points(network: NetworkConfig, cfg: Config, mirror_dir: Path,
     stamp = stamp or now_stamp()
     report = PointsReport(network.name)
     from mmw.core.container_image import resolved_once
-    with shared_pool_lock(mirror_dir), Pool(mirror_dir) as pool, resolved_once():
+    from mmw.core.publisher.links import checksums_once
+    with shared_pool_lock(mirror_dir), Pool(mirror_dir) as pool, resolved_once(), checksums_once():
         from mmw.core.repository_points import (
             current_repository_points, selected_point_files, current_ref_projection, shared_files,
             provider_scoped, provider_view, files_for_settings, wire_draft,
@@ -460,6 +464,7 @@ def record_network_points(network: NetworkConfig, cfg: Config, mirror_dir: Path,
                 pool.set_meta(key, walk_fingerprint(pool, network, cfg, mirror_dir, repository_files,
                                                     point_views, layered, inputs=inputs))
             except Exception:  # noqa: BLE001 — the recording stands; the next sync walks
+                report.warnings.append(f"couldn't remember what {network.name} serves — the next sync walks it")
                 try:
                     pool.set_meta(key, None)
                 except Exception:  # noqa: BLE001

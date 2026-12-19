@@ -225,6 +225,7 @@ def test_a_fingerprint_that_cannot_be_stored_leaves_the_recording(second, walks,
     assert walks == ["lab"] and len(calls) == 2
     assert not any("not recorded" in line for line in said), said
     assert not any("not recorded" in w for w in by["lab"].warnings)
+    assert "couldn't remember what lab serves — the next sync walks it" in by["lab"].warnings
     with Pool(lab.md) as pool:
         last = {pid for ids in pool.latest_recordings("lab").values() for pid in ids}
         seen = pool.network_point_stamps("lab")
@@ -272,3 +273,94 @@ def test_skipped_and_walked_recordings_are_equal(second, walks, monkeypatch, tmp
         _record(forced_cfg, _sources(lab), "20261102T150000Z", monkeypatch)
     assert walks == ["lab"]
     assert _state(lab.md) == _state(forced_md)
+
+
+def test_a_walking_sync_hashes_each_key_and_upstream_file_once(second, walks, monkeypatch):  # noqa: F811
+    """The fingerprint and the walk both read the keys and upstream files: a
+    walking sync hashes each of them once."""
+    from mmw.core import disk_io
+    lab = second
+    _key_changed(lab, monkeypatch)
+    _an_upstream_file_changed(lab, monkeypatch)
+    hashed = []
+    real = disk_io.hash_file
+
+    def counted(path, *args, **kwargs):
+        hashed.append(str(path))
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(disk_io, "hash_file", counted)
+    _record_saying(lab, "20261102T150000Z", monkeypatch)
+    assert walks == ["lab"]
+    assert any(p.endswith("rotated.asc") for p in hashed) and any(p.endswith("extra.asc") for p in hashed)
+    twice = sorted({p for p in hashed if hashed.count(p) > 1})
+    assert not twice, twice
+
+
+def test_a_key_changed_after_it_was_hashed_is_hashed_again(second, monkeypatch):  # noqa: F811
+    """Within one recording a checksum is reused only for the same file
+    unchanged: rewritten, it is hashed again."""
+    from mmw.core.publisher.links import checksums_once, file_checksum
+    key = second.md / "keys" / "rehash.asc"
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.write_text("one\n")
+    with checksums_once():
+        first = file_checksum(key)
+        assert file_checksum(key) == first
+        key.write_text("two, longer\n")
+        assert file_checksum(key) != first
+
+
+@pytest.mark.parametrize("mtime_back", [False, True], ids=["same-size", "same-size-and-mtime"])
+def test_a_same_size_rewrite_is_hashed_again(second, mtime_back):  # noqa: F811
+    """Rewritten in place with the same size and other bytes — and with its
+    mtime set back, which still moves the ctime — a key is hashed again
+    within one recording."""
+    import os
+    from mmw.core.publisher.links import checksums_once, file_checksum
+    key = second.md / "keys" / "same-size.asc"
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.write_bytes(b"aaaa\n")
+    before = os.stat(key)
+    with checksums_once():
+        first = file_checksum(key)
+        with open(key, "r+b") as fh:                  # in place: same inode, same size
+            fh.write(b"bbbb\n")
+        if mtime_back:
+            os.utime(key, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = os.stat(key)
+        assert after.st_size == before.st_size and after.st_ino == before.st_ino
+        assert (after.st_mtime_ns == before.st_mtime_ns) is mtime_back
+        assert file_checksum(key) != first
+
+
+def _vscode_points(md):
+    with Pool(md) as pool, pool._read() as c:
+        return sorted(r[0] for r in c.execute("SELECT p.id FROM points p JOIN tracks t ON t.id = p.track "
+                                                "WHERE t.repo = 'vscode'"))
+
+
+@pytest.mark.parametrize("walk", [False, True], ids=["skipped", "walked"])
+def test_vscode_makes_no_point_for_a_day_with_nothing_new(second, monkeypatch, walk):  # noqa: F811
+    """VS Code synced on two later days with the same builds: still the one
+    point of 2 Nov, whether the walk is skipped or forced. A new server
+    build is a new point. (The `three` fixture's daily VS Code points are
+    its own doing: `_sync_all` installs a new build each day.)"""
+    from test_one_model_parity import _pypi_sync, _vscode
+    lab = second
+    first = _vscode_points(lab.md)
+    assert len(first) == 1
+
+    def sync(stamp, build):
+        _pypi_sync(lab, monkeypatch)
+        _vscode(lab, build, monkeypatch)
+        with monkeypatch.context() as m:
+            if walk:
+                m.setattr(points, "walk_fingerprint", lambda *a, **k: uuid.uuid4().hex)
+            return _record_saying(lab, stamp, monkeypatch)[0]["lab"]
+    for stamp in ("20261103T070000Z", "20261104T070000Z"):
+        report = sync(stamp, 2)                       # the 2 Nov build, unchanged
+        assert not report.new, report.new
+        assert _vscode_points(lab.md) == first
+    report = sync("20261105T070000Z", 5)              # a new server build
+    assert report.new == ["VS Code files 2026-11-05"]
+    assert len(_vscode_points(lab.md)) == 2

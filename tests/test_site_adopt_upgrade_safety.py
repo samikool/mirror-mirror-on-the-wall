@@ -240,6 +240,7 @@ def test_invalid_manifest_rows_are_said_and_do_not_create_a_site(far, row):  # n
     before = fingerprint(dest)
     result = cli(dest, '--dry-run')
     assert result.exit_code == 0 and "can't be read" in result.output
+    assert 'Found 1 tree' in result.output and 'archive.ubuntu.com/ubuntu' in result.output   # what it adopts
     assert fingerprint(dest) == before
     assert not H.root_home(dest).exists()
 
@@ -312,7 +313,16 @@ def test_invalid_header_values_are_said_by_look_without_writes(far, changed):  #
     result = cli(dest, '--dry-run')
     assert result.exit_code == 0 and 'cannot read mirror manifest' in result.output
     assert 'adopting the folder by what is in it instead' in result.output
+    assert 'Found 1 tree' in result.output and 'archive.ubuntu.com/ubuntu' in result.output   # what it adopts
     assert fingerprint(dest) == before
+
+
+def test_a_folder_with_nothing_in_it_says_nothing_mmw_can_adopt(tmp_path):
+    empty = tmp_path / 'empty'
+    empty.mkdir()
+    result = cli(empty, '--dry-run')
+    assert result.exit_code == 1 and 'nothing mmw can adopt' in result.output
+    assert not H.root_home(empty).exists()
 
 
 def test_old_dot_relative_paths_normalize_before_lookup(far):  # noqa: F811

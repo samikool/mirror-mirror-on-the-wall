@@ -548,6 +548,7 @@ def adopt_tree(home: Path, tree: FoundTree, check: TreeCheck, *, repo: str | Non
     stamp = now_stamp()
     with _session(home) as (db, roots):
         state = db.repo_state(repo)
+        db.delete_meta(STARTED)          # a repository made this way ends a stopped conversion's claim
         if state is not None:
             label = state.label
             result.label = label
@@ -795,6 +796,15 @@ def _adoption_identity(tree):
     return dict(network=tree.network, created=tree.created, label=tree.created_label, files=content_ident(tree.rows))
 
 
+STARTED = 'adoption-started'   # meta: this root's repositories are a conversion's, cleared when it completes
+
+
+def _all_ours(db, tree) -> bool:
+    """Every repository here is one adopting `tree` would make."""
+    ours = {ADOPTED + b for b in apt_bases(tree.rows)} | ({provider_of(rel) for rel in tree.rows} - {None})
+    return all(st.repo in ours for st in db.repo_states())
+
+
 def _prepare_apply_adoption(tree, home):
     """Journal before initialization so retries can distinguish our partial
     conversion from an unrelated or already finished mmw mirror."""
@@ -808,10 +818,15 @@ def _prepare_apply_adoption(tree, home):
         pending = disk_io.ops.exists(journal)
         if pending and json.loads(disk_io.ops.read_text(journal)) != _adoption_identity(tree):
             raise ValueError('unfinished adoption belongs to another manifest — refusing to overwrite it — '
-                             'finish that one (adopt the folder it came from again), or delete '
-                             f'{journal} to start this one over')
+                             'put back the manifest it was started from and adopt this folder again, or '
+                             f'delete {journal} to start this one over')
         if disk_io.ops.exists(home / H.SETTINGS):
-            if H.load_site(home).network != tree.network:
+            mine = H.load_site(home).network
+            if mine is None:
+                raise ValueError('this root is a mirror no network has claimed yet — refusing to overwrite it; '
+                                 "to keep this tree's points, adopt it into a mirror elsewhere: "
+                                 f'mmw site adopt {tree.path} --root PATH (PATH: a root of that mirror)')
+            if mine != tree.network:
                 raise ValueError('this root belongs to another network — refusing to overwrite it; to keep '
                                  f"this tree's points, adopt it into a mirror elsewhere: "
                                  f'mmw site adopt {tree.path} --root PATH (PATH: a root of that mirror)')
@@ -819,12 +834,17 @@ def _prepare_apply_adoption(tree, home):
                 with SiteDB(home) as db:
                     # Only a recorded apply means converted: repository states with none are what a
                     # stopped conversion leaves, and starting it over (journal deleted) must work.
-                    if db.applied():
+                    # A repository with no marker was made some other way — unless every one is what
+                    # this conversion makes (an older mmw stopped it before markers existed).
+                    if db.applied() or (db.repo_states() and not db.get_meta(STARTED)
+                                        and not _all_ours(db, tree)):
                         raise ValueError(f'{tree.path} is already an mmw mirror — nothing to convert')
         if not pending:
             disk_io.ops.atomic_write(journal, json.dumps(_adoption_identity(tree), sort_keys=True).encode())
         if not disk_io.ops.exists(home / H.SETTINGS):
             H.init_root(tree.path, name='main', set_id=H.new_set_id(), network=tree.network)
+        with SiteDB(home) as db:
+            db.set_meta(STARTED, '1')
 
 
 def apply_provider_tree(tree: ApplyTree, repo: str):
@@ -896,8 +916,9 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
             if not disk_io.ops.exists(journal):
                 raise ValueError(f'{tree.path} is already an mmw mirror — nothing to convert')
             if json.loads(disk_io.ops.read_text(journal)) != _adoption_identity(tree):
-                raise ValueError('unfinished adoption belongs to another manifest — finish that one (adopt the '
-                                 f'folder it came from again), or delete {journal} to start this one over')
+                raise ValueError('unfinished adoption belongs to another manifest — put back the manifest it was '
+                                 f'started from and adopt this folder again, or delete {journal} to start this '
+                                 'one over')
         root_cfg = roots.primary
         roots.check_mounted(root_cfg)
         store = roots.store(root_cfg)
@@ -977,6 +998,7 @@ def adopt_apply_tree(tree: ApplyTree, *, home: Path | None = None, progress=None
             record = tree.path / '.mmw/manifest.jsonl'
             if disk_io.ops.exists(record):
                 disk_io.ops.replace(record, record.with_name('manifest.apply.jsonl'))
+            db.delete_meta(STARTED)
             disk_io.ops.unlink(journal, missing_ok=True)
             result.converted = True
         if not in_place:

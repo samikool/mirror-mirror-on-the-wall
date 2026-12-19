@@ -249,12 +249,12 @@ class SiteDB:
         found = self.version(repo, number)
         if found is not None:
             if found.digest != digest:
-                raise ValueError(f"{label} as of {found.stamp[:4]}-{found.stamp[4:6]}-{found.stamp[6:8]} here "
-                                 "differs from the one being moved in — this root already holds another version "
-                                 "under that date, and nothing was switched (what was copied stays); "
-                                 "mmw site verify --points on this root shows whether its copy is damaged "
-                                 "(a point it lists as differing or missing); a copy that checks clean here "
-                                 "means this root already serves a different repository under that name, "
+                raise ValueError(f"{label} as of {found.stamp[:4]}-{found.stamp[4:6]}-{found.stamp[6:8]} in the destination root "
+                                 f"({self.home.parent.parent}) differs from the one being moved in — it already "
+                                 "holds another version under that date, and nothing was switched (what was copied stays); "
+                                 "mmw site verify --points on the destination root shows whether its copy is damaged "
+                                 "(a point it lists as differing or missing); a copy that checks clean there "
+                                 "means that root already serves a different repository under that name, "
                                  "so leave the repository where it is")
             return found.id
         c = self._conn
@@ -928,6 +928,7 @@ class SiteDB:
         self._conn.commit()
 
     def record_applied(self, created: str, previous: str | None, kind: str) -> None:
+        self._conn.execute("DELETE FROM meta WHERE key = 'adoption-started'")   # applying ends any stopped conversion
         self._conn.execute("INSERT INTO applied (created, previous, kind, applied_at) VALUES (?, ?, ?, ?)",
                            (created, previous, kind, time.strftime("%Y-%m-%dT%H:%M:%S")))
         self._conn.commit()

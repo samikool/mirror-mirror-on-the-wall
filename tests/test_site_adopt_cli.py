@@ -409,6 +409,26 @@ def test_bad_manifest_dry_run_says_so_too(site, tmp_path):
     assert not (site / "deb.debian.org").exists()
 
 
+def _http_get(directory, url_path):
+    """The body a static file server rooted at `directory` answers for `url_path`."""
+    import functools
+    import http.server
+    import threading
+    import urllib.request
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(directory)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}{url_path}", timeout=10) as r:
+            return r.read()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_bad_manifest_tree_adopted_in_place_keeps_its_manifest_and_stays_in_its_folder(tmp_path, monkeypatch):
     state = tmp_path / "state-dir"
     state.mkdir()
@@ -425,4 +445,7 @@ def test_bad_manifest_tree_adopted_in_place_keeps_its_manifest_and_stays_in_its_
     assert "can't be read" in r.output and "adopting the folder by what is in it instead" in r.output
     assert record.read_bytes() == before
     assert sorted(p.name for p in parent.iterdir()) == listing
-    assert (www / "deb.debian.org/debian/dists/bookworm/Release").exists()
+    # served as nginx would: a real request for the file, through the root's served path
+    root = H.load_site(H.root_home(www)).roots[0]
+    release = "deb.debian.org/debian/dists/bookworm/Release"
+    assert _http_get(root.path, f"/{release}") == (www / release).read_bytes() != b""

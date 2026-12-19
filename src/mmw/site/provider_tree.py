@@ -274,6 +274,7 @@ def adopt_provider_tree(home: Path, tree: ProviderTree, *, progress=None) -> Ado
     result = AdoptResult(repo, label)
     with _session(home) as (db, roots):
         state = db.repo_state(repo)
+        db.delete_meta("adoption-started")   # a repository made this way ends a stopped conversion's claim
         root_cfg = roots.of(state)
         roots.check_mounted(root_cfg)
         store = roots.store(root_cfg)

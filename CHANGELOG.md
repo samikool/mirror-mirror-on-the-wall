@@ -6,6 +6,99 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.12]
+
+The far side holds up when things go wrong: an interrupted merge can be
+finished or abandoned, stale locks and damaged databases are named with their
+fix, moves and exports keep everything they carry, and every refusal says what
+to do on site. A sync that changed nothing no longer walks the network again.
+
+### Added
+
+- A sync that changed nothing a network serves no longer walks that network's
+  whole tree again: its points are seen again as they were. Any change (config,
+  points, layers, keys, mmw itself) still walks it.
+
+### Fixed
+
+- Two or more PyPI or VS Code mirrors in the folder given to `mmw site adopt`
+  are adopted as one point: before, each became a point and only the newest
+  mirror's packages were served.
+- Adopting a published tree into one root never makes a second copy of a
+  repository another root of the mirror serves: its PyPI and VS Code points
+  join that root's repository, and an APT repository there is left out, with
+  the command to add it.
+- One PyPI or VS Code mirror that can't be read no longer stops `mmw site adopt`
+  from adopting the others found with it.
+- A VS Code point bringing a new publisher's gallery host adds that host to the
+  repository, so its dated trees include it.
+- Adopt says which top folders of a mirror are links and where they point,
+  counts VS Code versions vscodeoffline never downloaded in one line, no
+  longer warns about navigation links in a bandersnatch page, and never counts
+  a file both as skipped and as named by no index.
+- The PyPI drop folder hashes each file once, not again on every bundle; says
+  "already served" or a clash once, not on every switch; and
+  `mmw site packages add --repo pypi` with no wheels or sdists exits with an
+  error instead of success.
+- Far-side refusals that left no way forward now say what to do on site: a
+  missing mirror names `mmw site apply BUNDLE --root '*'=PATH` and
+  `mmw site open`, a missing point names `mmw site history`, a store missing a
+  file names `mmw site verify --repair`, and so on.
+- A published or apply.py tree whose `.mmw/manifest.jsonl` can't be read is
+  adopted by what is in the folder, with a warning, instead of stopping adopt.
+- A point made while its InRelease couldn't be read is no longer refused as
+  damaged by another far side; once its InRelease is readable it is named and
+  dated by its Release, joining the same point if it is already there.
+- A point whose Release couldn't be checked when it arrived (its InRelease not
+  there yet) is checked when the InRelease comes, by any bundle, export or
+  adopt; one that turns out wrong is marked "differs from its Release" and said.
+- A repository deployed from another network's bundle keeps getting its keys
+  from that network's later bundles (before, a rotated key never arrived).
+- A deployed repository's key never replaces this mirror's own at the same path:
+  it is served beside it at `keys/{network}-{label}/`; where it can't be
+  (a format-2 bundle, or that path taken too) it is left out and said, and a
+  root over ssh, whose keys can't be checked here, is named.
+- Exporting from a root over ssh (`mmw site bundle --to`) receives the plan one
+  repository per line instead of as one large document, and refuses a plan that
+  arrives damaged or cut short instead of half-using it. Far sides running an
+  older mmw still work.
+- An apply.py tree whose adoption was interrupted can be started over by
+  deleting its journal, as the message says (before, the restart then refused
+  as "already an mmw mirror"); a point whose InRelease turned out not to match
+  its Release is cleared by deleting it and bringing it again.
+- An interrupted `mmw site merge` finishes when run again, or can be abandoned
+  (`mmw site merge --abandon`, or from the TUI), and `mmw site status` shows
+  it with the way out. A merge is one transaction: refused part-way, it leaves
+  both repositories as they were. It keeps each point's marks, rewrites nginx,
+  and refuses repositories in different roots as such. On the same Release,
+  the newer repository's own signature verdict stands.
+- A stale site lock no longer makes status or the TUI wait: it names the
+  holder, and the lock refusal names `mmw site verify --break-lock`; the TUI's
+  Repositories page offers a confirmed Break lock.
+- A damaged or failing site database is refused by name with its fix, in the
+  CLI, the TUI and over ssh, instead of a traceback; an error with no disk or
+  permission cause is said as an mmw bug to report.
+- Moving a repository deployed from another network takes its mirror entry
+  with it, so the new root serves its hostname and exports it; a repository
+  with nothing served yet moves whole, and an open ssh root sees moves and
+  identity changes at once.
+- An export from a root is planned and written one repository at a time, its
+  spool beside the bundle; a folder it can't write, a full disk or a quota is
+  refused by name, not moved to the temporary folder.
+- Adoption refusals give advice that works; a conversion an older mmw stopped
+  can finish.
+- The TUI asks before quitting while a sync records its points, and waits for
+  them before a new sync or past point; pages closed as they open and finished
+  jobs no longer race or leave a sidebar stale; a merge is planned off the
+  event loop.
+- The sync walk skip hashes each file once and says when it can't remember;
+  a VS Code day with nothing new makes no point.
+- A path picker closed the moment it opens (by a flow, or a very fast key) no
+  longer fails.
+- A new pool opened from two places at the same moment (the TUI's Sync page
+  and a job, or two mmw commands) no longer fails with "Could not open the
+  pool".
+
 ## [1.5.11]
 
 The far side takes over the PyPI and VS Code mirrors it already has, with

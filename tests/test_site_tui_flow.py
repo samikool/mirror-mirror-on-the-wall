@@ -645,3 +645,20 @@ def test_move_shows_what_moved_incomplete(two_mirrors, tmp_path):  # noqa: F811
         await shows(pilot, lambda: page.query_one("#run-done").render(),
                     "sid 2026-11-01: moved incomplete", "1 file(s) not in r1's store")
     _run(open_set(), check)
+
+
+def test_start_explains_a_missing_root(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    from mmw import cli
+    from mmw.commands.site import manage
+
+    location = str(tmp_path / "unmounted")
+    recents.remember(location)
+
+    async def check(app):
+        async with app.run_test(size=(120, 40)) as pilot:
+            await until(pilot, lambda: _ways_in(app) and bool(app.screen.query("#start-none")))
+            assert f"mmw site open {location}" in str(app.screen.query_one("#start-none").render())
+
+    monkeypatch.setattr(cli, "_run_tui", lambda app: asyncio.run(check(app)))
+    assert manage() == 0

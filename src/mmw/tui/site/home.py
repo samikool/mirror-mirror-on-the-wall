@@ -244,7 +244,7 @@ class SiteHomePage(SiteSection):
         back each start one); only the newest begun is shown (`_landed`)."""
         said = self._said                        # a message after this one outranks the load's summary
         if self.app.mset is None:
-            self.app.call_from_thread(self._loaded, gen, [], {}, "no mirror opened yet")
+            self.app.call_from_thread(self._loaded, gen, [], {}, self.app.open_problem or "no mirror opened yet")
             return
         try:
             self.app.reopen()

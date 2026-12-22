@@ -136,3 +136,75 @@ def test_status_reads_each_roots_dated_urls_once(env, tmp_path, monkeypatch):  #
     monkeypatch.setattr(LocalRoot, "dated_urls", lambda self: calls.append(1) or real(self))
     r = CliRunner().invoke(cli.app, ["site", "status", "--root", str(root)])
     assert r.exit_code == 0 and r.output.count("dated:") >= 1 and len(calls) == 1, (calls, r.output)
+
+
+def test_verify_repairs_dated_files(env, tmp_path):  # noqa: F811
+    home, root = _days(env, (1, 2), tmp_path)
+    rel = "example.com/a/@2026-11-02/a2.deb"
+    (root / rel).unlink()
+    assert f"{rel}: missing" in ops.verify(home)
+    assert ops.repair(home) == 1
+    assert (root / rel).read_bytes() == b"A2" * 40
+    (root / rel).unlink()
+    (root / rel).write_bytes(b"changed")
+    assert any(rel in line and "differs" in line for line in ops.verify(home))
+    assert ops.repair(home) == 1 and ops.verify(home) == []
+
+
+def test_status_warns_for_served_release(env, tmp_path):  # noqa: F811
+    from mmw.commands.site import status
+    home, root = _days(env, (1,), tmp_path)
+    release = root / "example.com/a/Release"
+    release.unlink()
+    release.write_text("Valid-Until: Mon, 01 Jan 2024 00:00:00 UTC\n")
+    from contextlib import redirect_stdout
+    from io import StringIO
+    with redirect_stdout(out := StringIO()):
+        assert status(root) == 0
+    assert "past Valid-Until" in out.getvalue() and "check-valid-until=no" in out.getvalue()
+
+
+def test_served_release_warns_by_suite_within_two_days(env, tmp_path):  # noqa: F811
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+    from mmw.site.db import SiteDB
+
+    home, root = _days(env, (1,), tmp_path)
+    with SiteDB(home) as db:
+        repo = ops.resolve_repo(db, "a")
+    release = root / "example.com/a/Release"
+    release.unlink()
+    for days in (3, 1):
+        when = datetime.now(timezone.utc) + timedelta(days=days)
+        release.write_text(f"Valid-Until: {format_datetime(when)}\n")
+        lines = ops.marks(home, repo)
+        assert any("stable" in line and "within 2 days" in line for line in lines) == (days == 1)
+
+
+def test_verify_hashes_hardlinks_once(env, tmp_path, monkeypatch):  # noqa: F811
+    from mmw.core import disk_io
+
+    home, root = _days(env, (1, 2, 3), tmp_path)
+    original = disk_io.hash_file
+    seen = []
+
+    def counted(path):
+        st = os.stat(path)
+        seen.append((st.st_dev, st.st_ino))
+        return original(path)
+
+    monkeypatch.setattr(disk_io, "hash_file", counted)
+    assert ops.verify(home) == []
+    assert seen and len(seen) == len(set(seen))
+
+
+def test_ssh_marks_warn_about_the_served_release(env, tmp_path, monkeypatch):  # noqa: F811
+    from pathlib import Path
+    from mmw.site.mset import root_at
+    _, root = _days(env, (1,), tmp_path)
+    release = root / "example.com/a/Release"
+    release.unlink()
+    release.write_text("Valid-Until: Mon, 01 Jan 2024 00:00:00 UTC\n")
+    monkeypatch.setenv("PATH", f"{Path(__file__).parent / 'fake_ssh'}:{os.environ['PATH']}")
+    far = root_at(f"farhost:{root}")
+    assert any("past Valid-Until" in line for line in far.marks(far.repo_key("a")))

@@ -1275,7 +1275,7 @@ def root_space(mset, plan: SetApplyPlan, key: str) -> tuple[set, int]:
     every = {c for by_cs in plan.host_checksums.values() for c in by_cs}
     root = {r.info.name: r for r in (mset.roots if mset else [])}.get(key)
     if root is None:
-        root = root_at(key)
+        root = root_at(key, note=False)
     if root is not None:
         return root.has(every), root.free_bytes()
     if ssh.parse_location(key)[0] == "ssh":
@@ -1614,6 +1614,15 @@ def apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, **kw) -
         return _apply_to_set(mset, src, place=place, **kw)
 
 
+def _put_back(root, members: list[str], hosts: dict[str, str]) -> None:
+    """A refused apply's root as it was. One that can't be reached now (often
+    why it was refused) keeps the new names; it never hides the refusal."""
+    try:
+        root.set_identity(members=members, hosts=hosts)
+    except Exception:  # noqa: BLE001 — the refusal on its way up is what to say
+        pass
+
+
 def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_run: bool = False,
                  forward: set[str] | None = None, forward_all: bool = False, only: set[str] | None = None,
                  progress=None, stop_event=None, say=print, apply_anyway: set[str] | None = None,
@@ -1698,7 +1707,7 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
             raise ApplyError(1, f"new hostname(s) with no root yet: {', '.join(sorted(unplaced))} — "
                                 "choose one: --root HOST=PATH (or --root '*'=PATH)")
         locations = {loc for loc in targets.values() if isinstance(loc, str)}
-        found = {loc: root_at(loc) for loc in locations}
+        found = {loc: root_at(loc, note=False) for loc in locations}
         set_id = mset.set_id if mset else next(
             (r.info.set_id for r in found.values() if r is not None), None) or new_set_id()
         for loc, r in list(found.items()):
@@ -1793,17 +1802,19 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
         # New roots, then every root's view of the set.
         taken = set(present) | set(mset.missing if mset else [])
         made: dict = {}
+        created = set()
         for loc in sorted({t for t in targets.values() if isinstance(t, str)}):
             r = found.get(loc)
             if r is None:
                 name = _root_name(loc, taken)
                 taken.add(name)
+                created.add(name)
                 if ssh.parse_location(loc)[0] == "ssh":
                     from mmw.site.sshroot import init_remote
                     init_remote(loc, name=name, set_id=set_id, network=network)
                 else:
                     init_root(Path(loc).expanduser(), name=name, set_id=set_id, network=network)
-                r = root_at(loc)
+                r = root_at(loc, note=False)
             made[loc] = r
         for h, t in list(targets.items()):
             if isinstance(t, str):
@@ -1816,11 +1827,16 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
         # network's own hostnames); new roots join at the end.
         members = list(dict.fromkeys([*(mset.roots[0].info.members if mset else []),
                                       *(r.info.name for r in everyone)]))
-        hosts_map: dict[str, str] = {}
-        for r in everyone:
-            hosts_map.update(r.hosts_map())
+        old_hosts = {r.info.name: r.hosts_map() for r in everyone}
+        hosts_map = {h: name for mapping in old_hosts.values() for h, name in mapping.items()}
         hosts_map.update({h: t.info.name for h, t in targets.items()})
+        # Rendering needs the proposed membership. Restore it after the
+        # appliers release their locks if any root refuses.
+        rollback = stack.enter_context(ExitStack())
         for r in everyone:
+            if made:
+                previous = [] if r.info.name in created else list(r.info.members)
+                rollback.callback(_put_back, r, previous, old_hosts[r.info.name])
             r.set_identity(members=members, hosts=hosts_map)
 
         # One pass over the bundle: each member to its hostname's root. Each
@@ -1943,6 +1959,24 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
         if header.file_count is not None and received != header.file_count:
             raise ApplyError(5, f"bundle is truncated: expected {header.file_count} file(s), "
                                 f"got {received} — copy it again")
+        # A delta can omit network files already on another root.
+        if len(order) > 1 and not foreign and (not points_bundle or header.selection):
+            network = {c: blob_member(c) if points_bundle else p for p, c, repo, _ in rows if repo is None}
+            needed = {c for c, path in network.items() if any(path not in a.got and path not in a.links
+                                                             for a in appliers.values())}
+            have = {n: roots[n].has(needed) for n in order} if needed else {}
+            for c in needed:
+                source = next((roots[n] for n in order if c in have[n]), None)
+                if source is None:
+                    continue
+                for n, a in appliers.items():
+                    path = network[c]
+                    if c in have[n] or path in a.got or path in a.links:
+                        continue
+                    if not spool.has(c):
+                        with source.export_blob(c) as fh:
+                            spool.put(fh, c, path)
+                    a.take_blob(path, c, disk_io.ops.stat(spool.path / c).st_size, spool)
         for name in order:
             appliers[name].check()                 # every root checked before any changes
         changed = False
@@ -1958,12 +1992,14 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
                 result.lines.append(f"  [{name}]")
             result.lines += r.lines
             result.actions += [a for a in r.actions if a not in result.actions]
+        rollback.pop_all()
         for h, why in result.held_back.items():
             result.lines.append(f"  {h}: held back — {why}")
         # Remembered on this machine only now that the apply committed: an
         # apply that failed or stopped leaves no memory of its new roots.
         for r in everyone:
             try:
+                recents.seen(r.info.location, r.info.set_id, r.info.name)
                 recents.remember(r.info.location)
             except OSError as e:                       # applied and served: only this machine's note of it failed
                 result.lines.append(f"  applied, but this machine couldn't note where {r.info.name} is "

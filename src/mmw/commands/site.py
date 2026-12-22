@@ -913,15 +913,17 @@ def verify(root: Path | None = None, repair: bool = False, break_lock: bool = Fa
 
 
 def manage(root: Path | None = None) -> int:
+    problem = ""
     try:
         mset = _set(root)
-    except LookupError:
+    except LookupError as e:
+        problem = str(e)
         mset = None                                 # nothing opened yet: the TUI starts there
     except _ERRORS as e:
         return _fail(e)
     from mmw.cli import _run_tui
     from mmw.tui.site.app import SiteApp
-    _run_tui(SiteApp(mset))                         # restores the terminal, then restarts after an update
+    _run_tui(SiteApp(mset, problem))                # restores the terminal, then restarts after an update
     return 0
 
 

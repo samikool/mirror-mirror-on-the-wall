@@ -394,3 +394,84 @@ def test_a_damaged_held_back_file_is_refused_cleanly(hosts, tmp_path):
         apply_to_set(open_set(), str(bad), say=quiet)
     except ApplyError as e:
         assert e.code == 2
+
+
+def test_missing_only_root_names_location(tmp_path):
+    from mmw.site.mset import NoMirror
+    loc = str(tmp_path / "unmounted")
+    recents.remember(loc)
+    with pytest.raises(NoMirror) as e:
+        open_set()
+    assert loc in str(e.value) and "mmw site open" in str(e.value)
+
+
+def test_move_unknown_root_is_named(hosts, tmp_path, capsys):
+    from mmw.commands.site import move
+    cfg, net, md = hosts
+    apply_to_set(None, str(_bundle(cfg, net, md, tmp_path / "1", from_ref=None)),
+                 place={"*": str(tmp_path / "r1")}, say=quiet)
+    assert move("a", "unknown", yes=True) != 0
+    message = capsys.readouterr().err
+    assert "unknown" in message and "r1" in message and "mmw site roots" in message
+
+
+@pytest.mark.parametrize("damaged, remote", [(False, ""), (True, ""), (False, "first"), (False, "new")])
+def test_delta_new_root_reuses_network_files(hosts, tmp_path, damaged, remote, monkeypatch):
+    import io
+    import os
+    from pathlib import Path
+    from test_snapshot_repo_versions import _key
+    cfg, net, md = hosts
+    first, new = tmp_path / "first", tmp_path / "new"
+    if remote:
+        monkeypatch.setenv("PATH", f"{Path(__file__).parent / 'fake_ssh'}:{os.environ['PATH']}")
+    src = f"farhost:{first}" if remote == "first" else str(first)
+    dest = f"farhost:{new}" if remote == "new" else str(new)
+    apply_to_set(None, str(_bundle(cfg, net, md, tmp_path / "a", from_ref=None, repos=[_key(cfg, "a")])),
+                 place={"*": src}, say=quiet)
+    checksum, _ = LocalRoot(read_root(str(first))).store().add_stream(io.BytesIO(b"network file"))
+    bundle = _bundle(cfg, net, md, tmp_path / "b", from_ref=None, repos=[_key(cfg, "b")])
+    delta = tmp_path / "delta.tar"
+    with tarfile.open(bundle) as src, tarfile.open(delta, "w") as dst:
+        for m in src:
+            if m.name.startswith(("nginx/", "keys/")):
+                continue
+            fh = src.extractfile(m) if m.isfile() else None
+            if m.name == ".mmw/manifest.jsonl":
+                head, *rows = map(json.loads, fh.read().splitlines())
+                head.pop("file_count", None)
+                rows.append({"p": "keys/test.txt", "c": checksum})
+                if damaged:
+                    next(r for r in rows if r["p"].startswith("nginx/"))["c"] = "0" * 64
+                data = "".join(json.dumps(r) + "\n" for r in [head, *rows]).encode()
+                fh, m.size = io.BytesIO(data), len(data)
+            dst.addfile(m, fh)
+    if damaged:
+        with pytest.raises(ApplyError):
+            apply_to_set(open_set(), str(delta), place={"*": dest}, say=quiet)
+        assert read_root(str(first)).members == ("first",) and str(new) not in recents.known()
+        assert recents.last_seen(str(new)) is None
+        from mmw.site.home import load_site
+        assert not load_site(read_root(str(new)).home).members
+    else:
+        apply_to_set(open_set(), str(delta), place={"*": dest}, say=quiet)
+        assert _repos(new) == {"b"}
+        assert (new / "keys/test.txt").read_bytes() == b"network file"
+
+
+def test_unknown_repositories_and_points_are_refused(hosts, tmp_path):
+    from mmw.commands import site
+    cfg, net, md = hosts
+    apply_to_set(None, str(_bundle(cfg, net, md, tmp_path / "1", from_ref=None)),
+                 place={"*": str(tmp_path / "root")}, say=quiet)
+    for command, args in [
+        (site.history, ("unknown",)), (site.package_history, ("unknown", "pkg")),
+        (site.hold, ("unknown",)), (site.forward, ("unknown",)),
+        (site.move, ("unknown", "root")), (site.merge, ("a", "unknown")),
+        (site.keep_suite, ("unknown", "stable", "3")), (site.lag_suite, ("unknown", "stable", "1d")),
+        (site.combine, ("unknown", "stable", ["missing"], "key")),
+        (site.serve, ("a", "unknown")), (site.diff, ("a", "unknown")),
+        (site.label, ("a", "unknown", "test")), (site.serve_bundle, ("unknown",)),
+    ]:
+        assert command(*args) != 0, command.__name__
+    assert site.delete("a", "unknown", yes=True) != 0

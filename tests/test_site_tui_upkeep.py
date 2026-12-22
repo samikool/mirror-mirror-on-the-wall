@@ -140,3 +140,17 @@ def test_settings_never_overwrite_what_they_couldnt_read(mirror, monkeypatch):
     _run(check)
     s = load_site(home)
     assert s.keep == 7 and s.auto_clean
+
+
+def test_detail_warns_about_the_served_release(mirror):
+    _, _, root = mirror
+    release = root / "example.com/a/Release"
+    release.unlink()
+    release.write_text("Valid-Until: Mon, 01 Jan 2024 00:00:00 UTC\n")
+
+    async def check(app, pilot):
+        await until(pilot, lambda: bool(app.screen.query("#site-detail")))
+        detail = app.screen.query_one("#site-detail")
+        await until(pilot, lambda: "past Valid-Until" in str(detail.render()))
+        assert "check-valid-until=no" in str(detail.render())
+    _run(check)

@@ -30,7 +30,7 @@ class WaysIn(Vertical):
 
     def compose(self) -> ComposeResult:
         from mmw.site import recents
-        yield Static("No mirror on this machine yet.", id="start-none")
+        yield Static(self.app.open_problem or "No mirror on this machine yet.", id="start-none", markup=False)
         yield Button("Adopt a mirror you have…", id="start-upgrade", variant="primary")
         yield Static("[dim]  a mirror folder you already have — any APT mirror; its files stay where they are[/]")
         if self._apply:

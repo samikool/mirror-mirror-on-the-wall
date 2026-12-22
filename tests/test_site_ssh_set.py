@@ -69,6 +69,10 @@ def test_unreachable_ssh_root_is_missing(hosts, tmp_path, monkeypatch):  # noqa:
     monkeypatch.setenv("FAKE_SSH_MODE", "down")
     m = open_set()
     assert m.missing == ["r2"] and "can't reach farhost" in m.missing_reason["r2"]
+    recents.forget(str(r1))
+    with pytest.raises(LookupError) as error:
+        open_set()
+    assert f"mmw site open farhost:{r2}" in str(error.value) and "can't reach farhost" in str(error.value)
 
 
 def test_move_between_local_and_ssh_root(hosts, tmp_path):  # noqa: F811
@@ -561,3 +565,35 @@ def test_a_move_killed_at_its_last_step_is_finished_by_the_next_command(hosts, t
     assert root.info.name == "r2" and all(r.hosts_map()[HOST_A] == "r2" for r in open_set().roots)
     with pytest.raises(ValueError, match="already in r2"):
         ops.move_repo(open_set(), "a", "r2")
+
+
+def test_far_space_matches_local_shape(hosts, tmp_path):  # noqa: F811
+    from mmw.site.mset import root_at
+    _, _, _, _, r2 = _split(hosts, tmp_path)
+    far, here = root_at(f"farhost:{r2}"), root_at(str(r2))
+    assert far.status() == here.status()
+    got, want = far.space(), here.space()
+    assert isinstance(got, type(want))
+    assert got.repos == want.repos and got.labels == want.labels
+    assert got.roots.keys() == want.roots.keys() and got.roots
+    assert all(isinstance(pair, tuple) for pair in got.roots.values())
+    assert far.served_dates(list(got.repos)) == here.served_dates(list(got.repos))
+    key = next(iter(got.repos))
+    assert far.serve_preview(key, nth(here.home, key, 1)) == here.serve_preview(key, nth(here.home, key, 1))
+    assert far.history(key) == here.history(key)
+    assert far.move_out_info(key) == here.move_out_info(key)
+    assert far.merge_finishing() == here.merge_finishing()
+    assert far.dated_urls() == here.dated_urls()
+    assert far.dated_expired() == here.dated_expired()
+    victim = next((r2 / "example.org/b").glob("@*/*.deb"))
+    victim.unlink()
+    assert far.verify() == here.verify() != []
+    assert far.verify(repair=True) == 1 and victim.exists()
+
+
+def test_a_newer_remotes_extra_answers_are_left_out():
+    from mmw.site.ops import PointSpace
+    from mmw.site.sshroot import _made
+    from dataclasses import fields
+    got = {f.name: None for f in fields(PointSpace)} | {"from_the_future": 1}
+    assert isinstance(_made(PointSpace, got), PointSpace)

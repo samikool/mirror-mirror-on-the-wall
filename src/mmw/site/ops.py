@@ -757,15 +757,25 @@ def _settle_merge(home: Path) -> None:
 
 
 def marks(home: Path, repo: str) -> list[str]:
-    """What adopting marked on a repository's points, as lines — signatures
-    not checked, signatures bad, files differing from their Release — each
-    only when there is something to say."""
+    """Warnings for the served suites and the points marked during adoption."""
+    from datetime import datetime, timedelta, timezone
+    from mmw.site.dated import valid_until
     from mmw.site.adopt import unverified_key
     from mmw.site.versionref import day
     with SiteDB(home) as db:
         marked = db.metas("unverified:")
         unchecked, bad, differs, disagree = [], [], [], []
+        warnings = []
+        now = datetime.now(timezone.utc)
+        root = Path(_roots(home).of(db.repo_state(repo)).path)
+        served = _served_points(db, repo)
         for t in db.tracks(repo):
+            if t.id in served and t.name:
+                until = valid_until(root / t.name)
+                if until and until <= now + timedelta(days=2):
+                    state = "past Valid-Until" if until < now else "within 2 days of Valid-Until"
+                    warnings.append(f"served {heading_of(t)}: {state} ({until.isoformat()}) — "
+                                    "apt accepts expired Releases with [check-valid-until=no]")
             for p in db.points(t.id):
                 when = f"{suite_of(t)} {day(p.date)}"
                 sig = marked.get(unverified_key(p))
@@ -780,7 +790,7 @@ def marks(home: Path, repo: str) -> list[str]:
                 n = sum(not v.startswith("release:") for v in marked_files.values())
                 if n:
                     differs.append(f"{when} ({n} file{'s' if n != 1 else ''})")
-    return ([f"signature not checked: {', '.join(unchecked)}"] if unchecked else []) \
+    return warnings + ([f"signature not checked: {', '.join(unchecked)}"] if unchecked else []) \
         + ([f"signature bad: {', '.join(bad)}"] if bad else []) \
         + ([f"differs from its Release: {', '.join(differs)} — a clean copy of the same Release replaces them"]
            if differs else []) \
@@ -976,6 +986,9 @@ def _expected(db: SiteDB, roots: Roots) -> dict[str, dict[str, str]]:
     for st in db.repo_states():
         if st.serving is not None:            # the version and its site layer
             out[roots.of(st).name].update(db.served_files(st.serving.id, db.repo_overlay(st.repo)))
+    from mmw.site import dated
+    for r in roots.all:
+        out[r.name].update(dated.expected(db, roots, r))
     return out
 
 
@@ -983,6 +996,7 @@ def _wrong(root: Path, store: Store, expected: dict[str, str]):
     """(rel, checksum, what is wrong) for every served file not as it should be."""
     import hashlib
     from mmw.core.served_tree import ROOT_PLACEHOLDER, _nginx_root_config
+    hashes = {}
     for rel, checksum in sorted(expected.items()):
         path = root / rel
         if not disk_io.ops.exists(path):
@@ -993,7 +1007,11 @@ def _wrong(root: Path, store: Store, expected: dict[str, str]):
                 ROOT_PLACEHOLDER.encode(), str(root).encode())).hexdigest()
         else:
             want = checksum
-        if disk_io.hash_file(path) != want:
+        stat = disk_io.ops.stat(path)
+        inode = stat.st_dev, stat.st_ino
+        if inode not in hashes:
+            hashes[inode] = disk_io.hash_file(path)
+        if hashes[inode] != want:
             yield rel, checksum, "differs from what the site serves"
 
 

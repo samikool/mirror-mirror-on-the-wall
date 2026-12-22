@@ -7,19 +7,17 @@ import queue
 import threading
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 from mmw.site import remote, ssh
 from mmw.site.home import RootInfo
 
 
-def _ns(obj):
-    """JSON → attribute access, all the way down (what the CLI and TUI read)."""
-    if isinstance(obj, dict):
-        return SimpleNamespace(**{k: _ns(v) for k, v in obj.items()})
-    if isinstance(obj, list):
-        return [_ns(v) for v in obj]
-    return obj
+def _made(cls, got: dict):
+    """A remote's answer as the class the local root returns. A newer mmw
+    there may say more than this one knows: that is left out."""
+    from dataclasses import fields
+    known = {f.name for f in fields(cls)}
+    return cls(**{k: v for k, v in got.items() if k in known})
 
 
 def _version(d):
@@ -104,8 +102,22 @@ class SshRoot:
 
     is_local = False
 
+    def _dates(self, verb, **args):
+        try:
+            return self._call(verb, input=json.dumps(args).encode())
+        except ValueError as e:
+            if "unknown verb" in str(e):
+                return {}
+            raise
+
     def served_dates(self, repos: list[str]) -> dict[str, str]:
-        return {}                        # the review then says when each was stored
+        return self._dates("served-dates", repos=repos)
+
+    def dated_urls(self) -> list[tuple[str, str]]:
+        return list(map(tuple, self._dates("dated-urls")))
+
+    def dated_expired(self) -> list[tuple[str, str]]:
+        return list(map(tuple, self._dates("dated-expired")))
 
     def __init__(self, location: str, info: dict):
         self._kind, self.host, self.path = ssh.parse_location(location)
@@ -138,7 +150,7 @@ class SshRoot:
         rows = self._call("status")
         self._newest = {r["repo"]: r["newest"] for r in rows}
         return [RepoState(r["repo"], r["label"], r["bases"], _version({**r["serving"], "repo": r["repo"]})
-                          if r["serving"] else None, r["held"], merge_from=r.get("merge_from"),
+                          if r["serving"] else None, r["held"], root=r.get("root"), merge_from=r.get("merge_from"),
                           merge_label=r.get("merge_label") or r.get("merge_from"),
                           merge_gating=r.get("merge_gating", True), moving_in=r.get("moving_in")) for r in rows]
 
@@ -250,13 +262,11 @@ class SshRoot:
 
     def merge_finishing(self) -> dict:
         try:
-            got = self._call("merge-finishing")
+            return self._call("merge-finishing")
         except ValueError as e:
             if "unknown verb" in str(e):    # an older mmw there: nothing to wait for
                 return {"finishing": False, "stale": None}
             raise
-        return {"finishing": bool(got.get("finishing")), "stale": got.get("stale"),
-                "holder": got.get("holder"), "kind": got.get("kind")}
 
     def merge_notes(self, *, take: bool = False) -> list[tuple[str | None, str]]:
         try:
@@ -283,11 +293,15 @@ class SshRoot:
             raise
 
     def serve_preview(self, key: str, when: str, track: str | None = None):
-        return _ns(self._call("serve-preview", key, when, *([track] if track else [])))
+        from mmw.site.ops import ServePreview
+        return _made(ServePreview, self._call("serve-preview", key, when, *([track] if track else [])))
 
     def serve(self, key: str, when: str, track: str | None = None, progress=None):
         # The remote answers once it's done: no file-by-file progress over ssh.
-        return _ns(self._call("serve", key, when, *([track] if track else [])))
+        from mmw.site.switch import SwitchResult
+        result = self._call("serve", key, when, *([track] if track else []))
+        result["warnings"] = tuple(result.get("warnings", ()))
+        return _made(SwitchResult, result)
 
     def forward(self, key: str | None, progress=None) -> list[str]:
         return self._call("forward", *([key] if key else []))
@@ -302,7 +316,11 @@ class SshRoot:
         return self._call("label", key, when, name or "", track or "")["lines"]
 
     def space(self):
-        return _ns(self._call("space"))
+        from mmw.site.ops import PointSpace, SpaceReport
+        report = _made(SpaceReport, self._call("space"))
+        report.repos = {k: [_made(PointSpace, p) for p in rows] for k, rows in report.repos.items()}
+        report.roots = {k: tuple(v) for k, v in report.roots.items()}
+        return report
 
     def export_plan_parts(self, target: str, repos: list[str] | None, mode: str, since: str | None):
         """The plan in pieces, each taken as its line arrives — a repository
@@ -477,10 +495,17 @@ class SshRoot:
         from mmw.site.ops import ServingFacts
         got = self._call("serving")
         got.update(root=self.info.name, location=self.info.location)
-        return ServingFacts(**got)
+        return _made(ServingFacts, got)
 
     def move_out_info(self, key: str) -> dict:
-        return self._call("move-out-info", key, "confirms-mirror-entries")
+        info = self._call("move-out-info", key, "confirms-mirror-entries")
+        for version in info["versions"]:
+            version["files"] = list(map(tuple, version["files"]))
+        for track in info.get("tracks", []):
+            for point in track["points"]:
+                point["files"] = list(map(tuple, point["files"]))
+        info["layer_files"] = list(map(tuple, info.get("layer_files", [])))
+        return info
 
     def move_in(self, key: str, info: dict) -> tuple[bool, list[str], bool]:
         got = self._call("move-in", key, input=json.dumps(info).encode())

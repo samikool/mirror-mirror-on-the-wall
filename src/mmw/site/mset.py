@@ -10,7 +10,7 @@ from mmw.site.home import RootInfo, hostnames, read_root
 from mmw.site.store import Store
 
 
-class NoSuchRoot(Exception):
+class NoSuchRoot(ValueError):
     """A root the set names isn't present on this machine."""
 
 
@@ -128,7 +128,7 @@ class LocalRoot:
         with SiteDB(self.home) as db:
             return set(json.loads(db.get_meta("foreign_mirrors") or "{}"))
 
-    def set_identity(self, *, members: list[str] | None = None, hosts: dict[str, str] | None = None) -> None:
+    def set_identity(self, *, members: list[str] | None = None, hosts: dict[str, str] | None = None) -> bool:
         import time
 
         from mmw.site.home import load_site, save_settings
@@ -143,6 +143,7 @@ class LocalRoot:
         if members is not None:                         # as it says of itself from now on
             from dataclasses import replace
             self.info = replace(self.info, members=tuple(members))
+        return True
 
     def keep_setting(self) -> "int | str":
         from mmw.site.home import load_site
@@ -461,7 +462,7 @@ class MirrorSet:
                 return r
         if name in self.missing:
             raise NoSuchRoot(f"the root {name!r} isn't here — mount it, then: mmw site open PATH")
-        raise NoSuchRoot(f"no root {name!r} — this mirror has: {', '.join(self.names())}")
+        raise NoSuchRoot(f"no root {name!r} — this mirror has: {', '.join(self.names())} — mmw site roots")
 
     def names(self) -> list[str]:
         return [r.info.name for r in self.roots] + list(self.missing)
@@ -489,10 +490,10 @@ class MirrorSet:
         if ref.lower() in (h.lower() for h in have):
             raise KeyError(f"{ref} is part-way through a move — let it finish, or if that run is gone: "
                            "mmw site verify --break-lock, then run the move again")
-        raise KeyError(f"no repository {ref!r} — this mirror has: {', '.join(sorted(have, key=str.lower))}")
+        raise KeyError(f"no repository {ref!r} — this mirror has: {', '.join(sorted(have, key=str.lower))} — mmw site status")
 
 
-def root_at(location: str):
+def root_at(location: str, *, note: bool = True):
     """The root at `location` — a local folder or `[user@]host:/path` — or
     None when there is no mirror there. An ssh host mmw can't use raises
     `ssh.SshError` (in fixed words)."""
@@ -503,12 +504,13 @@ def root_at(location: str):
         info = remote_info(location)
         if info is None:
             return None
-        recents.seen(location, info["set_id"], info["name"])
+        if note:
+            recents.seen(location, info["set_id"], info["name"])
         return SshRoot(location, info)
     info = read_root(location)
     if info is None:
         return None
-    if info.set_id is not None:
+    if note and info.set_id is not None:
         recents.seen(location, info.set_id, info.name)
     return LocalRoot(info)
 
@@ -528,12 +530,13 @@ NOT_OPENED = "not opened on this machine"
 
 def _scan(locations: list[str]):
     """Each location's root, by set: (groups, v1 locations, unreachable —
-    set id → root name → why)."""
+    set id → root name → why, shut — location → why nothing opens there)."""
     from mmw.site import ssh
     groups: dict[str, list] = {}
     seen: set[tuple[str | None, str]] = set()
     v1: list[str] = []
     unreachable: dict[str, dict[str, str]] = {}
+    shut: dict[str, str] = {}
     for loc in locations:
         try:
             root = root_at(loc)
@@ -541,8 +544,10 @@ def _scan(locations: list[str]):
             last = recents.last_seen(loc)
             if last:
                 unreachable.setdefault(last["set_id"], {})[last["name"]] = str(e)
+            shut[loc] = str(e)
             continue
         if root is None:
+            shut[loc] = "no mirror there now — if it is a disk or a share, mount it"
             continue
         if root.info.set_id is None:
             v1.append(loc)
@@ -552,7 +557,7 @@ def _scan(locations: list[str]):
             continue                                    # the same root by another path
         seen.add((info.set_id, info.name))
         groups.setdefault(info.set_id, []).append(root)
-    return groups, v1, unreachable
+    return groups, v1, unreachable, shut
 
 
 def open_set(locations: list[str] | None = None, set_id: str | None = None) -> MirrorSet:
@@ -562,7 +567,7 @@ def open_set(locations: list[str] | None = None, set_id: str | None = None) -> M
     return _open(*_scan(recents.known() if locations is None else locations), set_id)
 
 
-def _open(groups, v1, unreachable, set_id: str | None) -> MirrorSet:
+def _open(groups, v1, unreachable, shut, set_id: str | None) -> MirrorSet:
     """`open_set`, from what `_scan` found."""
     if set_id is not None:
         groups = {k: v for k, v in groups.items() if k == set_id}
@@ -570,6 +575,8 @@ def _open(groups, v1, unreachable, set_id: str | None) -> MirrorSet:
         raise LookupError(f"{v1[0]} was made before mirrors described themselves (a v1 site) — start it again: "
                           "mmw site apply BUNDLE --root '*'=NEWPATH")
     if not groups:
+        if shut:                                        # opened before, and none of them opens now
+            raise NoMirror("\n".join(f"{loc}: {why}. Then: mmw site open {loc}" for loc, why in shut.items()))
         raise NoMirror("no mirror opened on this machine yet — mmw site open ROOT, apply a bundle, "
                        "or make a mirror folder you have one: mmw site adopt PATH")
     if len(groups) > 1:

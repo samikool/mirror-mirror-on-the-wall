@@ -26,7 +26,8 @@ class SiteApp(SectionedApp):
     BUSY_NOTE = "a far-side job is running — update once it's done"
     BINDINGS = [Binding("s", "section('settings')", "Settings", show=False)]   # as it always opened them
 
-    def __init__(self, mset):
+    def __init__(self, mset, problem=""):
+        self.open_problem = problem
         super().__init__()
         import threading
         self.mset = mset
@@ -39,7 +40,7 @@ class SiteApp(SectionedApp):
         from mmw.site.mset import network_name
         self.title = f"mmw · {network_name(m.network)} (far side)" if m else "mmw (far side)"
         if m is None:
-            self.sub_title = "no mirror opened yet"
+            self.sub_title = self.open_problem or "no mirror opened yet"
         else:
             here = ", ".join(r.info.name for r in m.roots)
             gone = [f"{n} ({m.missing_reason.get(n, 'missing')})" for n in m.missing]

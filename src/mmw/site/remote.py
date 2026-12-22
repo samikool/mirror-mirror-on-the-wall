@@ -105,10 +105,11 @@ def _jsonable(o):
 
 
 def _state(st, newest) -> dict:
-    serving = ({"number": st.serving.number, "stamp": st.serving.stamp, "snap_label": st.serving.snap_label,
+    serving = ({"id": st.serving.id, "label": st.serving.label, "number": st.serving.number,
+                "stamp": st.serving.stamp, "snap_label": st.serving.snap_label,
                 "digest": st.serving.digest} if st.serving else None)
     return {"repo": st.repo, "label": st.label, "bases": st.bases, "serving": serving, "held": st.held,
-            "newest": newest,
+            "newest": newest, "root": st.root,
             **({"moving_in": st.moving_in} if st.moving_in else {}),
             **({"merge_from": st.merge_from, "merge_label": st.merge_label, "merge_gating": st.merge_gating}
                if st.merge_from else {})}
@@ -323,13 +324,16 @@ def _cert(root, args, stdin):
 _VERBS = {
     "info": _info,
     "status": _status,
+    "dated-urls": _simple(lambda r, a, i: r.dated_urls()),
+    "dated-expired": _simple(lambda r, a, i: r.dated_expired()),
+    "served-dates": _simple(lambda r, a, i: r.served_dates(**_json_in(i))),
     "has": _has,
     "apply": _apply,
     "export": _export,
     "import": _import,
     "repo-key": _simple(lambda r, a, i: {"key": r.repo_key(a[0])}),
     "labels": _simple(lambda r, a, i: r.labels()),
-    "set-identity": _simple(lambda r, a, i: r.set_identity(**_json_in(i)) or {"ok": True}),
+    "set-identity": _simple(lambda r, a, i: {"ok": r.set_identity(**_json_in(i))}),
     "keep-versions": _simple(lambda r, a, i: {"keep": r.keep_setting()}),
     "history": _simple(_history),
     "export-plan-lines": _export_plan_lines,

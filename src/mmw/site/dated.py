@@ -188,6 +188,40 @@ def refresh(db, roots) -> bool:
     return changed
 
 
+def expected(db, roots, r) -> dict[str, str]:
+    files = {}
+    records = json.loads(db.get_meta(f"dated:{r.name}") or "{}")
+    if not records:
+        return files
+    for repo in sorted(roots.placed_in(db, r)):
+        bases = sorted(db.repo_state(repo).bases, key=len, reverse=True)
+        for day, ids in days(db, roots.store(r), repo).items():
+            rec = records.get(f"{repo}|{day}")
+            if isinstance(rec, dict) and rec.get("ids") == _ids_key(ids):
+                for directory, rows in _files(db, bases, ids, day).items():
+                    files.update({f"{directory}/{path}": cs for path, cs in rows.items()})
+    return files
+
+
+def valid_until(directory: Path):
+    from email.utils import parsedate_to_datetime
+    for name in ("Release", "InRelease"):
+        try:
+            text = disk_io.ops.read_text(directory / name, errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            if line.startswith("Valid-Until:"):
+                try:
+                    until = parsedate_to_datetime(line.split(":", 1)[1].strip())
+                    return until if until.tzinfo else None
+                except (TypeError, ValueError, OverflowError):
+                    return None
+            if line[:1].isspace() or line.endswith(":"):
+                break
+    return None
+
+
 def urls(db, roots) -> list[tuple[str, str]]:
     """(repository label, `host/path/@YYYY-MM-DD/`) for each dated tree."""
     labels = {s.repo: s.label for s in db.repo_states()}
@@ -203,7 +237,6 @@ def expired(db, roots, now=None) -> list[tuple[str, str]]:
     """(label, dated URL) of each dated tree holding a Release past its
     `Valid-Until`: apt refuses those unless told not to check."""
     from datetime import datetime, timezone
-    from email.utils import parsedate_to_datetime
     now = now or datetime.now(timezone.utc)
     root_of = {}
     for r in roots.all:
@@ -218,20 +251,9 @@ def expired(db, roots, now=None) -> list[tuple[str, str]]:
         if dists is None or not disk_io.ops.is_dir(dists):
             continue
         for suite in disk_io.ops.iterdir(dists):
-            release = suite / "Release"
-            if not disk_io.ops.is_file(release):
-                continue
-            for line in disk_io.ops.read_text(release, errors="replace").splitlines():
-                if line[:1].isspace() or line.endswith(":"):
-                    break                                   # the hash sections: the fields are above
-                if line.startswith("Valid-Until:"):
-                    try:
-                        if parsedate_to_datetime(line.split(":", 1)[1].strip()) < now:
-                            out.append((label, url))
-                    except (TypeError, ValueError):
-                        pass
-                    break
-            if out and out[-1] == (label, url):
+            until = valid_until(suite)
+            if until and until < now:
+                out.append((label, url))
                 break
     return out
 

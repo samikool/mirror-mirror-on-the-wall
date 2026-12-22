@@ -17,16 +17,19 @@ class PointProblem:
 
 
 def newest_release(variants: dict[str, list[str]], read) -> str:
-    """Choose a trust-root checksum by its UTC Date, then by checksum.
+    """Choose a trust-root checksum by its UTC Date, then InRelease before
+    Release (sync reads the indexes from it, and so does apt), then by checksum.
 
     `read(checksum)` reads a blob: a conflicting path has several contents.
     Missing/invalid dates sort before valid ones, deterministically.
     """
     choices = {cs for path, checksums in variants.items()
                if path.rsplit('/', 1)[-1] in ('Release', 'InRelease') for cs in checksums}
+    inline = {cs for path, checksums in variants.items() if path.rsplit('/', 1)[-1] == 'InRelease' for cs in checksums}
+
     def order(cs):
         text = release_body(read(cs) or b'').decode('utf-8', 'replace')
-        return release_date(text, '')[0], cs
+        return release_date(text, '')[0], cs in inline, cs
     return max(choices, key=order)
 
 

@@ -59,6 +59,16 @@ def test_newest_release_wins_by_date():
     assert newest_release({'Release': ['z', 'a']}, blobs.get) == 'a'
 
 
+def test_of_two_releases_dated_the_same_inrelease_wins():
+    """Sync read the indexes from it, so the other names files not here.
+    By checksum it was a coin toss, and an InRelease that lost was dropped
+    before its signature was looked at."""
+    body = b"Origin: %s\nDate: Fri, 01 May 2026 00:00:00 UTC\n"
+    blobs = {'a': body % b"one", 'z': body % b"two"}
+    assert newest_release({'d/InRelease': ['a'], 'd/Release': ['z']}, blobs.get) == 'a'
+    assert newest_release({'d/InRelease': ['z'], 'd/Release': ['a']}, blobs.get) == 'z'
+
+
 def test_one_point_one_date(tmp_path):
     up = UpstreamRepo(tmp_path, {('jammy', 'main'): [make_deb(tmp_path / 'old', 'alpha', '1')]})
     try:

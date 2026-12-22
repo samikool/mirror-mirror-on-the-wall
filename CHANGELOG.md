@@ -6,6 +6,51 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.13]
+
+Adopting a folder and applying a bundle never overwrite a mirror's own files,
+adopted hosts stay served after the first bundle, a far side last used with
+1.5.6 opens again, and killed moves and conversions recover. A folder of wheels
+alone now makes a mirror.
+
+### Added
+
+- **A wheelhouse alone makes a mirror.** On a machine with no mirror,
+  `mmw site packages add WHEELHOUSE --root PATH` (in `mmw site manage`: New PyPI
+  mirror from a folder…) makes one at an empty folder, with no bundle.
+
+### Changed
+
+- The source distribution is now a pax-format tar, as PyPI will soon require. It
+  also carries a TOML 1.0-compatible `pyproject.toml`, with the original kept
+  beside it as `pyproject.toml.orig`.
+
+### Fixed
+
+- Adopting a folder in place that holds two copies of one archive under different
+  hostnames no longer overwrites the newer copy with the older one.
+- Applying a bundle onto a mirror mmw didn't make no longer replaces its files:
+  it stops first and says to adopt it.
+- After the first bundle on an adopted mirror, adopted hosts the bundle doesn't
+  carry stay in nginx (before, they went offline while status still listed them),
+  and `mmw site verify` no longer reports `nginx/mirror.conf` for good.
+  `--repair` writes a damaged generated nginx config again.
+- A far side last used with 1.5.6 opens again. Every version since stopped with
+  `no such column: lag`.
+- `mmw site adopt` and `mmw site merge` say who holds a lock a dead run left, and
+  how to clear it, instead of a traceback. Adopt exits with an error when any tree
+  it found wasn't adopted.
+- When converting an old mirror was interrupted, status says it isn't converted
+  yet and what it waits for, not that nothing is served.
+- A move killed at its very last step no longer leaves a repository that is
+  served but that no command can find: the next `mmw site` command finishes it.
+- A disk that fills during an apply or adopt is said with the root's path.
+- Refusals that ask for a full bundle name `mmw bundle --full`; they named an
+  option that no longer exists.
+- Adopt says which folders are links to another disk, and how to adopt them.
+- `mmw site adopt --as HOST:PORT/PATH` serves the folder a bundle for that URL
+  would (`HOST_PORT`).
+
 ## [1.5.12]
 
 The far side holds up when things go wrong: an interrupted merge can be

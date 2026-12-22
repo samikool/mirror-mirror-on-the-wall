@@ -86,6 +86,11 @@ place.
 but leaves it in place. Remove `.mmw/site.before-timelines/` yourself once
 you are satisfied with the converted mirror.
 
+Update the far side before applying a bundle a 1.5 or newer mmw made: a far
+side on 1.3 or 1.4 can't read one, and stops with a Python traceback that ends
+in `unexpected keyword argument 'points'`. Nothing was changed; install the
+new mmw there and apply the bundle again.
+
 Bundles made before the upgrade still apply. Applying one made for
 `apply.py` is refused with exit code 5: bundle again with the new mmw.
 

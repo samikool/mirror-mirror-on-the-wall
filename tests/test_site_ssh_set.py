@@ -517,3 +517,47 @@ def test_a_database_failure_on_an_ssh_root_is_relayed_in_words(hosts, tmp_path):
     assert "remote mmw failed" not in str(e.value)
     assert str(e.value).startswith("the site database failed (attempt to write a readonly database) — check its "
                                    "disk and permissions"), str(e.value)
+
+
+def test_a_first_bundle_over_ssh_never_replaces_an_unadopted_mirror(hosts, tmp_path):  # noqa: F811
+    from mmw.site.apply import UnadoptedMirror
+    cfg, net, md = hosts
+    b, r1, r2 = str(_bundle(cfg, net, md, tmp_path / "1", from_ref=None)), tmp_path / "r1", tmp_path / "r2"
+    at = r2 / HOST_B / "b/Release"                       # `b` is a flat repository
+    at.parent.mkdir(parents=True)
+    at.write_text("someone else's")
+    place = {HOST_A: str(r1), HOST_B: f"farhost:{r2}"}
+    with pytest.raises(UnadoptedMirror) as e:
+        apply_to_set(None, b, place=place, say=quiet)
+    assert f"mmw site adopt farhost:{r2}" in str(e.value)
+    assert at.read_text() == "someone else's" and not (r2 / ".mmw").exists() and not (r1 / ".mmw").exists()
+    apply_to_set(None, b, place=place, say=quiet, apply_anyway=set(e.value.locations))      # asked, and told to
+    assert _labels(r2) == ["b"]
+
+
+@pytest.mark.parametrize("far", ["", "farhost:"])
+def test_a_move_killed_at_its_last_step_is_finished_by_the_next_command(hosts, tmp_path, monkeypatch, far):  # noqa: F811
+    cfg, net, md = hosts
+    r1, r2 = tmp_path / "r1", tmp_path / "r2"
+    apply_to_set(None, str(_bundle(cfg, net, md, tmp_path / "1", from_ref=None)),
+                 place={HOST_A: str(r1), HOST_B: f"{far}{r2}"}, say=quiet)
+    m = open_set()
+    dst = type(m.root_named("r2"))
+    real = dst.set_moving_in
+
+    def killed(self, key, src):
+        if not src:
+            raise KeyboardInterrupt
+        return real(self, key, src)
+    monkeypatch.setattr(dst, "set_moving_in", killed)
+    with pytest.raises(KeyboardInterrupt):
+        ops.move_repo(m, "a", "r2")
+    monkeypatch.setattr(dst, "set_moving_in", real)
+    m = open_set()
+    with pytest.raises(KeyError, match="part-way through a move"):
+        ops.on_repo(m, "a")
+    assert ("r2", "a") in [(n, st.label) for n, st in ops.set_status(m)]        # any command looks first
+    root, _key = ops.on_repo(open_set(), "a")
+    assert root.info.name == "r2" and all(r.hosts_map()[HOST_A] == "r2" for r in open_set().roots)
+    with pytest.raises(ValueError, match="already in r2"):
+        ops.move_repo(open_set(), "a", "r2")

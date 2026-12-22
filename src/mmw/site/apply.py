@@ -58,6 +58,19 @@ class MaybeUnmounted(ApplyError):
                             "Nothing was written")
 
 
+class UnadoptedMirror(MaybeUnmounted):
+    """Where the bundle would go there is a mirror mmw has no copy of:
+    applying would replace its files. Asked about, as `MaybeUnmounted` is."""
+
+    def __init__(self, found: dict[str, list[str]]):
+        self.locations = sorted(found)
+        where = "; ".join(f"{loc} ({', '.join(bases)})" for loc, bases in sorted(found.items()))
+        adopt = " · ".join(f"mmw site adopt {loc}" for loc in self.locations)
+        ApplyError.__init__(self, 5, f"there is a mirror here already that mmw didn't make: {where} — applying "
+                                     f"would replace its files. Adopt it first ({adopt}), then apply again: its "
+                                     "history is kept, and the bundle joins it. Nothing was written")
+
+
 @dataclass
 class ApplyResult:
     created: str = ""
@@ -102,6 +115,17 @@ def _size(store: Store, checksum: str, sizes: dict[str, int]) -> int:
     if checksum not in sizes:
         sizes[checksum] = disk_io.ops.stat(store.path(checksum)).st_size
     return sizes[checksum]
+
+
+def _names_full_disk(method):
+    import functools
+
+    @functools.wraps(method)
+    def run(self, *args, **kw):
+        from mmw.site.space import full_at
+        with full_at(self.root):
+            return method(self, *args, **kw)
+    return run
 
 
 class RootApply:
@@ -204,6 +228,7 @@ class RootApply:
                 self.foreign = True
                 self.network_files = False
 
+    @_names_full_disk
     def take(self, m) -> None:
         """One member of the bundle (never the manifest: that is `begin`)."""
         if self.foreign and m.name.startswith((TLS_PREFIX, SIGNING_PREFIX, RUNTIME_PREFIX)):
@@ -239,6 +264,7 @@ class RootApply:
             self._want = _member_checksums(header, rows)
         return getattr(self, "_want", None) or {}
 
+    @_names_full_disk
     def take_blob(self, name: str, checksum: str, size: int, from_root) -> None:
         """A member another root of the set received: its blob copied from there."""
         if not self.dry_run and not self.store.has(checksum) and from_root is not None:
@@ -385,7 +411,7 @@ class RootApply:
         missing = [p for p, c in network.items() if not have(c)]
         if missing:
             raise ApplyError(3, f"{len(missing)} network file(s) are not here (first: {missing[0]}) — "
-                                f"bring a full bundle: mmw bundle -n {header.network} --from none")
+                                f"bring a full bundle: mmw bundle -n {header.network} --full")
         before = db.network_files()
         result.network_changed = not self.foreign and any(
             (before.get(p) != network.get(p)) for p in set(before) | set(network) if p.startswith("nginx/"))
@@ -412,6 +438,7 @@ class RootApply:
                 result.lines.append(f"  {label}  {o.suite or 'files'} {_day(o.date)} stored (older than the "
                                     f"{_day(db.point(serving).date)} being served)")
 
+    @_names_full_disk
     def commit(self, *, others_changed: bool = False) -> "ApplyResult":
         """Record the checked versions, place the network files, switch each
         hostname whole. A stop before anything changed anywhere raises; once
@@ -476,7 +503,7 @@ class RootApply:
                     fix = (f"mmw bundle -n {header.network} --repo '{label}' --full" if self.selection else
                            f"on {header.network}'s far side: mmw site bundle --to {self.settings.network} "
                            f"--repo '{label}' --all" if self.points_bundle else
-                           f"mmw bundle -n {header.network} --repo '{label}' --from none")
+                           f"mmw bundle -n {header.network} --repo '{label}' --full")
                     result.lines.append(f"  {label}  {what} stored, incomplete: {o.missing} file(s) missing — "
                                         f"bring them: {fix}")
                 elif o.status == "kept":
@@ -1037,8 +1064,10 @@ def write_root_nginx(db, roots: Roots) -> bool:
         before = roots.generated(db, r)
         after = {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()}
         for rel, data in files.items():
-            if before.get(rel) != after[rel] or not disk_io.ops.exists(rroot / rel):
+            # What is on disk, not what was recorded: a bundle's own nginx may just have been placed over it.
+            if not disk_io.ops.exists(rroot / rel) or disk_io.hash_file(rroot / rel) != after[rel]:
                 disk_io.ops.atomic_write(rroot / rel, data, tmp_dir=roots.store(r).place_tmp)
+                changed = True
         stale = set(before) - set(after)
         if r.name == roots.primary.name:
             # The bundle's own nginx text, from when this was a one-root site.
@@ -1234,7 +1263,7 @@ def _plan(mset, header, rows, src: str, scratch_dir: Path) -> tuple["SetApplyPla
                         owner, sizes, network_bytes, list(mset.missing) if mset else [], sized,
                         repo_sizes, host_checksums,
                         {r.info.name: r.info.location for r in (mset.roots if mset else [])})
-    return plan, {"rows": rows, "host_of": host_of}
+    return plan, {"rows": rows, "host_of": host_of, "bases": {r: m.get("bases") or [] for r, m in repos.items()}}
 
 
 def root_space(mset, plan: SetApplyPlan, key: str) -> tuple[set, int]:
@@ -1572,7 +1601,20 @@ def _root_name(location: str, taken: set[str]) -> str:
     return name
 
 
-def apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_run: bool = False,
+def apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, **kw) -> "SetApplyResult":
+    """`_apply_to_set`; a disk that fills is said with where."""
+    import tempfile
+
+    from mmw.site import ssh
+    from mmw.site.space import full_at
+    here = [r.info.path for r in (mset.roots if mset else []) if r.is_local]
+    here += [Path(loc).expanduser() for loc in (place or {}).values()
+             if isinstance(loc, str) and ssh.parse_location(loc)[0] == "local"]
+    with full_at(*dict.fromkeys(map(str, [*here, tempfile.gettempdir()]))):
+        return _apply_to_set(mset, src, place=place, **kw)
+
+
+def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_run: bool = False,
                  forward: set[str] | None = None, forward_all: bool = False, only: set[str] | None = None,
                  progress=None, stop_event=None, say=print, apply_anyway: set[str] | None = None,
                  deploy: set[str] | None = None) -> SetApplyResult:
@@ -1687,6 +1729,28 @@ def apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_run
                 raise ApplyError(5, f"roots {', '.join(together)} share one filesystem: together they need "
                                     f"{fmt_size(total)} but it has {fmt_size(needs[together[0]][1])} free — "
                                     "nothing was written")
+        def norm(loc: str) -> str:
+            return loc if ssh.parse_location(loc)[0] == "ssh" else str(Path(loc).expanduser().resolve())
+        anyway = {norm(x) for x in (apply_anyway or ())}
+        # Never over a mirror nobody adopted: its files are nowhere else. A dry run says so too.
+        unadopted: dict[str, list[str]] = {}
+        for h, t in targets.items():
+            loc = t if isinstance(t, str) else t.info.location
+            root = found.get(t) if isinstance(t, str) else t
+            bases = [b for repo in plan.hosts.get(h, []) if root is None or root.repo_key(repo) is None
+                     for b in extra["bases"].get(repo, [])]
+            if not bases or norm(loc) in anyway:
+                continue
+            if ssh.parse_location(loc)[0] == "ssh":
+                from mmw.site.sshroot import unadopted_at
+                theirs = unadopted_at(loc, bases)
+            else:
+                from mmw.site.adopt import not_ours
+                theirs = not_ours(Path(loc).expanduser(), bases)
+            if theirs:
+                unadopted.setdefault(loc, []).extend(theirs)
+        if unadopted:
+            raise UnadoptedMirror(unadopted)
         if dry_run:
             for h in plan.hosts:
                 t = placed.get(h)
@@ -1708,10 +1772,7 @@ def apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_run
         # Never a new root where a root of a mirror was (an unmounted share's
         # empty mount point), nor while a root of this mirror is missing.
         new_locs = sorted({t for t in targets.values() if isinstance(t, str)})
-        def norm(loc: str) -> str:
-            return loc if ssh.parse_location(loc)[0] == "ssh" else str(Path(loc).expanduser().resolve())
         seen_here = {norm(k): k for k in recents.known()}
-        anyway = {norm(x) for x in (apply_anyway or ())}
         unsure = []
         for loc in new_locs:
             if found.get(loc) is None and norm(loc) in seen_here:
@@ -1902,7 +1963,11 @@ def apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_run
         # Remembered on this machine only now that the apply committed: an
         # apply that failed or stopped leaves no memory of its new roots.
         for r in everyone:
-            recents.remember(r.info.location)
+            try:
+                recents.remember(r.info.location)
+            except OSError as e:                       # applied and served: only this machine's note of it failed
+                result.lines.append(f"  applied, but this machine couldn't note where {r.info.name} is "
+                                    f"({e.strerror or e}) — once it has room: mmw site open {r.info.location}")
         if runtime_seen:
             result.actions.append(RUNTIME_NOTE)
     return result

@@ -441,7 +441,7 @@ def test_abandon_leaves_both_repositories_consistent_and_ungated(two, monkeypatc
     with monkeypatch.context() as patch:                                 # the disk stays full: no resume
         patch.setattr(ops, "_reserve", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left")))
         r = run("merge", "old", "new", "--root", str(root), "--yes")
-        assert r.exit_code == 1 and "No space left" in r.output
+        assert r.exit_code == 1 and "the disk is full" in r.output and str(root) in r.output.replace("\n", "")
     r = run("merge", "old", "new", "--root", str(root), "--abandon", "--yes")
     assert r.exit_code == 0, r.output
     assert "abandoned the merge of old into new" in r.output and "run the merge again" in r.output

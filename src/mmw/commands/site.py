@@ -60,16 +60,18 @@ def lock_line(state: dict, *, timed_out: bool) -> str | None:
     that frees the site if that run is gone."""
     holder, kind = state.get("holder") or state.get("stale"), state.get("kind")
     free = "if that run is gone: mmw site verify --break-lock"
+    what = state.get("waiting") or "an unfinished merge"
     if state.get("stale"):
-        return (f"the site lock is held by {state['stale']}, which looks gone — an unfinished merge waits for it; "
+        return (f"the site lock is held by {state['stale']}, which looks gone — {what} waits for it; "
                 f"{free}")
     if kind == "elsewhere":
-        return f"the site lock is held by {holder} on another machine — an unfinished merge waits for it; {free}"
+        return f"the site lock is held by {holder} on another machine — {what} waits for it; {free}"
     if kind == "unknown":
         return f"the site lock is held by {holder}, and whether that run is alive can't be told here; {free}"
     if timed_out:
-        return (f"the site lock is still held by {holder} after {FINISHING_WAIT:.0f} s — it is running "
-                f"the merge's last steps; look again shortly, {free}")
+        doing = state.get("waiting") or "running the merge's last steps"
+        return (f"the site lock is still held by {holder} after {FINISHING_WAIT:.0f} s — it is {doing}; "
+                f"look again shortly, {free}")
     return None
 
 
@@ -131,7 +133,12 @@ def _sqlite_error():
     return sqlite3.Error
 
 
-_ERRORS = (ValueError, LookupError, OSError, KeyError, _sqlite_error(), _ssh_error())
+def _lock_held():
+    from mmw.site.lock import LockHeld
+    return LockHeld
+
+
+_ERRORS = (ValueError, LookupError, OSError, KeyError, _sqlite_error(), _ssh_error(), _lock_held())
 
 
 def _place(specs: list[str]) -> dict[str, str]:
@@ -658,6 +665,7 @@ def status(root: Path | None = None) -> int:
     from mmw.site.home import lag_words
     from mmw.site.timeline import lag_of
     lag_by_root: dict[str, str | None] = {}
+    waiting = {r.info.name for r in mset.roots if getattr(r, "merge_finishing", dict)().get("waiting")}
     for name, s in rows:
         hist = roots_by[name].history(s.repo)
         if name not in lag_by_root:
@@ -671,7 +679,7 @@ def status(root: Path | None = None) -> int:
                 if mark == "serving":
                     served.append(f"{suite_of(t)} {day(p.date)}")
                     newer = newer or any(m in ("", "previous") for _p, _t, _f, m in points[:i])
-        serving = ", ".join(served) or "nothing"
+        serving = ", ".join(served) or ("not converted yet" if name in waiting and s.serving is not None else "nothing")
         state = ("held" if s.held else "pinned" if pinned
                  else ", ".join(lag_words(x) for x in sorted(lags)) if lags
                  else "newer stored" if newer else "current")
@@ -724,6 +732,9 @@ def history(repo: str, root: Path | None = None) -> int:
     try:
         r_, key = _repo(root, repo)
         tracks = r_.history(key)
+        if not tracks and (line := lock_line(getattr(r_, "merge_finishing", dict)(), timed_out=False)):
+            eprint(line)
+            return 5
     except _ERRORS as e:
         return _fail(e)
     from mmw.core.point_diff import summary_counts
@@ -835,7 +846,9 @@ def merge(older: str, newer: str, dry_run: bool = False, yes: bool = False, root
         if input(f"Merge {plan.older} into {plan.newer}? [y/N] ").strip().lower() not in ("y", "yes"):
             return 1
     try:
-        lines = r_.merge(plan.older, plan.newer, confirmed=True)
+        from mmw.site.space import full_at
+        with full_at(r_.info.location):
+            lines = r_.merge(plan.older, plan.newer, confirmed=True)
     except (*_ERRORS, PermissionError) as e:
         return _fail(e)
     for line in lines:
@@ -1368,7 +1381,9 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
     import sys
     import tempfile
 
-    from mmw.site.adopt import check_tree, find_apply_tree, find_trees, keyring_from, new_repo_key
+    from mmw.site.adopt import check_tree, find_apply_tree, find_trees, keyring_from, new_repo_key, outside_links
+    from mmw.site.db import error_words
+    from mmw.site.space import full_at
     from mmw.site.provider_tree import (
         PROVIDER_LABELS,
         check_provider_tree,
@@ -1403,6 +1418,10 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
         return _adopt_apply(managed, root, dry_run, yes, break_lock, say, err, hashing)
     providers, why_not = find_provider_trees(Path(path))
     trees = find_trees(Path(path), skip=[d for t in providers for d in t.data_dirs])
+    if not providers:                          # a provider's own links are followed, and said with it
+        for link, to in outside_links(Path(path), trees):
+            say(f"{link} is a link to {to}, outside this folder: not followed — a mirror's root is one disk; "
+                f"adopt it where it is: mmw site adopt {to.parent if to.name == link.name else to}")
     if not trees and not providers:
         for line in why_not:
             err(f"found, but not readable: {line}")
@@ -1451,7 +1470,7 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
         for t in members:
             suites = ", ".join(f"{x.dir.rsplit('/', 1)[-1] or name} {day(x.date)}" for x in t.tracks)
             say(f"  {t.path}  {suites}")
-        base = as_base.strip("/") if as_base else _served_as(members[-1].path, root_dir)
+        base = _base_of(as_base) if as_base else _served_as(members[-1].path, root_dir)
         where = " — in place, served where it is" if base and in_place(members[-1], base) else ""
         if match is not None:
             dest[ident] = (*match, match_root)
@@ -1547,21 +1566,26 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
                 return 1
         if new_at is not None:
             try:
-                into_new = _make_mirror(new_at, break_lock)
+                with full_at(new_at):
+                    into_new = _make_mirror(new_at, break_lock)
             except _ERRORS as e:
-                return (err(str(e).strip("'\"")) or 1)
+                return (err(error_words(e)) or 1)
             say(f"{new_at} is now an mmw mirror (no network yet: the first bundle applied here claims it)")
             dest = {k: (*v[:3], into_new) for k, v in dest.items()}
             target = into_new
-        adopted, moved, kept_inside = 0, False, []
-        for t, check in checked:
+        adopted, failed, moved, kept_inside = 0, 0, False, []
+        # The tree lying where its repository is served goes first: once its
+        # files are in the store, serving another over it loses nothing.
+        for t, check in sorted(checked, key=lambda tc: not in_place(tc[0], dest[tc[0].identity()][2])):
             key_here, label, base, into = dest[t.identity()]
             moved = moved or not in_place(t, base)
             try:
-                r = into.adopt_tree(t, check, repo=key_here, label=label, base=base,
-                                    progress=hashing(t.path))
+                with full_at(into.info.path):
+                    r = into.adopt_tree(t, check, repo=key_here, label=label, base=base,
+                                        progress=hashing(t.path))
             except _ERRORS as e:
-                err(f"{t.path}: {e}")
+                err(f"{t.path}: {error_words(e)}")
+                failed = max(failed, 5 if isinstance(e, _lock_held()) else 1)
                 continue
             if key_here is None:                       # the next tree of this group joins it
                 dest[t.identity()] = (r.repo, r.label, base, into)
@@ -1583,9 +1607,11 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
             into = provider_into.get(t.repo) or target
             moved = moved or any(not serves_in_place(Path(into.info.path), p) for p in t.originals)
             try:
-                r = into.adopt_provider_tree(t, progress=hashing(t.path))
+                with full_at(into.info.path):
+                    r = into.adopt_provider_tree(t, progress=hashing(t.path))
             except _ERRORS as e:
-                err(f"{t.path}: {e}")
+                err(f"{t.path}: {error_words(e)}")
+                failed = max(failed, 5 if isinstance(e, _lock_held()) else 1)
                 continue
             adopted += 1
             how = f"{r.linked} linked" + (f", {r.copied} copied" if r.copied else "")
@@ -1609,7 +1635,7 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
             "its files are in the store now; delete it yourself once you're satisfied")
     if not moved and not kept_inside and adopted:
         say(f"{path} is served where it is — nothing was moved or copied")
-    return 0 if adopted and not unchecked else 1
+    return failed or (0 if adopted and not unchecked else 1)
 
 
 _NOTHING_TO_ADOPT = (
@@ -1652,6 +1678,13 @@ def _served_as(tree: Path, root_dir: Path) -> str | None:
         return None
     host = rel.split("/", 1)[0]
     return rel if rel != "." and "." in host.strip(".") else None
+
+
+def _base_of(as_base: str) -> str:
+    """`--as HOST/PATH` as the folder it is served from: a port is `HOST_PORT`
+    there, as for every mirrored URL."""
+    host, sep, rest = as_base.strip("/").partition("/")
+    return host.replace(":", "_") + sep + rest
 
 
 def _make_mirror(at: Path, break_lock: bool = False):

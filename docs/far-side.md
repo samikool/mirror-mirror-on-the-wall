@@ -95,6 +95,9 @@ applied 20261031T101500Z
 ! nginx config changed — recreate nginx on the serving host (docker compose … up -d --force-recreate)
 ```
 
+- Where the bundle would go onto a mirror mmw didn't make, it stops before
+  writing anything and says to adopt that first (`mmw site adopt PATH`), so
+  its history is kept. `--yes` replaces it.
 - The bundle is read once. Before anything is written, each root's free
   space is checked against what it will receive (files it already has
   don't count); a root without room stops the apply, and says so.
@@ -367,6 +370,10 @@ Found 1 tree of Debian bookworm:
   already is: the files stay put, linked into the store beside them. A tree
   that isn't under a host name needs `--as HOST/PATH`; it is then linked
   into `/srv/mirror/HOST/PATH` (hardlinks — no extra space).
+- Several copies of one suite in the folder become points of one repository,
+  served where the newest is; the other copies are left alone.
+- A folder that is a link to another disk isn't followed (a root is one
+  filesystem): adopt says so, and the command that adopts it where it is.
 - mmw writes the mirror's `nginx/` (`mirror.conf`, `compose.yaml`) for the
   hosts adopted; `mmw site ca make` and `mmw site certs` turn HTTPS on.
   Everything in `mmw site` — status, history, serve, hold, clean, verify,
@@ -624,7 +631,19 @@ mmw site packages remove extra-1.0-py3-none-any.whl --repo pypi
 They are served at PyPI's own paths, so `pip install` and lockfiles with
 hashes work as they would upstream, and every later bundle, hold, roll back
 and forward keeps them — no signing step, PyPI has none. A site with no PyPI
-mirror gets one from the first wheelhouse; a bundle that brings PyPI later
+mirror gets one from the first wheelhouse, and a machine with no mirror at all
+gets that too — name an empty folder for it:
+
+```bash
+mmw site packages add ./wheelhouse --root /srv/mirror
+```
+
+No bundle is needed: the first one applied there claims the mirror, and the
+wheels stay served. Clients see only the packages in the wheelhouse, so bring
+their dependencies too. pip and uv want HTTPS (`mmw site ca make`, `mmw site
+certs`), and the serving host needs the `nginx:latest` image, which otherwise
+comes with a bundle. In the TUI, Repositories with no mirror yet offers **New
+PyPI mirror from a folder…**. A bundle that brings PyPI later
 joins it, with the wheels still on top. Anything in the folder that is not a
 wheel or sdist is skipped, one warning each. A file named like one the mirror
 already serves is never listed in its place: identical, it is *already

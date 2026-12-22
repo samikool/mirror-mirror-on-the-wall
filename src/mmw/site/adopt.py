@@ -73,6 +73,25 @@ def _is_flat(d: Path, names: list[str]) -> bool:
                                                       for n in names)
 
 
+def outside_links(path: Path, trees: list[FoundTree]) -> list[tuple[Path, Path]]:
+    """(link, where it points) for each folder link leading out of `path`,
+    met on the way to its trees: never followed (a root is one filesystem),
+    so said — a hostname kept on another disk is a common layout."""
+    path = Path(path).resolve()
+    inside, out = {t.path.resolve() for t in trees}, []
+    for dirpath, dirnames, _files in os.walk(path, followlinks=False):
+        d = Path(dirpath)
+        if d in inside or len(d.relative_to(path).parts) > 2:
+            dirnames[:] = []
+            continue
+        for n in sorted(dirnames):
+            if (d / n).is_symlink():
+                to = (d / n).resolve()
+                if to != path and path not in to.parents and to not in path.parents:
+                    out.append((d / n, to))
+    return out
+
+
 def find_trees(path: Path, skip=()) -> list[FoundTree]:
     """Every archive root under `path` (itself included): a directory whose
     `dists/*/` holds a Release or InRelease, or a flat repository (a Release
@@ -523,6 +542,20 @@ def _link_in(src: Path, cs: str, seen: tuple[int, int, int, int] | None, store) 
         tmp.unlink(missing_ok=True)
 
 
+def not_ours(root: Path, bases) -> list[str]:
+    """Which of `bases` under `root` hold an APT archive this mirror's store
+    has no copy of: a Release whose content isn't there. (Never by link
+    count: hardlinked snapshots are a common way to keep a mirror.)"""
+    from mmw.core import disk_io
+    from mmw.site.store import Store
+    store = Store(Path(root))
+
+    def lost(f: Path) -> bool:
+        return disk_io.ops.is_file(f) and not store.has(disk_io.hash_file(f))
+    return [b for b in bases if any(
+        lost(f) for name in _RELEASES for f in [Path(root) / b / name, *(Path(root) / b / "dists").glob(f"*/{name}")])]
+
+
 def adopt_tree(home: Path, tree: FoundTree, check: TreeCheck, *, repo: str | None, label: str,
                base: str, progress=None) -> AdoptResult:
     """Adopt a checked tree into the root of `home`: its files into the store,
@@ -555,6 +588,10 @@ def adopt_tree(home: Path, tree: FoundTree, check: TreeCheck, *, repo: str | Non
             result.label = label
         root_cfg = roots.of(state)
         roots.check_mounted(root_cfg)
+        at = Path(root_cfg.path) / base
+        if state is None and tree.path.resolve() != at.resolve() and not_ours(Path(root_cfg.path), [base]):
+            # Serving this one there would overwrite the only copy of what is there now.
+            raise ValueError(f"{at} holds a tree this mirror has no copy of — adopt it first: mmw site adopt {at}")
         store = roots.store(root_cfg)
         _ingest(tree.path, check.present, check.stats, check.sizes, store, Path(root_cfg.path), result,
                 progress)

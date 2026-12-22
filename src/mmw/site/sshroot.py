@@ -88,6 +88,12 @@ def empty_at(location: str) -> bool:
     return bool(_call(host, "empty", path)["empty"])
 
 
+def unadopted_at(location: str, bases: list[str]) -> list[str]:
+    """`adopt.not_ours` on the host at `location`."""
+    _kind, host, path = ssh.parse_location(location)
+    return list(_call(host, "empty", path, *bases).get("unadopted", ()))
+
+
 def free_at(location: str) -> int:
     _kind, host, path = ssh.parse_location(location)
     return int(_call(host, "free", path)["free"])
@@ -134,7 +140,7 @@ class SshRoot:
         return [RepoState(r["repo"], r["label"], r["bases"], _version({**r["serving"], "repo": r["repo"]})
                           if r["serving"] else None, r["held"], merge_from=r.get("merge_from"),
                           merge_label=r.get("merge_label") or r.get("merge_from"),
-                          merge_gating=r.get("merge_gating", True)) for r in rows]
+                          merge_gating=r.get("merge_gating", True), moving_in=r.get("moving_in")) for r in rows]
 
     def newest(self, repo: str) -> int | None:
         if not hasattr(self, "_newest"):

@@ -134,6 +134,7 @@ def _point_line(db: SiteDB, track_id: int, point_id: int) -> str:
 def serve_preview(home: Path, ref: str, when: str, track: str | None = None) -> ServePreview:
     """What `serve` would do, for its confirmation."""
     from mmw.site.timeline import state_files
+    _ensure_migrated(home)                 # or its lock's words: never "no such point" for one not listed yet
     with SiteDB(home) as db:
         repo = resolve_repo(db, ref)
         state = db.repo_state(repo)
@@ -627,9 +628,11 @@ def catch_up(home: Path) -> list[str]:
 
 # ── status, history, verify ──────────────────────────────────────────────────
 
-def _ensure_migrated(home: Path) -> None:
-    """A site from before timelines gets them on its first look, not only
-    on its first change — unless another run holds the lock (it migrates)."""
+def _ensure_migrated(home: Path, *, look_anyway: bool = False) -> None:
+    """A site from before timelines gets them on its first look, not only on
+    its first change. While another run holds the lock, whoever asks for
+    points is told so, never that there are none; `look_anyway`: status and
+    history still list what they can, and say what it waits for (`merge_finishing`)."""
     with SiteDB(home) as db:
         if db.get_meta("timeline"):
             return
@@ -638,7 +641,8 @@ def _ensure_migrated(home: Path) -> None:
         with _session(home):
             pass
     except LockHeld:
-        pass
+        if not look_anyway:
+            raise
 
 
 def converted_notice(home: Path) -> str | None:
@@ -677,13 +681,17 @@ def merge_finishing(home: Path) -> dict:
     from mmw.site.merge import gates, read_pending
     with SiteDB(home) as db:
         record, why = read_pending(db)
-    if record is None or (why is None and gates(record)):
+        converting = not db.get_meta("timeline") and any(st.serving is not None for st in db.repo_states())
+    if not converting and (record is None or (why is None and gates(record))):
         return {"finishing": False, "stale": None}
     held = lock_holder(home)
     if held is None:
         return {"finishing": False, "stale": None}
     holder, kind = held
-    return {"finishing": kind == ALIVE, "stale": holder if kind == GONE else None, "holder": holder, "kind": kind}
+    out = {"finishing": kind == ALIVE, "stale": holder if kind == GONE else None, "holder": holder, "kind": kind}
+    if converting:                       # its history from an older mmw: nothing to list until it is done
+        out["waiting"] = "converting this mirror's history"
+    return out
 
 
 def merge_notes(home: Path, *, take: bool = False) -> list[tuple[str | None, str]]:
@@ -714,12 +722,13 @@ def status(home: Path):
     """Every repository's state, by label — a suite serving with a lag moved
     on first, if time has made a newer point old enough."""
     from dataclasses import replace
-    _ensure_migrated(home)
+    _ensure_migrated(home, look_anyway=True)
     catch_up(home)
     _settle_merge(home)
     from mmw.site.merge import gates, read_pending
     with SiteDB(home) as db:
-        states = db.repo_states()
+        states = [replace(st, moving_in=src) if (src := db.get_meta(f"moving_in:{st.repo}")) else st
+                  for st in db.repo_states()]
         record, why = read_pending(db)
         if record is not None and why is None:
             older, newer = record["plan"]["older"], record["plan"]["newer"]
@@ -798,7 +807,7 @@ def history(home: Path, ref: str) -> list[tuple[TrackInfo, list[tuple[PointInfo,
     total bytes, bytes deleting it frees, mark) — mark is serving, pinned,
     previous, incomplete, stub, or ""."""
     from mmw.site.timeline import is_complete
-    _ensure_migrated(home)
+    _ensure_migrated(home, look_anyway=True)
     roots = _roots(home)
     with SiteDB(home) as db:
         repo = resolve_repo(db, ref)
@@ -1041,11 +1050,14 @@ def repair(home: Path) -> int:
             root, store = Path(r.path), roots.store(r)
             for rel, checksum, _why in list(_wrong(root, store, _expected(db, roots)[r.name])):
                 if not store.has(checksum):
-                    continue                              # generated nginx: the next apply rewrites it
+                    continue                              # generated nginx: written again below
                 if disk_io.ops.exists(root / rel):
                     disk_io.ops.remove(root / rel)        # never write through a damaged link
                 place_served_file(store, root, rel, checksum, network=rel in network)
                 fixed += 1
+        from mmw.site.apply import generates_nginx, write_root_nginx
+        if generates_nginx(db, roots) and write_root_nginx(db, roots):     # generated, so not in the store
+            fixed += 1
     return fixed
 
 
@@ -1083,7 +1095,29 @@ class MovePreview:
 def set_status(mset) -> list[tuple[str, "RepoState"]]:
     """Every repository of every root here: (root name, its state)."""
     out = [(root.info.name, st) for root in mset.roots for st in root.status()]
+    _finish_moves(mset, out)
     return sorted(out, key=lambda x: x[1].label.lower())
+
+
+def _finish_moves(mset, rows) -> None:
+    """A move killed after the old root let go, before the new one was told
+    it is home: the new root's copy is the only one, so it is told now —
+    else no command would ever find the repository again. A root that isn't
+    here might still hold it: then nothing is assumed."""
+    from mmw.site.lock import LockHeld
+    if mset.missing:
+        return
+    for name, st in rows:
+        if not getattr(st, "moving_in", None) or st.serving is None or any(
+                o.repo == st.repo and n != name for n, o in rows):
+            continue
+        try:
+            mset.root_named(name).set_moving_in(st.repo, "")
+        except LockHeld:
+            continue                                  # `root_for_repo` says it
+        hosts = {h: name for h in _hosts_of(st.bases)}
+        for root in mset.roots:
+            root.set_identity(hosts={**root.hosts_map(), **hosts})
 
 
 def merge_apart(mset, older: str, newer: str) -> str | None:
@@ -1431,6 +1465,11 @@ def _move_plan(mset, ref: str, to_root: str):
     src, key = mset.root_for_repo(ref)
     dst = mset.root_named(to_root)
     if src.info.name == dst.info.name:
+        hosts = next(_hosts_of(s.bases) for s in dst.status() if s.repo == key)
+        for name, st in set_status(mset):             # a move of several, cut short between them
+            if name != dst.info.name and hosts & _hosts_of(st.bases):
+                raise ValueError(f"{ref} is already in {dst.info.name}, but {st.label}, on the same hostname, is still "
+                                 f"in {name} — finish the move: mmw site move '{st.label}' {dst.info.name}")
         raise ValueError(f"{ref} is already in {dst.info.name}")
     infos: dict[str, dict] = {}
     todo = [key]

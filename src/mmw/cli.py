@@ -857,7 +857,8 @@ def cmd_site_apply(src: str = typer.Argument(..., help="A bundle .tar, a stage d
                    dry_run: bool = typer.Option(False, "--dry-run", help="Check it; change nothing"),
                    yes: bool = typer.Option(False, "--yes", help="Apply even into a root that held a mirror and "
                                                                  "is empty now (else it asks: it may be an "
-                                                                 "unmounted share)"),
+                                                                 "unmounted share), or over a mirror mmw "
+                                                                 "didn't make, replacing its files"),
                    deploy: list[str] = typer.Option(
                        None, "--deploy", help="Another network's bundle: also deploy this repository (its "
                                               "label), which this mirror doesn't hold yet"),
@@ -1003,15 +1004,18 @@ def cmd_site_packages_add(
     unsigned: bool = typer.Option(False, "--unsigned", help="Serve unsigned — unsafe, clients need trusted=yes"),
     on_clash: str = typer.Option(None, "--on-clash", help="keep or drop a deb that clashes with upstream's"),
     root: Path = _ROOT,
+    yes: bool = typer.Option(False, "--yes", help="Make a new mirror even where one was and is empty now "
+                                                  "(it may be an unmounted share)"),
 ):
     """Add local .debs to a repository this site serves, or wheels and sdists (a wheelhouse) to its
-    PyPI mirror; it is served again with them, through every bundle after."""
+    PyPI mirror; it is served again with them, through every bundle after. With no mirror on this
+    machine, a wheelhouse makes one at --root PATH, an empty folder."""
     from mmw.commands.site_packages import add
     if on_clash not in (None, "keep", "drop"):
         typer.echo("--on-clash is keep or drop", err=True)
         raise typer.Exit(2)
     raise typer.Exit(add(paths, repo=repo, suite=suite, component=component, resign=resign,
-                         unsigned=unsigned, on_clash=on_clash, root=root))
+                         unsigned=unsigned, on_clash=on_clash, root=root, yes=yes))
 
 
 @site_packages_app.command("list")

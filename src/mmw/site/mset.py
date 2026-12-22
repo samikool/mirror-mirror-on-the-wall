@@ -486,6 +486,9 @@ class MirrorSet:
             if key is not None:
                 return r, key
             have += r.labels()
+        if ref.lower() in (h.lower() for h in have):
+            raise KeyError(f"{ref} is part-way through a move — let it finish, or if that run is gone: "
+                           "mmw site verify --break-lock, then run the move again")
         raise KeyError(f"no repository {ref!r} — this mirror has: {', '.join(sorted(have, key=str.lower))}")
 
 

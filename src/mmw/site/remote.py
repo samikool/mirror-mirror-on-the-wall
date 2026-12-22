@@ -109,6 +109,7 @@ def _state(st, newest) -> dict:
                 "digest": st.serving.digest} if st.serving else None)
     return {"repo": st.repo, "label": st.label, "bases": st.bases, "serving": serving, "held": st.held,
             "newest": newest,
+            **({"moving_in": st.moving_in} if st.moving_in else {}),
             **({"merge_from": st.merge_from, "merge_label": st.merge_label, "merge_gating": st.merge_gating}
                if st.merge_from else {})}
 
@@ -157,7 +158,9 @@ def _pre_root(verb: str, path: str, args: list[str], stdout) -> int:
     try:
         if verb == "empty":
             from mmw.site.home import could_become_root
-            _emit(stdout, {"empty": could_become_root(Path(path))})
+            from mmw.site.adopt import not_ours
+            _emit(stdout, {"empty": could_become_root(Path(path)),
+                           **({"unadopted": not_ours(Path(path), args)} if args else {})})
         elif verb == "init":
             name, set_id, network = args
             init_root(Path(path), name=name, set_id=set_id, network=network or None)

@@ -34,8 +34,9 @@ def _run(act) -> int:
     except PackagesError as e:
         eprint(str(e))
         return 2 if e.usage else 1
-    except (SigningError, LockHeld, ValueError, LookupError, FileNotFoundError, KeyError) as e:
-        eprint(str(e).strip("'\""))
+    except (SigningError, LockHeld, ValueError, LookupError, OSError) as e:
+        from mmw.site.db import error_words
+        eprint(error_words(e))
         return 1
 
 
@@ -85,16 +86,75 @@ def _home_for_pypi(root):
         return _local(root)[0]
 
 
-def add_pypi(paths, *, root) -> int:
+def make_pypi_mirror(at: Path, paths, *, anyway: bool = False) -> list[str]:
+    """A new mirror at `at` (a new or empty folder) from a wheelhouse alone:
+    no bundle, no network — the first bundle applied here claims it. Lines to
+    tell, ending with what makes it reachable. The CLI's and the TUI's door.
+    `anyway`: `at` held a mirror once and is empty now — not an unmounted share."""
+    from mmw.commands.site import _make_mirror
+    from mmw.core import disk_io
+    from mmw.core.layers import PackagesError
+    from mmw.site import recents
+    from mmw.site.apply import MaybeUnmounted
+    from mmw.site.home import could_become_root
+    from mmw.site.pypi_layer import add_pypi_packages, collect_dists
+    from mmw.site.space import full_at
+    at = Path(at).expanduser().resolve()
+    dists, skipped = collect_dists(paths)
+    if not dists:                              # said before a mirror is made for nothing
+        raise PackagesError("\n".join([*skipped, "nothing added — no wheels or sdists among those paths"]))
+    if not could_become_root(at):
+        raise ValueError(f"{at} isn't empty and holds no mirror — pick an empty folder, or a new one; "
+                         f"a mirror another tool keeps there: mmw site adopt {at}")
+    known = {str(Path(k).expanduser().resolve()) for k in recents.known() if ":" not in k.split("/", 1)[0]}
+    if disk_io.ops.exists(at) and str(at) in known and not anyway:
+        raise MaybeUnmounted([str(at)])
+    with full_at(at):
+        root = _make_mirror(at)
+        lines = [f"made a new mirror at {at} (no network yet: the first bundle applied here claims it)",
+                 *add_pypi_packages(root.home, paths)]
+    return [*lines,
+            "clients see only these packages: one they depend on that isn't here is not found",
+            "pip and uv want HTTPS: mmw site ca make --out DIR (or ca load), then mmw site certs",
+            f"then start nginx: cd {at}/nginx && docker compose up -d — it needs the nginx:latest image on that "
+            "machine; with no network there, docker save it elsewhere and docker load it"]
+
+
+def _new_pypi_at(root: Path | None) -> Path | None:
+    """Where a wheelhouse makes the machine's first mirror (`--root`), or
+    None: it goes into the mirror there is."""
+    from mmw.site.mset import NoMirror, open_set, root_at
+    from mmw.site.ssh import parse_location
+    if root is not None:
+        return Path(root) if parse_location(str(root))[0] == "local" and root_at(str(root)) is None else None
+    try:
+        open_set()
+    except NoMirror as e:
+        raise ValueError("no mirror on this machine yet — say where to make one, an empty folder: "
+                         "mmw site packages add … --root PATH; to use a mirror elsewhere: mmw site open PATH") from e
+    return None
+
+
+def add_pypi(paths, *, root, yes: bool = False) -> int:
+    from mmw.site.apply import MaybeUnmounted
     from mmw.site.pypi_layer import add_pypi_packages
 
     def act():
-        for line in add_pypi_packages(_home_for_pypi(root), paths):
+        at = _new_pypi_at(root)
+        if at is None:
+            lines = add_pypi_packages(_home_for_pypi(root), paths)
+        else:
+            try:
+                lines = make_pypi_mirror(at, paths, anyway=yes)
+            except MaybeUnmounted as e:
+                eprint(f"{e} — pass --yes to make a new mirror there")
+                return e.code
+        for line in lines:
             typer.echo(line)
     return _run(act)
 
 
-def add(paths, *, repo, suite, component, resign, unsigned, on_clash, root) -> int:
+def add(paths, *, repo, suite, component, resign, unsigned, on_clash, root, yes: bool = False) -> int:
     from mmw.site.db import SiteDB
     from mmw.site.layers import add_site_packages, check_site_clashes
 
@@ -107,7 +167,7 @@ def add(paths, *, repo, suite, component, resign, unsigned, on_clash, root) -> i
                    else "pass --repo: the repository these packages go into")
             return 2
     if repo.lower() == "pypi":
-        return add_pypi(paths, root=root)
+        return add_pypi(paths, root=root, yes=yes)
 
     def act():
         if resign and unsigned:

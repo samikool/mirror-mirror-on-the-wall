@@ -19,6 +19,11 @@ from mmw.site.tracks import PointDraft
 
 DB_FILE = "site.db"
 
+# Raise it with every change to SCHEMA or to the columns `_initialize_schema`
+# adds: a database at an older version gets them on its next open, one at this
+# version is not looked at (tests/test_acceptance_findings.py holds the two together).
+SCHEMA_VERSION = 2
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS paths (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS blobs (id INTEGER PRIMARY KEY, checksum TEXT NOT NULL UNIQUE,
@@ -141,6 +146,7 @@ class RepoState:
     merge_from: str | None = None  # status: older repository of an interrupted merge into this one
     merge_label: str | None = None  # status: and its label
     merge_gating: bool = True       # status: older not yet forgotten (False: only the last steps are left)
+    moving_in: str | None = None    # status: the root a move is bringing it from, not finished
 
 
 STARTED = "adoption-started"   # meta: this root's repositories are a conversion's, cleared when it completes
@@ -163,9 +169,22 @@ def unreadable(home: Path, e: sqlite3.Error) -> ValueError:
                          "aside and adopt the served trees again (mmw site adopt PATH)")
 
 
+def disk_full(e: BaseException) -> bool:
+    """No room, or no quota, left — from a file's write or SQLite's."""
+    import errno
+    if isinstance(e, OSError):
+        return e.errno in (errno.ENOSPC, errno.EDQUOT)
+    return isinstance(e, sqlite3.OperationalError) and "disk is full" in str(e)
+
+
 def error_words(e: BaseException) -> str:
     """How any refusal is said — the CLI, an ssh root's relay and the TUI
     alike. An SQLite error is said with its fix; anything else as it is."""
+    if disk_full(e):
+        from mmw.site.space import full_places
+        where = getattr(e, "filename", None) or ", ".join(full_places())
+        return ("the disk is full" + (f" ({where})" if where else "") +
+                " — free space there, then run the command again")
     if isinstance(e, sqlite3.Error) and not isinstance(e, ValueError):     # a named one says itself
         if type(e) in (sqlite3.OperationalError, sqlite3.DatabaseError):     # a disk, a lock, a permission
             return f"the site database failed ({e}) — check its disk and permissions, then run the command again"
@@ -240,7 +259,7 @@ class SiteDB:
             self._conn.execute("PRAGMA foreign_keys=OFF")
             if self._conn.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
                 self._conn.execute("PRAGMA journal_mode=DELETE")
-            if self._conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+            if self._conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
                 with self._transaction():
                     self._initialize_schema()
         except sqlite3.DatabaseError as e:
@@ -299,7 +318,7 @@ class SiteDB:
         if "selection" not in point_cols:
             self._conn.execute("ALTER TABLE points ADD COLUMN selection TEXT")
         self._migrate_track_networks()
-        self._conn.execute("PRAGMA user_version=1")
+        self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     def _migrate_track_networks(self) -> None:
         if self.get_meta("track-networks"):

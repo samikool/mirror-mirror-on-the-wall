@@ -12,7 +12,8 @@ from mmw.tui.ui.widgets import Button
 HELP = ("Adopt a mirror you have: make a mirror folder you have (apply.py, a published tree,\n"
         "apt-mirror, debmirror, rsync…) an mmw mirror in place — no bundle needed.\n"
         "Apply a bundle: pick the .tar (or stage folder), then choose where each hostname goes —\n"
-        "an empty folder becomes a new root. Open a mirror: a folder that already holds one.")
+        "an empty folder becomes a new root. New PyPI mirror from a folder: a wheelhouse alone, no bundle —\n"
+        "pick the wheels, then an empty folder. Open a mirror: a folder that already holds one.")
 
 
 class WaysIn(Vertical):
@@ -35,6 +36,8 @@ class WaysIn(Vertical):
         if self._apply:
             yield Button("Apply a bundle…", id="start-apply")
             yield Static("[dim]  first time: pick the bundle, then choose the folder(s) it goes in[/]")
+        yield Button("New PyPI mirror from a folder…", id="start-pypi")
+        yield Static("[dim]  a wheelhouse — wheels and sdists you brought — served as pypi.org; no bundle needed[/]")
         yield Button("Open a mirror…", id="start-open")
         yield Static("[dim]  a folder that already holds a mirror[/]")
         yield Static("", id="start-note")
@@ -63,6 +66,55 @@ class WaysIn(Vertical):
         self.app.push_screen(PathPickPage("Apply a bundle", "a bundle .tar, or a stage directory",
                                           recent[0] if recent else "", dirs_only=False, suffixes=(".tar",)),
                              lambda path: path and self.apply_path(path))
+
+    @on(Button.Pressed, "#start-pypi")
+    def pick_wheelhouse(self) -> None:
+        from mmw.site.pypi_layer import DIST_SUFFIXES
+        from mmw.tui.path_pick import PathPickPage
+
+        def picked(wheels) -> None:
+            if wheels:
+                self.app.push_screen(PathPickPage("Where the mirror goes", "an empty folder, or a new one",
+                                                  self._suggested[-1] if self._suggested else "", new=True),
+                                     lambda at: at and self.make_pypi(str(wheels), str(at)))
+        self.app.push_screen(PathPickPage("New PyPI mirror from a folder", "A wheelhouse: a folder of wheels and "
+                                          "sdists, or one file", dirs_only=False, suffixes=DIST_SUFFIXES), picked)
+
+    def make_pypi(self, wheels: str, at: str, anyway: bool = False) -> None:
+        self._busy(True)
+        self._note(f"Making a mirror at {at} from {wheels}…")
+        self._make_pypi(wheels, at, anyway)
+
+    @work(thread=True, exclusive=True, group="start-pypi", exit_on_error=False)
+    def _make_pypi(self, wheels: str, at: str, anyway: bool) -> None:
+        from pathlib import Path
+
+        from mmw.commands.site_packages import make_pypi_mirror
+        from mmw.site.apply import MaybeUnmounted
+        from mmw.site.db import error_words
+        try:
+            lines = make_pypi_mirror(Path(at), [Path(wheels)], anyway=anyway)
+        except MaybeUnmounted as e:
+            self.app.call_from_thread(self._ask_unmounted, str(e), wheels, at)
+            return
+        except Exception as e:  # noqa: BLE001 — said on the page, whatever it is
+            self.app.call_from_thread(self._failed, error_words(e))
+            return
+        self.app.call_from_thread(self._made_pypi, at, lines)
+
+    def _ask_unmounted(self, why: str, wheels: str, at: str) -> None:
+        from mmw.tui.ui.dialog import ConfirmDialog
+        self._busy(False)
+        self._note("")
+        self.app.push_screen(ConfirmDialog("Make a new mirror there?", why, confirm_label="Make it anyway",
+                                           confirm_variant="warning", cancel_variant="default"),
+                             lambda ok: ok and self.make_pypi(wheels, at, anyway=True))
+
+    def _made_pypi(self, at: str, lines: list[str]) -> None:
+        from mmw.tui.site.packages import tell_lines
+        self._busy(False)
+        tell_lines(self.app, "New PyPI mirror", lines)
+        self.open_path(at)
 
     @on(Button.Pressed, "#start-open")
     def _pick_root(self) -> None:

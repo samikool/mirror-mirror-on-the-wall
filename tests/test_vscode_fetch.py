@@ -443,3 +443,36 @@ def test_a_stopped_catalog_build_is_never_cached(tmp_path, monkeypatch):
             vpub.catalog_files(pool, [unit], cache, say=lambda t: t.startswith("read 3/") and stop.set(),
                                stop_event=stop)
     assert not list(cache.glob("catalog-*"))
+
+
+def test_unmirrorable_vsix_removes_description(up):
+    src, unit = _unit("extensions")
+    vs = get_provider("vscode")
+    vs.resolve(src)
+    for ext in vs.catalog[unit.source].values():
+        for version in ext["versions"]:
+            for asset in version["files"]:
+                asset["source"] += "?signed"
+    warnings = []
+    _, meta = vs.fetch_all(unit, up.client(), warnings.append)
+    from mmw.providers.vscode.publish import _catalog_from
+    bodies = {m.repo_path: m.content for m in meta if m.repo_path.startswith(".vscode-meta/extensions/")}
+    assert bodies
+    assert _catalog_from([(None, None, path, None) for path in bodies], bodies, say=warnings.append) == []
+    assert any("ms-python.python" in message for message in warnings)
+
+
+def test_a_file_never_offered_does_not_make_the_mirror_incomplete(tmp_path):
+    from mmw.core.pool import KIND_META, Pool
+    versions = [{"version": "1", "targetPlatform": platform,
+                 "files": [{"assetType": "Microsoft.VisualStudio.Services.VSIXPackage",
+                            "source": "https://example.org/a?token"}]}
+                for platform in ("linux-x64", "universal")]
+    _, unit = _unit("extensions")
+    meta = json.dumps({"versions": versions}).encode()
+    checksum = hashlib.sha256(meta).hexdigest()
+    with Pool(tmp_path) as pool:
+        pool.add(meta, checksum, "sha256", "a.json", len(meta))
+        pool.reconcile_refs(unit.name, [(checksum, ".vscode-meta/extensions/linux-x64/a.json", KIND_META)])
+        result = get_provider("vscode").verify_witness(unit, pool)
+    assert result.complete                    # else no network carrying it could publish

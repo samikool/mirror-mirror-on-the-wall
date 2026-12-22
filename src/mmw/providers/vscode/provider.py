@@ -54,6 +54,8 @@ def _named_assets(path: str, data) -> list[str]:
     if not isinstance(data, dict):
         return []
     if path.startswith(".vscode-meta/extensions/"):
+        # One we can't mirror isn't advertised either (`publish._catalog_from`):
+        # sync names it; it doesn't make the mirror incomplete.
         urls = [f.get("source", "") for v in data.get("versions", [])
                 for f in v.get("files", [])]
     else:
@@ -497,7 +499,7 @@ class VscodeProvider(BaseProvider):
                 for f in v.get("files", []):
                     rel = asset_repo_path(f.get("source", ""))
                     if rel is None:
-                        refused.append(f.get("source", ""))
+                        refused.append(ident)
                         continue
                     packages.append(PackageInfo(
                         name=f"{ident}@{v['version']} {f.get('assetType', '')}",
@@ -515,7 +517,9 @@ class VscodeProvider(BaseProvider):
         metadata.append(_json_meta(
             f"{vpub.STATISTICS}{platform or 'universal'}.json", statistics))
         if refused and say:
-            say(f"refused {len(refused)} asset URL(s) that cannot be mirrored at their own path")
+            names = sorted(set(refused))
+            say(f"⚠ {len(refused)} file(s) can't be mirrored at their own path, so aren't offered: "
+                f"{', '.join(names[:5])}" + (f" (+{len(names) - 5} more)" if len(names) > 5 else ""))
         if platform is None:
             # Once per source: the universal unit carries the malicious list.
             metadata.append(MetadataFile(url=MALICIOUS_URL,

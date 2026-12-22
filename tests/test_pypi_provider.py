@@ -393,3 +393,62 @@ def test_an_emptied_requirements_list_syncs_to_empty(tmp_path, req_index):
     assert not r.errors and any("requirements list is empty" in n for n in r.notes)
     assert [u.name for u in r.mirrors] == ["pypi-req-universal", "pypi-req-3.12-linux-glibc-amd64"]
     assert all(_fetch(prov, u)[0] == [] for u in r.mirrors)
+
+
+@pytest.mark.parametrize("status", [200, 404, 503])
+def test_removed_wheel_is_yanked(tmp_path, up, status):
+    from mmw.providers.pypi.provider import REPORT_PATH
+    from mmw.providers.pypi.records import RECORDS_PATH, load
+    from mmw.providers.pypi.simple import entry_of
+    from mmw.resources.pypi_render import project_pages
+
+    prov = get_provider("pypi")
+    history = _History()
+    messages = []
+
+    def sync():
+        uni = prov.resolve(_src(), context=_ctx(tmp_path)).mirrors[0]
+        _, meta = prov.fetch_all(uni, None, messages.append, history)
+        history.raw = _meta(meta, HISTORY_PATH)
+        history.files[RECORDS_PATH] = _meta(meta, RECORDS_PATH)
+        return load(history.files[RECORDS_PATH]), json.loads(_meta(meta, REPORT_PATH))
+
+    sync()
+    app = up.projects["app"]
+    files = app["files"]
+    if status == 200:
+        app["files"] = []
+    else:
+        up.status["app"] = status
+    app["serial"] += 1
+    records, report = sync()
+    record, = records.values()
+    if status == 503:
+        assert not record.yanked and not report.get("removed")
+        return
+    assert report["removed"] == list(records)
+    assert any("1 retained" in message for message in messages)
+    pages = project_pages(entry_of("app", [record], set()))
+    assert b'data-yanked="removed from PyPI"' in pages["simple/app/index.html"]
+    assert json.loads(pages["simple/app/index.json"])["files"][0]["yanked"] == "removed from PyPI"
+    assert json.loads(pages["pypi/app/json"])["urls"][0]["yanked_reason"] == "removed from PyPI"
+    up.status.clear()
+    app["files"] = files
+    app["serial"] += 1
+    records, report = sync()
+    assert not next(iter(records.values())).yanked and not report.get("removed")
+
+
+def test_requirements_sync_keeps_selected_cached_body(tmp_path, req_index, monkeypatch):
+    wheel = req_index.projects["a"]["files"][0]
+    sha = wheel["core-metadata"]["sha256"]
+    cache = index.IndexCache(tmp_path)
+    cache.put_metadata([(sha, wheel["_metadata"]), ("unused", b"unused")])
+    later = index.time.time() + 91 * 86400
+    monkeypatch.setattr(index.time, "time", lambda: later)
+    prov = get_provider("pypi")
+    result = prov.resolve(_req_src(["a"]), context=_ctx(tmp_path))
+    assert not result.errors
+    _fetch(prov, result.mirrors[0])
+    assert cache.metadata(sha) == wheel["_metadata"]
+    assert cache.metadata("unused") is None

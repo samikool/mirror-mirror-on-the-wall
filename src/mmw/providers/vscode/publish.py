@@ -74,7 +74,8 @@ def _read_statistics(rows) -> dict:
     return merged
 
 
-def _catalog_from(rows, bodies, statistics=None) -> list[dict]:
+def _catalog_from(rows, bodies, statistics=None, say=None) -> list[dict]:
+    from mmw.providers.vscode.provider import asset_repo_path
     merged: dict[str, dict] = {}
     for _, _, path, _ in rows:
         try:
@@ -88,12 +89,26 @@ def _catalog_from(rows, bodies, statistics=None) -> list[dict]:
         seen = {(v.get("version"), v.get("targetPlatform")) for v in cur["versions"]}
         for v in obj.get("versions", []):
             if (v.get("version"), v.get("targetPlatform")) not in seen:
-                cur["versions"].append(v)
+                files = []
+                for asset in v.get("files", []):
+                    if asset_repo_path(asset.get("source", "")):
+                        files.append(asset)
+                    elif asset.get("assetType") == "Microsoft.VisualStudio.Services.VSIXPackage":
+                        if say:
+                            say(f"{key} {v['version']}: omitted version with unmirrorable VSIX")
+                        break
+                    elif say:
+                        say(f"{key} {v['version']}: omitted {asset.get('assetType')} asset")
+                else:
+                    cur["versions"].append({**v, "files": files})
     for key, obj in merged.items():
         obj["versions"].sort(key=_version_key, reverse=True)
         if statistics and key in statistics:
             obj["statistics"] = statistics[key]
-    return [merged[k] for k in sorted(merged)]
+    for key, obj in merged.items():
+        if not obj["versions"] and say:
+            say(f"{key}: omitted extension with no mirrorable version")
+    return [merged[k] for k in sorted(merged) if merged[k]["versions"]]
 
 
 def catalog(pool, units) -> list[dict]:
@@ -179,7 +194,7 @@ def catalog_files(pool, units, cache_dir: Path, *, recheck: bool = False,
             by_checksum[checksum] = body
     catalogue = _catalog_from(rows, {path: by_checksum.get(checksum)
                                      for _, _, path, checksum in rows},
-                              _read_statistics(stats_rows))
+                              _read_statistics(stats_rows), say)
     data, hosts = json.dumps(catalogue, sort_keys=True).encode(), publisher_hosts(catalogue)
     try:
         disk_io.ops.mkdir(cache_dir, parents=True, exist_ok=True)

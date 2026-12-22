@@ -67,8 +67,9 @@ class _PinnedUniverse:
 
     def files(self, name):
         if name not in self.fresh:
-            index.refresh_projects(self.cache, [name], index._client, threads=1,
-                                   stop_event=self.context.stop_event)
+            result = index.refresh_projects(self.cache, [name], index._client, threads=1,
+                                            stop_event=self.context.stop_event)
+            self.cache.unread.update(result.failed)
             self.fresh.add(name)
         return self.cache.files(name)
 
@@ -77,6 +78,7 @@ class _Catalog:
     def __init__(self, cache: index.IndexCache, keep: KeepSet | None = None, report: Report | None = None,
                  req_keep: KeepSet | None = None, req_report: Report | None = None):
         self.cache = cache
+        self.pinned = None
         self.keep, self.report = keep, report
         self.req_keep, self.req_report = req_keep, req_report
         self.failed: set[str] = set()
@@ -278,6 +280,7 @@ class PypiProvider(BaseProvider):
         if lines_read and not lines:
             # Emptied on purpose: the requirements units sync to empty (and
             # retention gives lockfiles their grace), never to their old set.
+            catalog.pinned = _PinnedUniverse(cache, context)
             catalog.req_keep, catalog.req_report = KeepSet(), Report()
             notes.append(f"{source.name}: requirements list is empty — its units sync to nothing")
             units += self._flow_units(source, "req")
@@ -288,6 +291,9 @@ class PypiProvider(BaseProvider):
             # ships: what the failed targets had is carried (see fetch_all).
             units += [u for u in self._flow_units(source, "req")
                       if not u.dims or _unit_key(u) not in catalog.failed]
+        # Pinned wheels bypass the closure's metadata reads.
+        pinned = catalog.req_keep.files.values() if catalog.req_keep else ()
+        cache.expire(f.metadata_sha256 for unit in pinned for f in unit.values() if f.metadata_sha256)
         with self._lock:
             self.catalog[source.identity] = catalog
         return ResolvedSource(source, units, notes, errors)
@@ -310,6 +316,7 @@ class PypiProvider(BaseProvider):
         if context.stop_event is not None and context.stop_event.is_set():
             errors.append(f"{source.name}: stopped while resolving the requirements list")
             return False
+        catalog.pinned = universe
         catalog.req_keep, catalog.req_report, catalog.failed = result.keep, result.report, result.failed
         for key in sorted(result.failed):
             why = next((row[2] for row in result.report.unsatisfiable if row[0] == key), "")
@@ -331,6 +338,7 @@ class PypiProvider(BaseProvider):
             errors.append(f"{source.name}: stopped while reading the PyPI index "
                           f"({len(cache.names())} projects cached; the next sync continues)")
             return False
+        cache.unread.update(refreshed.failed)
         if refreshed.failed:
             notes.append(f"{source.name}: {len(refreshed.failed)} project page(s) could not be read; "
                          f"their previous state is used: {', '.join(refreshed.failed[:5])}"
@@ -480,15 +488,17 @@ class PypiProvider(BaseProvider):
         order = cat.cache.metadata_order(m.expected_sha256 for m in metadata)
         metadata.sort(key=lambda m: order.get(m.expected_sha256, len(order)))
         report = report if key == UNIVERSAL else report.for_units({key})
-        metadata.append(MetadataFile(url="", repo_path=REPORT_PATH, content=report.to_json()))
+        unit_records, removed = self._records(cat, kept, [*retained, *carried], history)
+        if removed and status_callback:
+            status_callback(f"{len(removed)} retained file(s) removed from PyPI")
+        metadata.append(MetadataFile(url="", repo_path=REPORT_PATH, content=report.to_json(removed)))
         metadata.append(MetadataFile(url="", repo_path=hist.HISTORY_PATH, content=hist.dump(advanced)))
         metadata.append(MetadataFile(url="", repo_path=records.RECORDS_PATH,
-                                     content=records.dump(self._records(cat, kept, [*retained, *carried],
-                                                                        history))))
+                                     content=records.dump(unit_records)))
         return packages, metadata
 
     @staticmethod
-    def _records(cat, kept, older, history) -> dict:
+    def _records(cat, kept, older, history):
         """Current files from the index; retained/carried ones from the last
         records, their yank state refreshed from the index. A unit synced
         before records existed has none: those come from the index outright.
@@ -499,15 +509,20 @@ class PypiProvider(BaseProvider):
         for p in older:
             project = p.item_id.split("==", 1)[0]
             by_project.setdefault(project, []).append(p)
+        removed = []
+        universe = cat.cache if cat.keep is not None or cat.pinned is None else cat.pinned
         for project, packages in by_project.items():
-            now = {f.repo_path: f for f in cat.cache.files(project)}
+            now = {f.repo_path: f for f in universe.files(project)}
             for p in packages:
                 rec, current = previous.get(p.repo_path), now.get(p.repo_path)
                 if rec is not None:
+                    if current is None and project not in cat.cache.unread:
+                        removed.append(p.repo_path)
+                        rec = dataclasses.replace(rec, yanked=rec.yanked or "removed from PyPI")
                     out[p.repo_path] = rec if current is None else dataclasses.replace(rec, yanked=current.yanked)
                 elif current is not None:
                     out[p.repo_path] = records.record_of(current)
-        return out
+        return out, sorted(removed)
 
     def fetch_packages(self, mirror_config, client, status_callback=None):
         return self.fetch_all(mirror_config, client, status_callback)[0]

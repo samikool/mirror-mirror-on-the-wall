@@ -346,3 +346,29 @@ def test_fetch_metadata_counts_as_it_goes(tmp_path, monkeypatch):
     fetch_metadata(cache, cache.files("a"), fake.client, threads=1, say=msgs.append)
     assert msgs == [f"PyPI metadata: fetching the requirements of new releases — {i}/3"
                     for i in (1, 2, 3)] + ["PyPI metadata: 2 fetched, 1 failed"]
+
+
+def test_unused_body_expires(tmp_path, monkeypatch):
+    cache = IndexCache(tmp_path)
+    cache.put_metadata([("old", b"old"), ("used", b"used")])
+    later = index.time.time() + 91 * 86400
+    monkeypatch.setattr(index.time, "time", lambda: later)
+    assert cache.requires("used") is not None
+    cache.expire()
+    assert cache.metadata("old") is None
+    assert cache.requires("old") is None
+    assert cache.metadata("used") == b"used"
+
+
+def test_cache_expiry_with_another_reader(tmp_path, monkeypatch):
+    from mmw.providers.pypi.build import BuildRequires
+    cache = IndexCache(tmp_path)
+    for sha in ("old", "used"):
+        cache.put_build_requires(sha, BuildRequires(["wheel"]))
+    reader = IndexCache(tmp_path)
+    later = index.time.time() + 91 * 86400
+    monkeypatch.setattr(index.time, "time", lambda: later)
+    assert cache.build_requires("used").requires == ["wheel"]
+    cache.expire()
+    assert reader.build_requires("old") is None
+    assert reader.build_requires("used").requires == ["wheel"]

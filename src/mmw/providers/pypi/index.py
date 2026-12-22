@@ -168,6 +168,8 @@ class IndexCache:
         # One connection behind one lock, as for the pool database: its reads
         # measured fastest on a single connection (4 connections 0.54x, 8
         # connections 0.31x on the HDD).
+        self.unread: set[str] = set()
+        self._used = {"requires": set(), "build_requires": set()}
         self._lock = threading.Lock()
         self._db = sqlite3.connect(target, check_same_thread=False)
         self._db.execute("PRAGMA journal_mode=WAL")
@@ -179,6 +181,29 @@ class IndexCache:
             "CREATE TABLE IF NOT EXISTS build_requires (sha256 TEXT PRIMARY KEY, requires TEXT);")
         if fresh:
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+        with self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            for table in self._used:
+                if "last_use" not in {r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN last_use INTEGER DEFAULT {int(time.time())}")
+                    self._db.execute(f"CREATE INDEX {table}_age ON {table}(last_use)")
+
+    def expire(self, selected=()) -> None:
+        """Age bodies via their compact dependency rows, without rewriting blobs."""
+        now = int(time.time())
+        with self._lock, self._db:
+            self._used["requires"].update(selected)
+            for table, used in self._used.items():
+                self._db.executemany(f"UPDATE {table} SET last_use=? WHERE sha256=? AND last_use < ?",
+                                     ((now, sha, now - 86400) for sha in used))
+            cutoff = now - 90 * 86400
+            self._db.execute("DELETE FROM metadata WHERE sha256 IN "
+                             "(SELECT sha256 FROM requires WHERE last_use < ?)", (cutoff,))
+            for table in self._used:
+                self._db.execute(f"DELETE FROM {table} WHERE last_use < ?", (cutoff,))
+            for used in self._used.values():
+                used.clear()
 
     def serials(self) -> dict[str, int]:
         with self._lock:
@@ -217,7 +242,8 @@ class IndexCache:
                 self._db.executemany("INSERT OR REPLACE INTO projects VALUES (?, ?, ?)", projects)
             if bodies:
                 self._db.executemany("INSERT OR REPLACE INTO metadata VALUES (?, ?)", bodies)
-                self._db.executemany("INSERT OR REPLACE INTO requires VALUES (?, ?)", parsed)
+                self._db.executemany("INSERT OR REPLACE INTO requires VALUES (?, ?, ?)",
+                                     ((sha, deps, int(time.time())) for sha, deps in parsed))
 
     def drop_projects(self, names: list[str]) -> None:
         with self._lock, self._db:
@@ -257,6 +283,8 @@ class IndexCache:
         """A cached core metadata body — for the sync's copy, not the closure."""
         with self._lock:
             row = self._db.execute("SELECT body FROM metadata WHERE sha256 = ?", (sha,)).fetchone()
+            if row:
+                self._used["requires"].add(sha)
         return row[0] if row else None
 
     def metadata_order(self, shas) -> dict[str, int]:
@@ -274,7 +302,9 @@ class IndexCache:
     def requires(self, sha: str) -> tuple[list[str], list[str]] | None:
         """(Requires-Dist, Provides-Extra) of a cached body, without reading it."""
         with self._lock:
-            row = self._db.execute("SELECT deps FROM requires WHERE sha256 = ?", (sha,)).fetchone()
+            row = self._db.execute("SELECT deps, last_use FROM requires WHERE sha256 = ?", (sha,)).fetchone()
+            if row and row[1] < time.time() - 86400:
+                self._used["requires"].add(sha)
         return None if row is None else tuple(json.loads(row[0]))
 
     def missing_metadata(self, shas) -> set[str]:
@@ -284,8 +314,13 @@ class IndexCache:
         with self._lock:
             for start in range(0, len(wanted), 500):
                 chunk = wanted[start:start + 500]
-                have.update(r for (r,) in self._db.execute(
-                    f"SELECT sha256 FROM requires WHERE sha256 IN ({','.join('?' * len(chunk))})", chunk))
+                rows = self._db.execute(
+                    f"SELECT sha256, last_use FROM requires WHERE sha256 IN ({','.join('?' * len(chunk))})", chunk)
+                yesterday = time.time() - 86400
+                for sha, last_use in rows:
+                    have.add(sha)
+                    if last_use < yesterday:
+                        self._used["requires"].add(sha)
         return set(wanted) - have
 
     def put_metadata(self, rows: list[tuple[str, bytes]]) -> None:
@@ -310,7 +345,8 @@ class IndexCache:
             parsed = [(sha, json.dumps(parse_core_metadata(body), separators=(",", ":")))
                       for _rowid, sha, body in rows]
             with self._lock, self._db:
-                self._db.executemany("INSERT OR REPLACE INTO requires VALUES (?, ?)", parsed)
+                self._db.executemany("INSERT OR REPLACE INTO requires VALUES (?, ?, ?)",
+                                     ((sha, deps, int(time.time())) for sha, deps in parsed))
             last = rows[-1][0]
             if say:
                 say(f"PyPI metadata: indexing dependencies {last:,}/{total:,}")
@@ -322,13 +358,14 @@ class IndexCache:
         """An sdist's cached `BuildRequires`, or None."""
         from mmw.providers.pypi.build import BuildRequires
         with self._lock:
+            self._used["build_requires"].add(sha)
             row = self._db.execute("SELECT requires FROM build_requires WHERE sha256 = ?", (sha,)).fetchone()
         return None if row is None else BuildRequires(**json.loads(row[0]))
 
     def put_build_requires(self, sha: str, found) -> None:
         with self._lock, self._db:
-            self._db.execute("INSERT OR REPLACE INTO build_requires VALUES (?, ?)",
-                             (sha, json.dumps({"requires": found.requires, "note": found.note})))
+            self._db.execute("INSERT OR REPLACE INTO build_requires VALUES (?, ?, ?)",
+                             (sha, json.dumps({"requires": found.requires, "note": found.note}), int(time.time())))
 
     def close(self) -> None:
         with self._lock:

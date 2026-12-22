@@ -54,9 +54,9 @@ class Report:
         return Report(**{name: [r for r in getattr(self, name) if r[0] in keys] for name in self._TARGETED},
                       invalid=list(self.invalid))
 
-    def to_json(self) -> bytes:
+    def to_json(self, removed=()) -> bytes:
         return json.dumps({name: [list(r) for r in getattr(self, name)]
-                           for name in (*self._TARGETED, "invalid")},
+                           for name in (*self._TARGETED, "invalid")} | ({"removed": removed} if removed else {}),
                           sort_keys=True, separators=(",", ":")).encode()
 
     def summary(self) -> str:

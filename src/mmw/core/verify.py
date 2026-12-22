@@ -94,7 +94,8 @@ def verify_publish_unit(mirror, network, mirror_dir, pool, **options):
     files = {p: cs for pid in ids for p, cs in selected_point_files(pool, pid, [mirror], network).items()}
     result = VerifyResult(mirror.name, mirror.provider, total=len(files))
     if not files:
-        result.error = 'no retained repository point matches this unit'
+        result.error = (f"nothing recorded to ship: no sync of {mirror.suite or mirror.name} has completed yet — "
+                        "run mmw sync, and fix what it says failed")
         return result
     known = pool.blob_info(files.values())
     missing = [(p, cs) for p, cs in files.items() if cs not in known]

@@ -46,8 +46,8 @@ def generate_for(net: NetworkConfig, cfg: Config) -> list[str]:
 
     Returns the hostnames the certificate covers, or `[]` on failure. Never
     raises: this runs after a publish has already succeeded, and a certs
-    failure — an unreachable mirror, no hostnames yet resolved — must not be
-    allowed to turn a good publish into a failed one.
+    failure — an unreachable mirror, no hostnames yet resolved — must not
+    lose that publish's result. The caller turns `[]` into its exit code.
     """
     try:
         hostnames, key_path, cnf_path, csr_path, md_path = generate_certs(net, cfg)

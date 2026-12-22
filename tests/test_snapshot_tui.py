@@ -36,7 +36,10 @@ def _run(cfg, cfg_dir, check):
         app.notes = []
         app.notify = lambda m, **_: app.notes.append(m)
         async with app.run_test(size=(120, 40)) as pilot:
-            await until(pilot, lambda: app.screen.query("#net-list"))
+            # The list is there before its rows: a key pressed in between is
+            # answered with "Select a network first".
+            await until(pilot, lambda: app.screen.query("#net-list")
+                        and (app.screen.highlighted() or not cfg.networks))
             app.screen.query_one("#net-list", ListView).focus()
             await check(app, pilot)
             if app.active_transfer is not None and app.active_transfer.running:

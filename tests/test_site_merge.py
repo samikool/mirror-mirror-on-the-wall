@@ -96,11 +96,14 @@ def test_site_tui_merge_action(two):
             while page.selected_repo() != OLD:
                 await pilot.press("down")
             await pilot.press("M")
-            await until(pilot, lambda: isinstance(app.screen, PickPage))
+            await until(pilot, lambda: isinstance(app.screen, PickPage)
+                        and app.screen.query("#pick-list") and app.screen.query("#btn-done"))
             app.screen.query_one("#pick-list").select(f"new ({NEW})")
-            await pilot.click("#btn-done")
+            # Pressed, not clicked: a click lands by position, and a button
+            # that is mounted but not laid out yet has none.
+            app.screen.query_one("#btn-done").press()
             await until(pilot, lambda: isinstance(app.screen, ConfirmDialog) and app.screen.query("#confirm"))
-            await pilot.click("#confirm")
+            app.screen.query_one("#confirm").press()
             await until(pilot, lambda: _days(home, OLD) is None)
             await settle(pilot)
     asyncio.run(go())
@@ -544,7 +547,7 @@ def test_tui_resumes_or_abandons_an_unfinished_merge(two, monkeypatch):
             await pilot.press("M")
             await until(pilot, lambda: isinstance(app.screen, ConfirmDialog) and app.screen.query(button))
             assert app.screen.query("#confirm") and app.screen.query("#other")
-            await pilot.click(button)
+            app.screen.query_one(button).press()
             view = await wait_job(pilot, app, "ActionRun")
             assert view.TITLE == title                    # by its label, not its key
             assert done in job_done(app), job_done(app)

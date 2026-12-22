@@ -93,7 +93,8 @@ def test_verify_then_repair(mirror):
         await until(pilot, lambda: job_named(app, "ActionRun")
                     and "problem(s)" in run_done(app))
         # Asked as the check ends (the job's result is in Activity behind it).
-        await until(pilot, lambda: type(app.screen).__name__ == "ConfirmDialog")
+        await until(pilot, lambda: type(app.screen).__name__ == "ConfirmDialog"
+                    and app.screen.query("#confirm"))
         app.screen.query_one("#confirm").press()
         await until(pilot, lambda: job_named(app, "ActionRun")
                     and "repaired" in run_done(app))

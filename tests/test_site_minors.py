@@ -261,12 +261,10 @@ def test_wsl_free_space_counts_the_windows_drive(monkeypatch, tmp_path):
     monkeypatch.setattr(space, "_windows_drive_free", lambda: 50 * 10**9)
     monkeypatch.setattr(disk_io.ops, "disk_usage", lambda p: Usage(10**13, 0, 10**12))
     assert space.real_free(tmp_path) == 50 * 10**9                    # the Windows drive, not WSL's 1 TB
-    monkeypatch.setattr(space, "_existing", lambda p: Path("/mnt/d/mirror"))
-    monkeypatch.setattr(Path, "resolve", lambda self: self)
-    assert space.real_free(Path("/mnt/d/mirror")) == 10**12           # a Windows drive itself: as reported
-    monkeypatch.undo()
-    monkeypatch.setattr(space, "_wsl", lambda: False)
-    monkeypatch.setattr(disk_io.ops, "disk_usage", lambda p: Usage(10**13, 0, 10**12))
+    with monkeypatch.context() as m:
+        m.setattr(space, "_existing", lambda p: Path("/mnt/d/mirror"))
+        m.setattr(Path, "resolve", lambda self: self)
+        assert space.real_free(Path("/mnt/d/mirror")) == 10**12       # a Windows drive itself: as reported
     monkeypatch.setattr(space, "_wsl", lambda: False)
     assert space.real_free(tmp_path) == 10**12
 

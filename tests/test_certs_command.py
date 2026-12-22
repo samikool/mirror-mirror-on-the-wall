@@ -131,7 +131,8 @@ def test_publish_calls_generate_for_when_certs_true(cfg_dir, monkeypatch):
     monkeypatch.setattr(publish_cmd, "publish_network",
                          lambda *a, **k: NetworkPublishResult(network_name="lab"))
     calls = []
-    monkeypatch.setattr(publish_cmd, "generate_for", lambda net, cfg: calls.append(net.name))
+    monkeypatch.setattr(publish_cmd, "generate_for",
+                        lambda net, cfg: calls.append(net.name) or ["deb.example.com"])
     monkeypatch.setattr(publish_cmd, "collect_hostnames", lambda net, cfg: ["deb.example.com"])
 
     code = publish_cmd.run(cfg_dir)
@@ -183,10 +184,10 @@ def test_publish_dry_run_never_calls_generate_for(cfg_dir, monkeypatch):
     assert not calls
 
 
-def test_publish_survives_certs_failure_and_still_reports_publish_result(cfg_dir, monkeypatch, capsys):
-    """A certs step that fails must not take down a publish that already
-    succeeded — `generate_for` swallows its own exceptions and returns [],
-    and the publish result is reported exactly as if certs had never run."""
+def test_publish_reports_its_result_and_fails_when_certs_fail(cfg_dir, monkeypatch, capsys):
+    """A certs step that fails doesn't take down a publish that already
+    succeeded — its result is still reported — but the command exits 1, so
+    cron hears that the network has no certificate."""
     net = config.NetworkConfig(name="lab", root=Path("/srv/lab"), certs=True)
     monkeypatch.setattr(config, "load", lambda cfg_dir: _cfg(net))
     monkeypatch.setattr(publish_cmd, "publish_network",
@@ -200,7 +201,7 @@ def test_publish_survives_certs_failure_and_still_reports_publish_result(cfg_dir
 
     code = publish_cmd.run(cfg_dir)
 
-    assert code == 0
+    assert code == 1
     captured = capsys.readouterr()
     assert "boom" in captured.err
     assert "lab" in captured.out

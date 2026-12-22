@@ -186,10 +186,10 @@ def test_an_unchanged_rebuild_is_skipped_and_a_republish_rebuilds(lab, monkeypat
     _, first = lab.build(_layer(lab))
     with Pool(lab.mirror_dir) as pool:
         digest = _digest(pool)
-    monkeypatch.setattr(layers, "_rebuild", lambda *a, **k: pytest.fail("rebuilt unchanged inputs"))
-    _, again = lab.build(_layer(lab))
+    with monkeypatch.context() as m:
+        m.setattr(layers, "_rebuild", lambda *a, **k: pytest.fail("rebuilt unchanged inputs"))
+        _, again = lab.build(_layer(lab))
     assert again == first
-    monkeypatch.undo()
     lab.up.republish({("jammy", "main"): [make_deb(lab.tmp / "u2", "hello", "2.10-3")],
                       ("jammy", "universe"): [make_deb(lab.tmp / "u", "cowsay", "3.03")]},
                      date="Fri, 22 Apr 2022 10:00:00 UTC")

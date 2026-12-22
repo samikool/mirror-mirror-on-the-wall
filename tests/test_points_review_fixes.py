@@ -39,10 +39,10 @@ def test_kept_legacy_history_is_said_in_the_transfer_preview(old, monkeypatch): 
     from mmw.core.transfer_ranges import preview_transfer
     from mmw.site import tracks
     cfg, md, _units, _snap, a, _b = old
-    monkeypatch.setitem(tracks._DECOMPRESS, "", lambda _d: (_ for _ in ()).throw(EOFError("truncated")))
-    with Pool(md):
-        pass
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setitem(tracks._DECOMPRESS, "", lambda _d: (_ for _ in ()).throw(EOFError("truncated")))
+        with Pool(md):
+            pass
     preview = preview_transfer(a, md, cfg=cfg, full=True)
     assert any("kept as a's only" in w for w in preview.warnings), preview.warnings
 

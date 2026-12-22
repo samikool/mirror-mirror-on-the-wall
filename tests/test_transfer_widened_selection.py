@@ -99,9 +99,11 @@ def wiped(synced, tmp_path, monkeypatch):  # noqa: F811
     cfg, net, md, units = synced
     kept = tmp_path / 'kept'
     kept.mkdir()
-    monkeypatch.setattr(snapshots, 'now_stamp', lambda: '20261101T180000Z')
-    bundle_network(net, cfg, md, out_path=kept / 'amd64-only.tar')
-    monkeypatch.undo()
+    # A context, not `undo()`: that also undoes conftest's isolation, and the
+    # TUI then offered a real mmw update on top of the page under test.
+    with monkeypatch.context() as m:
+        m.setattr(snapshots, 'now_stamp', lambda: '20261101T180000Z')
+        bundle_network(net, cfg, md, out_path=kept / 'amd64-only.tar')
     fresh = tmp_path / 'fresh'
     cfg, md, units = apt_repository(fresh)
     points.record_points_after_sync(cfg, md, {units[0].source}, say=lambda _: None)

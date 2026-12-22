@@ -6,6 +6,70 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.14]
+
+Debian suites and Ubuntu focal get their updates again: since 1.5.7 mmw
+downloaded them, but publish and bundle kept shipping the last point from
+before. **Run `mmw sync` once after updating, then publish or bundle.** Sync now
+also checks who signed each `Release`, and a far side's dated trees are checked
+and kept current.
+
+### Added
+
+- Sync checks who signed each `Release`, with the source's key or, when it has
+  none, this machine's Debian and Ubuntu keyrings. One that doesn't verify is
+  still mirrored: sync warns, and the point is marked in `mmw history`,
+  `mmw verify --points` and the bundle that carries it. The right key clears it.
+
+### Changed
+
+- `mmw sync` exits 1 when a suite it downloaded couldn't be recorded (publish and
+  bundle then still ship what came before) or a key couldn't be fetched;
+  `mmw publish` exits 1 when a certificate couldn't be made. Sync's warnings go to
+  stderr.
+
+### Fixed
+
+- Debian suites (bookworm, trixie, their security and updates suites) and Ubuntu focal get their points again.
+  Since 1.5.7 a sync downloaded their updates but publish and bundle kept shipping the last point from before,
+  because installer packages mmw doesn't mirror counted as missing. Sync once after updating.
+- Packages only a `binary-all` index names are mirrored where apt reads that index.
+- `mmw site adopt` no longer calls a Debian mirror incomplete for lacking installer packages.
+- An upstream that serves an older `Release` than last time (a stale mirror) no
+  longer replaces the newer one: it is kept in history, and sync says so.
+- Packages an index gives no SHA256 for are mirrored and checked by the hash it
+  does give, instead of being left out while verify said complete.
+- `mmw verify --stat`, `--hash` and `--repair` also look at files only older points
+  hold.
+- `mmw prune` and `mmw verify --repair` delete files where the pool is now. In a pool
+  that had been moved, they dropped the record and left the file behind.
+- A file PyPI removed is marked yanked while it is still kept, so `pip` skips it
+  unless it is pinned; the sync report lists it.
+- The VS Code gallery no longer offers a file mmw couldn't mirror; sync names the
+  extension.
+- mmw's PyPI index cache drops what no sync used for 90 days.
+- `mmw site space` works with a root over ssh, and `mmw site move` to a root that
+  doesn't exist says which roots there are; both ended in a traceback.
+- When none of the roots this machine knows can be opened, mmw names each and why,
+  instead of saying no mirror was ever opened.
+- A delta that adds a second root takes the network's own files from the root that
+  has them, instead of asking for a full bundle; an apply that is refused leaves no
+  trace of the root it would have made.
+- `mmw site verify` and `--repair` cover dated trees.
+- A dated tree (`@2026-11-01/`) is rebuilt when its point gains files or a clean copy
+  repairs it. It kept what it was first built with: a damaged file, or one network's
+  architectures only. Existing ones are rebuilt once, on the next apply.
+- When upstream's `InRelease` and `Release` have the same date but differ, `InRelease`
+  is the one recorded, every time.
+- `mmw site status` warns when a suite being served is past its `Valid-Until`, or
+  within two days of it.
+- `mmw site adopt` accepts a `Release` signed by several keys when one of them is
+  here, as apt does.
+- `IMPORT.md` names the key files that are there.
+- The CLI reference covers every `mmw site`, `history`, `packages` and
+  `signing-key` subcommand, and the guides no longer describe retired features.
+- Packages an older mmw kept outside any suite are no longer published once every suite has its own point.
+
 ## [1.5.13]
 
 Adopting a folder and applying a bundle never overwrite a mirror's own files,

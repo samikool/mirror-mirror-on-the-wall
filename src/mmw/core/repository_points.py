@@ -548,11 +548,23 @@ def current_repository_points(pool, repo):
     return json.loads(row[0]) if row else []
 
 
-def set_current_repository_points(pool, repo, recorded, *, replace=True):
+def recorded_whole(repo, units, recorded) -> bool:
+    """Whether `recorded` is everything `units` hold: each one's suite got
+    its point. Then a nameless point it lacks is of files no suite names now."""
+    tracks = {draft.track for _, _, draft in recorded}
+    return bool(recorded) and not provider_scoped(repo) and all(
+        u.suite and f'{u.mirror_base}/dists/{u.suite}' in tracks for u in units)
+
+
+def set_current_repository_points(pool, repo, recorded, *, replace=True, whole=False):
+    """`replace=False` keeps the current points of tracks `recorded` lacks (a
+    sync of part of the repository); `whole` (`recorded_whole`) still retires
+    the nameless one: its files are in the suites' points now, or gone."""
     ids = [pid for pid, _, _ in recorded]
     if not replace:
         tracks = {p.track for p in pool.points_of(ids).values()}
-        ids += [p.id for p in pool.points_of(current_repository_points(pool, repo)).values() if p.track not in tracks]
+        ids += [p.id for p in pool.points_of(current_repository_points(pool, repo)).values()
+                if p.track not in tracks and not (whole and pool.track_of_point(p.id).name == '')]
     with pool._lock:
         pool._conn.execute('INSERT INTO repository_current VALUES (?, ?) '
                            'ON CONFLICT(repo) DO UPDATE SET points = excluded.points', (repo, json.dumps(ids)))

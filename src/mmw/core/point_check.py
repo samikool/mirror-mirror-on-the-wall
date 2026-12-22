@@ -3,7 +3,7 @@ import lzma
 import posixpath
 from dataclasses import dataclass
 
-from mmw.core.apt_index import release_body
+from mmw.core.apt_index import apt_reads_index, release_body
 from mmw.core.compress import decompress
 from mmw.site.tracks import _indexes, _referenced, release_date
 
@@ -30,16 +30,21 @@ def newest_release(variants: dict[str, list[str]], read) -> str:
     return max(choices, key=order)
 
 
+def _release_text(files, track, read) -> str | None:
+    data = next((data for name in ('Release', 'InRelease')
+                 if (path := f'{track}/{name}') in files and (data := read(path))), None)
+    return None if data is None else release_body(data).decode('utf-8', 'replace')
+
+
 def release_mismatches(files: dict[str, str], track: str, read) -> list[str]:
     """The cheap half of `check_suite`: present indexes against the Release
     alone (one read), for listings that mark every point."""
     from mmw.providers.apt import _parse_release_files
-    release = next((data for name in ('Release', 'InRelease')
-                    if (path := f'{track}/{name}') in files and (data := read(path))), None)
+    release = _release_text(files, track, read)
     if release is None:
         return ['Release is missing or unreadable']
     problems = []
-    for checksum, path, _ in _parse_release_files(release.decode('utf-8', 'replace')):
+    for checksum, path, _ in _parse_release_files(release):
         canonical = f'{track}/{path}'
         by_hash = posixpath.join(posixpath.dirname(canonical), 'by-hash/SHA256', checksum)
         if canonical in files and files[canonical] != checksum and files.get(by_hash) != checksum:
@@ -50,7 +55,8 @@ def release_mismatches(files: dict[str, str], track: str, read) -> list[str]:
 def check_suite(files: dict[str, str], track: str, read) -> list[str]:
     """Check present indexes against the Release and their package references.
 
-    A narrowed suite may omit indexes. A canonical index with a different
+    A narrowed suite may omit indexes. Only indexes apt reads
+    (`apt_reads_index`) must have every file they name. A canonical index with a different
     digest is safe only when this Release's by-hash copy is also retained.
     `read(path)` reads a path within this immutable point.
     """
@@ -60,7 +66,10 @@ def check_suite(files: dict[str, str], track: str, read) -> list[str]:
     if problems == ['Release is missing or unreadable']:
         return problems
     base = track.split('/dists/', 1)[0] if '/dists/' in track else track
+    release = _release_text(files, track, read) or ''
     for stem, variants in _indexes(files, track).items():
+        if not apt_reads_index(stem[len(track) + 1:], release):
+            continue
         for path in variants:
             data = read(path)
             if data is None:

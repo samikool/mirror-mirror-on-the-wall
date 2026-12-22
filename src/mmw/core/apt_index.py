@@ -181,6 +181,35 @@ def release_body(data: bytes) -> bytes:
     return b"\n".join(lines) + b"\n"
 
 
+def apt_reads_arch_all(release: str) -> bool:
+    """Whether apt fetches `binary-all/Packages` of a suite with this Release
+    text: only when it lists `all` as an architecture and doesn't say its
+    other indexes already hold those packages. Debian says so (bookworm), or
+    leaves `all` out (bookworm-security); its binary-all names packages the
+    amd64 index doesn't, which no client asks for."""
+    fields = {}
+    for line in release.splitlines():
+        if line.startswith("SHA256:"):
+            break
+        key, colon, value = line.partition(":")
+        if colon and not key[:1].isspace():
+            fields[key.lower()] = value.split()
+    return ("all" in fields.get("architectures", ())
+            and "Packages" not in fields.get("no-support-for-architecture-all", ()))
+
+
+def apt_reads_index(path: str, release: str) -> bool:
+    """Whether apt itself reads this Packages/Sources index of a suite with
+    this Release text, so every file it names must be there. The installer's
+    (`debian-installer/`: udebs) is never read; `binary-all` only by
+    `apt_reads_arch_all`. mmw mirrors those indexes as upstream lists them,
+    not the files only they name."""
+    parts = path.split("/")
+    if "debian-installer" in parts:
+        return False
+    return "binary-all" not in parts or apt_reads_arch_all(release)
+
+
 _HASHES = {"MD5Sum": hashlib.md5, "SHA1": hashlib.sha1, "SHA256": hashlib.sha256,
            "SHA512": hashlib.sha512}
 

@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from mmw.core.apt_index import release_body
+from mmw.core.apt_index import apt_reads_index, release_body
 from mmw.site.db import STARTED
 from mmw.site.store import ChecksumMismatch
 from mmw.site.tracks import _fields, release_date, release_ident
@@ -350,6 +350,9 @@ def check_tree(tree: FoundTree, keyring: Path | None, progress=None) -> TreeChec
                 want(rel, t.dir, listed[rel])
         for stem_path, variants in sorted(stems.items()):
             here = [v for v in variants if v in files]
+            read = apt_reads_index(stem_path[len(prefix):], text)
+            if not here and not read:                        # the installer's, say: nothing apt asks for
+                continue
             if not here:                                     # no variant of this index at all
                 pick = stem_path if stem_path in listed else sorted(variants)[0]
                 want(pick, t.dir, listed[pick])
@@ -368,6 +371,8 @@ def check_tree(tree: FoundTree, keyring: Path | None, progress=None) -> TreeChec
                     check.unhashed[t.dir] = check.unhashed.get(t.dir, 0) + len(unhashed)
                     unhashed_files.update(unhashed)
                 for rel, value in named.items():
+                    if not read and rel not in files:
+                        continue
                     if not _safe(rel):
                         check.refused.setdefault(t.dir, f"an index names {rel!r}, outside the tree")
                         continue

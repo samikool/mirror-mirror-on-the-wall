@@ -652,15 +652,23 @@ class AptProvider(_AptCommon):
         files = self.fetch_metadata(mirror_config, client, releases=releases)
 
         packages: list[PackageInfo] = []
+        from mmw.core.apt_index import apt_reads_arch_all, release_body
+        from mmw.core.release_snapshots import release_content
         wanted = [(f"{component}/binary-{arch}/Packages", _parse_packages)]
+        optional = set()                # indexes whose absence is not an error
+        if arch != "all" and apt_reads_arch_all(release_body(release_content(files)).decode("utf-8", "replace")):
+            # apt reads this one too, and it may name packages binary-{arch} doesn't.
+            optional.add(f"{component}/binary-all/Packages")
         if getattr(mirror_config, "include_sources", False):
-            wanted.append((f"{component}/source/Sources", _parse_sources))
+            optional.add(f"{component}/source/Sources")
+        wanted += [(suffix, _parse_sources if suffix.endswith("Sources") else _parse_packages)
+                   for suffix in sorted(optional)]
 
         for suffix, parse in wanted:
             mf = _pick_index(files, suffix)
             if mf is None:
-                if parse is _parse_sources:
-                    continue        # deb-src is optional; absence is not an error
+                if suffix in optional:
+                    continue
                 # A suite listing can include a genuine empty skeleton. Only accept it when the Release names no files
                 # in that subtree AND the parent listing confirms it exists.
                 # A missing index in a populated component still fails.
@@ -701,7 +709,8 @@ class AptProvider(_AptCommon):
             # `expected_sha256`, so this saves the GET without skipping a check.
             mf.content = content
             text = _decompress(content, mf.repo_path).decode("utf-8", errors="replace")
-            packages += parse(text, base)
+            named = {p.repo_path for p in packages}
+            packages += [p for p in parse(text, base) if p.repo_path not in named]
 
         return packages, files
 

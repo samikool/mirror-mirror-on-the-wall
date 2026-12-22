@@ -138,6 +138,29 @@ def test_status_reads_each_roots_dated_urls_once(env, tmp_path, monkeypatch):  #
     assert r.exit_code == 0 and r.output.count("dated:") >= 1 and len(calls) == 1, (calls, r.output)
 
 
+def test_a_point_that_gains_files_rebuilds_its_dated_trees(env, tmp_path):  # noqa: F811
+    """Its id stays when another selection widens it or a clean copy repairs
+    it, so the tree kept what the point had when it was first built."""
+    from mmw.site import dated
+    from mmw.site.db import SiteDB
+    from mmw.site.tracks import PointDraft
+    home, root = _days(env, (1, 2), tmp_path)
+    with SiteDB(home) as db:
+        repo = next(s.repo for s in db.repo_states() if "example.com/a" in s.bases)
+        track = next(t for t in db.tracks(repo) if t.name)
+        point = min(db.points(track.id), key=lambda p: p.date)
+        files = db.point_files(point.id)
+        deb = next(p for p in files if p.endswith(".deb"))
+        extra = {deb.rsplit("/", 1)[0] + "/late.deb": files[deb]}
+        _, status = db.import_point(track.id, PointDraft(track.name, point.ident, point.date, {}, {**files, **extra}),
+                                    {}, point.stamp, None)
+        assert status == "widened"
+        assert dated.refresh(db, ops._roots(home))
+        assert not dated.refresh(db, ops._roots(home))                       # once, not every time
+    assert (root / "example.com/a/@2026-11-01/late.deb").exists()
+    assert ops.verify(home) == []
+
+
 def test_verify_repairs_dated_files(env, tmp_path):  # noqa: F811
     home, root = _days(env, (1, 2), tmp_path)
     rel = "example.com/a/@2026-11-02/a2.deb"

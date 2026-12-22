@@ -7,8 +7,9 @@ newest held, complete point dated on or before D): those points' files,
 hardlinked from the root's store, so it costs inodes, not bytes. nginx
 needs nothing new — the trees sit under each base it already serves.
 
-A day is keyed by the ids of the points it is built from, so deciding what
-changed reads only the points table; a day's files are read only when it is
+A day is keyed by the points it is built from — their ids, and when the files
+of one already here last changed (a wider selection, a repair) — so deciding
+what changed never reads the points' files; a day's files are read only when it is
 built, one day at a time. Every tree mmw builds carries a `.mmw-dated`
 marker, and only marked trees are ever removed.
 """
@@ -60,8 +61,11 @@ def _files(db, bases: list[str], point_ids: list[int], day: str) -> dict[str, di
     return out
 
 
-def _ids_key(point_ids: list[int]) -> str:
-    return hashlib.sha256(",".join(map(str, point_ids)).encode()).hexdigest()
+def _points_key(db, point_ids: list[int]) -> str:
+    """"2": trees from before `files_changed` was kept may lack what their
+    points gained since, so each is rebuilt once."""
+    parts = [f"{pid}@{db.files_changed(pid)}" for pid in point_ids]
+    return hashlib.sha256(",".join(["2", *parts]).encode()).hexdigest()
 
 
 def _ours(path: Path) -> bool:
@@ -123,7 +127,7 @@ def refresh(db, roots) -> bool:
                 bases = sorted(st.bases, key=len, reverse=True)
                 for d, ids in days(db, store, repo).items():
                     k = f"{repo}|{d}"
-                    ids_key = _ids_key(ids)
+                    ids_key = _points_key(db, ids)
                     rec = before.get(k)
                     if rec and rec.get("ids") == ids_key and all(_ours(root / x) for x in rec.get("dirs", [])):
                         wanted[k] = (bases, ids, d)
@@ -197,7 +201,7 @@ def expected(db, roots, r) -> dict[str, str]:
         bases = sorted(db.repo_state(repo).bases, key=len, reverse=True)
         for day, ids in days(db, roots.store(r), repo).items():
             rec = records.get(f"{repo}|{day}")
-            if isinstance(rec, dict) and rec.get("ids") == _ids_key(ids):
+            if isinstance(rec, dict) and rec.get("ids") == _points_key(db, ids):
                 for directory, rows in _files(db, bases, ids, day).items():
                     files.update({f"{directory}/{path}": cs for path, cs in rows.items()})
     return files

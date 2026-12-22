@@ -440,10 +440,21 @@ class SiteDB:
         c.execute("DELETE FROM versions WHERE id = ?", (version_id,))
         c.commit()
 
+    def _files_changed(self, point_id: int) -> None:
+        """A point already here got other files under the same id: whatever was
+        built from it (its dated trees) is out of date."""
+        self._conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                           (f"files-changed:{int(point_id)}", str(time.time_ns())))
+
+    def files_changed(self, point_id: int) -> str:
+        """When this point's files last changed after it was added; '' if never."""
+        return self.get_meta(f"files-changed:{int(point_id)}") or ""
+
     def _forget_changes(self, point_ids) -> None:
         """Drop the cached `changes:<before>:<after>` texts that name a deleted
         point: ids are reused, and a new point must not show an old one's."""
         for pid in point_ids:
+            self._conn.execute("DELETE FROM meta WHERE key = ?", (f"files-changed:{int(pid)}",))
             self._conn.execute("DELETE FROM meta WHERE key LIKE ? OR key LIKE ?",
                                (f"changes:%:{int(pid)}", f"changes:{int(pid)}:%"))
 
@@ -535,6 +546,7 @@ class SiteDB:
                 c.executemany("INSERT INTO point_files (point, path, blob) SELECT ?, ?, id FROM blobs "
                               "WHERE checksum = ?", [(pid, self._path_id(p), cs) for p, cs in moved.items()])
                 c.execute("UPDATE points SET complete = NULL, selection = NULL WHERE id = ?", (pid,))
+                self._files_changed(pid)
             row = c.execute("SELECT bases FROM repos WHERE repo = ?", (repo,)).fetchone()
             if row is not None:
                 bases = [new if b == old else b for b in json.loads(row[0])]
@@ -687,6 +699,7 @@ class SiteDB:
                         c.execute("DELETE FROM meta WHERE key = ?", (key,))
                 if extra or repair or not point.held:          # its files grew: worked out again
                     c.execute("UPDATE points SET complete = NULL, selection = NULL WHERE id = ?", (pid,))
+                    self._files_changed(pid)
                 if draft.ident.startswith("content:") and stamp > point.stamp:
                     # Files no Release dates: the same content arriving again
                     # is that content now — it moves to the front of its track.

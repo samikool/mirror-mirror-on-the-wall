@@ -5,7 +5,7 @@ import subprocess
 import threading
 
 import lab
-from lab import Archive, Connected, Failed, Machine, archive_dir, iso, served_right, sha, verify
+from lab import Archive, Connected, Failed, Machine, archive_dir, iso, served_right, sha, two, verify
 from scen_abc import foreign, key_file, old_connected, scenario as _scenario
 
 SCENARIOS = {}
@@ -537,6 +537,73 @@ def g2(base, a):
     for arch in ("amd64", "arm64"):
         a.judge(d, 2, arch=arch)
         a.judge(archive_dir(root), 2, arch=arch)
+
+
+# ── H: upstream as it really is ──────────────────────────────────────────────
+
+@scenario("H1 a Debian-shaped suite, day after day")
+def h1(base, a):
+    """Debian lists indexes naming files no client asks for (udebs, arch:all
+    packages amd64 lacks). 1.5.7-1.5.13 froze every such suite."""
+    import apt_upstream
+    real = apt_upstream.release_text
+
+    def debian(fields, files):
+        extra = {}
+        for rel, name in (("main/debian-installer/binary-amd64/Packages", "x_1_amd64.udeb"),
+                          ("main/binary-all/Packages", "docs_1_all.deb")):
+            body = (f"Package: x\nVersion: 1\nArchitecture: all\nFilename: pool/{name}\nSize: 1\n"
+                    f"SHA256: {'0' * 64}\n\n").encode()
+            path = a.up.root / "ubuntu/dists" / fields["Suite"] / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(body)
+            extra[rel] = body
+        return real({**fields, "Architectures": "all amd64", "No-Support-for-Architecture-all": "Packages"},
+                    {**files, **extra})
+    apt_upstream.release_text = debian
+    try:
+        a.publish(1, two("1.0"))
+        c = Connected(base / "conn", a.up)
+        far, root = Machine(base / "far"), base / "far/root"
+        for n in (1, 2, 3):
+            if n > 1:
+                a.publish(n, two(f"{n}.0"))
+            c.sync()
+            c.publish()
+            a.judge(archive_dir(c.pub), n)
+            far.mmw("site", "apply", c.bundle(), *(["--root", f"*={root}"] if n == 1 else []))
+            served_right(far, a, root, n, kept=range(1, n))
+        dates = c.mmw("history").stdout
+        if any(iso(n) not in dates for n in (1, 2, 3)):
+            raise Failed(f"a day is missing from history:\n{dates}")
+    finally:
+        apt_upstream.release_text = real
+
+
+@scenario("H2 a Release somebody else signed, then an older one")
+def h2(base, a):
+    a.publish(1, two("1.0"))
+    c = Connected(base / "conn", a.up)
+    c.sync()
+    a.publish(3, two("3.0"))
+    a.up.keyring.generate("mallory")
+    d = a.up.root / "ubuntu/dists/noble"
+    body = (d / "Release").read_bytes()
+    (d / "InRelease").write_bytes(a.up.keyring.clearsign("mallory", body))
+    (d / "Release.gpg").write_bytes(a.up.keyring.detach_sign("mallory", body))
+    said = c.sync().stdout + c.mmw("history").stdout
+    if said.count("signature doesn't verify") != 2:
+        raise Failed(f"a stranger's signature wasn't said and marked:\n{said}")
+    a.publish(4, two("4.0"))
+    c.sync()
+    a.publish(2, two("2.0"))
+    if "older Release" not in c.sync().stdout:
+        raise Failed(c.log[-1])
+    c.publish()
+    a.judge(archive_dir(c.pub), 4)
+    far, root = Machine(base / "far"), base / "far/root"
+    far.mmw("site", "apply", c.bundle(), "--root", f"*={root}")
+    served_right(far, a, root, 4)
 
 
 _ = (Archive, sha)

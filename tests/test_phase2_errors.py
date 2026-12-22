@@ -371,3 +371,16 @@ def test_resnapshot_failing_twice_still_reports(tmp_path):
         assert pool.mirror_files(["m"]) == []
     finally:
         pool.close()
+
+
+def test_import_instructions_follow_key_files(tmp_path):
+    from mmw.core.keys import enarmor, write_key
+
+    first = write_key("vendor", enarmor(b"one"), tmp_path, "first")
+    readme = first.dest_dir / "IMPORT.md"
+    readme.write_text("old instructions")
+    write_key("vendor", enarmor(b"two"), tmp_path, "second")
+    instructions = readme.read_text()
+    for name in ("first.asc", "first.gpg", "second.asc", "second.gpg"):
+        assert name in instructions
+    assert "archive-key-12" not in instructions

@@ -6,7 +6,7 @@ applied, served, and verified — and what to do when one of those goes wrong.
 The far side runs mmw too (`mmw site`): it keeps every version, serves any
 of them, and can take one repository back without a new bundle — see
 [far-side.md](far-side.md) for everything it does. Installing it needs no
-network: the first bundle carries mmw's installer beside it. A far side that
+network: add `--installer` to write mmw's installer beside the first bundle. A far side that
 still runs the old `apply.py` converts in place with `mmw site adopt`
 ([far-side.md](far-side.md#a-far-side-applypy-manages)).
 
@@ -36,7 +36,7 @@ On the connected machine:
 ```bash
 mmw sync --quiet          # fill the pool
 mmw verify                # refuse to ship an incomplete mirror
-mmw bundle -n lab
+mmw bundle -n lab --installer
 ```
 
 `mmw bundle` runs the completeness check itself and refuses if the pool cannot
@@ -51,7 +51,7 @@ It writes these next to each other in the network's `bundle_dir`:
 |---|---|
 | `lab-<stamp>.tar` | the payload |
 | `lab-<stamp>.tar.sha256` | `sha256sum -c` format, to check the transfer |
-| `mmw-<version>-<arch>.tar` | mmw's installer — the first time, and whenever this mmw is newer (`--installer`) |
+| `mmw-<version>-<arch>.tar` | mmw's installer — written when you pass `--installer` |
 
 Useful flags:
 
@@ -279,7 +279,6 @@ or explicitly included since the last transfer. Explicit dates bound the range.
 `--repo` limits the repositories; a partial transfer advances only their local
 transfer records. `--dry-run` uses the same range planner without writing a
 bundle or advancing those records. These options also work with `mmw stage`.
-Legacy snapshot `--to` remains available, but cannot be combined with `--until`.
 
 Date-targeted APT transfers use the network's current selection and
 configuration to slice retained repository points. They do not need a
@@ -465,7 +464,7 @@ DNS at this host and trust the network CA for HTTPS.
 
 After applying another bundle, load any changed image and recreate the
 container using your deployment copy. Image bytes travel in a delta
-only when they change; replaying an existing snapshot uses its frozen image.
+only when they change.
 On the connected side, publish/bundle pulls the latest image and caches exports
 by image ID in `{mirror_dir}/nginx-image/`. If Docker or the registry is
 unavailable, a cached export is used with a warning. With no cache, a warning
@@ -502,7 +501,7 @@ for you.
 
 ## 6. Import the GPG keys
 
-Mirrored metadata is copied byte for byte, so upstream signatures stay valid —
+By default, mirrored APT metadata is copied byte for byte, so upstream signatures stay valid —
 which means the client still has to trust the upstream key.
 
 Keys travel in the bundle under `{root}/keys/{label}/` — they are the **last**
@@ -622,8 +621,8 @@ side's key, request and config in `{root}/.mmw/tls/` (key 0600, directory
 0700; outside every web root) and is signed with `mmw certs`.
 
 If your CA is reachable from the connected side instead,
-`mmw certs -n lab --ca site-ca.crt --ca-key site-ca.key` signs a published
-tree there.
+`mmw certs -n lab --ca site-ca.crt --ca-key site-ca.key` signs the network's
+certificate there. Run `mmw publish -n lab` to install it, then recreate the container.
 
 If you would rather not run a CA at all, turn off the client checks that use HTTPS instead —
 for the release-upgrade check, `Prompt=never` in

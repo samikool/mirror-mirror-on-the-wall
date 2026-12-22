@@ -1,5 +1,7 @@
 import base64
 import hashlib
+import shlex
+import threading
 import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,23 +38,31 @@ _IMPORT_README = """\
 APT Keys — Import Instructions
 ==============================
 
-Modern method (Debian 10+, Ubuntu 20.04+):
-  gpg --dearmor < archive-key-12.asc > /etc/apt/trusted.gpg.d/debian-12.gpg
-  # Then reference it in your sources.list:
-  # deb [signed-by=/etc/apt/trusted.gpg.d/debian-12.gpg] http://your-mirror/debian bookworm main
+From this directory, install the key for your repository:
+{commands}
 
-Both encodings of each key are provided:
-  <name>.asc   ASCII armour — for `gpg --import` or `apt-key add`
-  <name>.gpg   binary keyring — drop straight into /usr/share/keyrings/
-               and reference it with `signed-by=`
-
-Legacy method:
-  apt-key add archive-key-12.asc
-  # Note: apt-key is deprecated in Debian 11+ and Ubuntu 22.04+.
+Use its installed path with signed-by= in the repository's sources.list entry.
+For older clients using apt-key:
+{legacy}
 
 Valid-Until workaround for airgapped networks:
   echo \'Acquire::Check-Valid-Until "false";\' > /etc/apt/apt.conf.d/99airgap
 """
+
+_readme_lock = threading.Lock()
+
+
+def _write_import_readme(directory: Path) -> None:
+    with _readme_lock:
+        keyrings = sorted(disk_io.ops.glob(directory, "*.gpg"))
+        armour = sorted(disk_io.ops.glob(directory, "*.asc"))
+        commands = [f"  cp -- {shlex.quote(p.name)} /usr/share/keyrings/" for p in keyrings]
+        legacy = [f"  apt-key add {shlex.quote('./' + p.name)}" for p in armour]
+        body = _IMPORT_README.format(commands="\n".join(commands), legacy="\n".join(legacy))
+        readme = directory / "IMPORT.md"
+        if not disk_io.ops.exists(readme) or disk_io.ops.read_bytes(readme) != body.encode():
+            disk_io.ops.atomic_write(readme, body.encode())
+
 
 _ARMOUR_HEADER = "-----BEGIN PGP PUBLIC KEY BLOCK-----"
 _ARMOUR_FOOTER = "-----END PGP PUBLIC KEY BLOCK-----"
@@ -234,9 +244,7 @@ def write_key(mirror_name: str, armour: str, mirror_dir: Path,
         except OSError as e:
             result.failed.append(f"{dest.name}: {e}")
 
-    readme = dest_dir / "IMPORT.md"
-    if not disk_io.ops.exists(readme):
-        disk_io.ops.write_text(readme, _IMPORT_README)
+    _write_import_readme(dest_dir)
     return result
 
 
@@ -281,9 +289,6 @@ def sync_custom_key(mirror_name: str, key_url: str, mirror_dir: Path,
         disk_io.ops.mkdir(dest_dir, parents=True, exist_ok=True)
         result = KeySyncResult(dest_dir=dest_dir)
         result.failed.append(f"{stem}: {e}")
-        readme = dest_dir / "IMPORT.md"
-        if not disk_io.ops.exists(readme):
-            disk_io.ops.write_text(readme, _IMPORT_README)
         return result
     result = write_key(mirror_name, armour, mirror_dir, stem)
     result.raw = raw

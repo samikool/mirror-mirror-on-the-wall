@@ -9,6 +9,12 @@ point, and serves any other on request. `apply.py`, `sign.py` and
 Nothing needs converting by hand. Below is what happens on its own and what
 to do yourself, by where you start from. Do the connected side first.
 
+## Updating to 1.5.14
+
+Debian suites were frozen from 1.5.7 through 1.5.13. After updating, run
+`mmw sync` once, then publish or bundle. `mmw history` should show today's
+dates for those suites.
+
 ## The connected side
 
 Install the new mmw. The first time it starts on your pool ("Converting

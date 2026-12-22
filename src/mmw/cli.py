@@ -1391,7 +1391,7 @@ def cmd_verify(
                                 help="Drop damaged blobs so the next sync downloads them again "
                                      "(implies --stat)"),
 ):
-    """Check the pool holds every blob its mirrors' refs want (read-only unless --repair)."""
+    """Check the pool holds every blob its mirrors' refs want."""
     from mmw.commands.verify import run
     raise typer.Exit(run(_cfg_dir(), network=network, stat_blobs=stat_blobs,
                          hash_blobs=hash_blobs, repair=repair, points=points))

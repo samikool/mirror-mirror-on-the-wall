@@ -128,9 +128,10 @@ docker compose -f /path/to/{name}-compose.yaml up -d --force-recreate
 The repository and `nginx/` directory mounts are read-only. TLS lives under
 the network folder's `.mmw/tls`, and HTTPS turns on once a signed certificate
 fits its key: on the far side `mmw site certs` makes the key and signs it
-with your CA (`mmw site ca make` makes one); a published tree is signed with
-`mmw certs` on the connected side. Then recreate the container. Clients must
-trust the signing CA.
+with your CA (`mmw site ca make` makes one). For a published tree, run
+`mmw certs -n {name} --ca site-ca.crt --ca-key site-ca.key` with your CA files
+on the connected side, then `mmw publish -n {name}` to install the certificate.
+Then recreate the container. Clients must trust the signing CA.
 
 If no image tar was included (publish warned that Docker and its cache were
 unavailable), load `{IMAGE}` for `{PLATFORM}` separately before starting.

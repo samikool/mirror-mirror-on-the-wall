@@ -134,6 +134,8 @@ def test_tls_uses_the_portable_tree_without_external_certificate_mounts():
     assert "-certs/" not in compose
     assert '"/path/to/oak:/srv/mmw:ro"' in compose
     assert ".mmw/tls" in files["nginx/README.md"].decode()
+    instructions = files["nginx/README.md"].decode()
+    assert instructions.index("mmw certs -n oak --ca site-ca.crt --ca-key site-ca.key") < instructions.index("mmw publish -n oak") < instructions.index("Then recreate")
 
 
 @pytest.mark.parametrize("with_gallery", [False, True])

@@ -104,6 +104,15 @@ Mirrors    : 6
 Six sync units from one source: three suites × two components × one
 architecture. That multiplication is the thing to watch.
 
+Sync checks each Release signature with the source's key. If none is set, it
+uses this machine's Debian and Ubuntu archive keyrings (`/usr/share/keyrings/`,
+from the packages `debian-archive-keyring` and `ubuntu-keyring`). A signature
+that doesn't verify is a warning, not a refusal: the suite is mirrored, and its
+point is marked in `mmw history`, in `mmw verify --points` and in the bundle that
+carries it. Set the right key and sync again to clear the mark. The check needs
+`gpgv`. If upstream serves an older Release than the one you have, that point is
+kept in history and the newer one stays published.
+
 Full key reference: [configuration.md](configuration.md).
 
 ---
@@ -171,7 +180,7 @@ This fills **only the pool**. Nothing browsable appears on disk:
 
 Interrupting a sync is safe. New blobs enter the pool invisibly and the index
 only flips in a single transaction at the end, so an aborted run leaves the
-previous consistent snapshot in force and the next run picks up where it left
+previous consistent state in force and the next run picks up where it left
 off. Re-syncing an unchanged mirror is a metadata fetch and a database diff:
 seconds.
 
@@ -186,8 +195,8 @@ is in-process, so it needs no ptrace or root.
 uv run mmw verify
 ```
 
-Read-only, safe alongside a running sync, creates nothing. It asks: does the
-pool physically hold every blob its mirrors' indexes reference?
+On an older pool, verify converts history first, even without `--repair`.
+It then checks the pool's records for every blob the indexes reference.
 
 Run it. Publish and bundle enumerate `refs ⋈ packages` — a ref whose blob is
 missing is invisible to both, so it lands in neither the published tree nor the
@@ -226,7 +235,7 @@ publishing a new architecture the moment one appears upstream.
 Then:
 
 ```bash
-uv run mmw publish --dry-run     # read-only: what would be linked, and how much
+uv run mmw publish --dry-run     # estimate what would be linked, and how much
 uv run mmw publish --quiet       # do it
 ```
 
@@ -292,7 +301,7 @@ machine, `/etc/hosts` is enough:
 Site-wide, use dnsmasq or BIND — worked examples in
 [the README](../README.md#point-dns-at-the-mirror).
 
-Nothing about the client's `sources.list` changes. The published tree is
+Nothing about the client's `sources.list` changes. With upstream signing, the published APT metadata is
 byte-identical to upstream, so the signed `Release` still describes exactly the
 paths that exist, and the upstream signature still verifies.
 
@@ -344,11 +353,11 @@ them, and the next sync downloads them again.
 non-zero on failure and writes failures to stderr, so a cron job mailing only
 stderr tells you what broke.
 
-`mmw prune` deletes pool content no configured mirror's index references any
-more. Published trees keep their own hardlinks, so pruning does not pull the
+`mmw prune` deletes files no current mirror or retained point needs. All points
+are kept by default. Published trees keep their own hardlinks, so pruning does not pull the
 rug out from under a served tree.
 
-### Roll a network back: by date, or to a snapshot
+### Roll a network back: to a retained point
 
 Every successful APT sync records the repository state, suite by suite, even
 without a network. Networks record their selected slices of that history. Publish a network

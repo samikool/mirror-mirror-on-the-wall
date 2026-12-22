@@ -111,7 +111,7 @@ def _capture(tmp_path: Path) -> dict:
 RETIRED = ("apply.py", "sign.py", "make-ca.py")
 # Deliberately rewritten since the golden (phase 5: the nginx guide names
 # `mmw site` instead of apply.py/sign.py). path → its sha256 now.
-REWRITTEN = {"nginx/README.md": "a39c33d08f24"}
+REWRITTEN = {"nginx/README.md": "c6dfd71aa84d"}
 
 
 @pytest.mark.parametrize("repository_history", [False, True])

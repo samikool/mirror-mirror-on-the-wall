@@ -17,8 +17,11 @@ These come before the command (`mmw --config /etc/mmw verify`):
 | `--version`, `-V` | Print the version and exit. The far side of an airgap has no `git log`, so this is how a bug report identifies a build. |
 | `--help` | Show help and exit. |
 
-Without `--config`, every command reads `mmw.toml` from the **current working
+Without `--config`, commands that need the connected-side configuration
+read `mmw.toml` from the **current working
 directory** — so a cron entry either passes `--config` or `cd`s first.
+Connected-side commands, including dry runs, can convert an older pool
+before starting. `mmw site` uses its own settings.
 
 ## Exit codes
 
@@ -59,7 +62,7 @@ codes — see [far-side.md](far-side.md#exit-codes).
 | [`mmw stage`](#mmw-stage) | Lay a bundle out as a directory of hardlinks to the pool — the same members as `mmw bundle`, almost no disk — to tar, rsync or inspect without mmw |
 | [`mmw sync`](#mmw-sync) | Sync configured mirrors |
 | [`mmw update`](#mmw-update) | Update mmw to the newest release, the way it was installed (uv tool, pipx, pip) |
-| [`mmw verify`](#mmw-verify) | Check the pool holds every blob its mirrors' refs want (read-only unless --repair) |
+| [`mmw verify`](#mmw-verify) | Check the pool holds every blob its mirrors' refs want |
 
 ### `mmw add`
 
@@ -212,6 +215,43 @@ with `--yes`. `--dry-run` lists without deleting.
 | `--json` |  | Print the rows as JSON, for scripts |
 | `--package` |  | When each version of this package arrived (and left) |
 
+### `mmw history delete`
+
+Delete kept points by hand: their records stay, their files go unless something else keeps them.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `WHEN` |  | A date (2026-11-03, 3nov) or a point's stamp *(required)* |
+| `--suite` |  | Only this suite's points |
+| `--before` |  | Every kept point dated before WHEN, not on it |
+| `--yes` |  | Don't ask; also delete protected points (the latest sync, published, not yet sent) |
+| `--dry-run` |  | List what would go and what it frees |
+
+### `mmw history diff`
+
+List the packages added, removed, upgraded and downgraded between two kept points.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `A` |  | The older point: a date (2026-11-03, 3nov) or a stamp *(required)* |
+| `B` |  | The newer point (default: the next kept point after A) |
+| `--suite` |  | Only this suite |
+
+### `mmw history label`
+
+Name a kept point (each suite's newest that day): it is never pruned, and its
+name travels to the far side, where `mmw site serve REPO NAME` serves it.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `WHEN` |  | A date (2026-11-03, 3nov) or a point's stamp *(required)* |
+| `NAME` |  | The name, e.g. golden-q4 |
+| `--suite` |  | Only this suite's point |
+| `--clear` |  | Clear the point's name instead |
+
 ### `mmw init`
 
 Setup wizard, or recover mmw.toml from kept bundles.
@@ -285,6 +325,53 @@ Your own .debs: into a folder repository, or into an upstream mirror as one netw
 
 Takes no options.
 
+### `mmw packages add`
+
+Add .debs to a repository.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `PATHS` |  | .deb files or folders of them *(required)* |
+| `--into` |  | The repository: a folder repository or an upstream mirror *(required)* |
+| `--network`, `-n` |  | Upstream mirrors: the network that serves them |
+| `--suite` |  | Upstream: the suite (default: the first it publishes) |
+| `--component` |  | Upstream: the component (default main) |
+| `--resign` |  | Upstream: re-sign it with this mmw key (clients trust that key instead) |
+| `--unsigned` |  | Upstream: serve it unsigned — unsafe, clients need [trusted=yes] |
+| `--on-clash` |  | keep or drop a deb that clashes with upstream's (default: ask on a terminal, else keep) |
+
+### `mmw packages list`
+
+Every custom .deb, by repository.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--network`, `-n` |  | Only this network's |
+
+### `mmw packages remove`
+
+Remove a custom .deb (the next sync or publish drops it from the index).
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `FILENAME` |  | The .deb's file name *(required)* |
+| `--into` |  | The repository it is in *(required)* |
+| `--network`, `-n` |  | Upstream mirrors: the network |
+
+### `mmw packages signing`
+
+How a network serves an upstream mirror it adds packages to.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `INTO` |  | The upstream mirror *(required)* |
+| `--network`, `-n` |  |  *(required)* |
+| `--resign` |  | Re-sign with this mmw key |
+| `--unsigned` |  | Serve unsigned (unsafe: clients need trusted=yes) |
+| `--upstream` |  | Keep upstream's signature (no custom packages) |
+| `--contents`, `--no-contents` |  | Keep Contents files right for apt-file (can make signing much slower) |
+| `--drop-valid-until`, `--keep-valid-until` |  | Re-signing: drop Valid-Until, so an airgapped copy never expires (a client can no longer tell it is stale) |
+
 ### `mmw prune`
 
 Remove orphaned pool packages not referenced by any mirror.
@@ -328,11 +415,595 @@ The keys mmw signs repositories with.
 
 Takes no options.
 
+### `mmw signing-key export`
+
+Print a key, armoured: the public half unless --private.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `NAME` |  |  *(required)* |
+| `--private` |  | The private key (anyone holding it can sign as you) |
+
+### `mmw signing-key generate`
+
+Make a new signing key (ed25519, no expiry).
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `NAME` |  | A short name, e.g. tools *(required)* |
+
+### `mmw signing-key import`
+
+Import an armoured private key to sign with.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `NAME` |  | The name mmw will know it by *(required)* |
+| `--file`, `-f` |  | An armoured private key ('-' or omitted: stdin) |
+
+### `mmw signing-key list`
+
+The signing keys, and which repositories each signs.
+
+Takes no options.
+
+### `mmw signing-key remove`
+
+Delete a key no repository signs with.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `NAME` |  |  *(required)* |
+
 ### `mmw site`
 
 mmw on the far side of the airgap: apply bundles to your mirror's roots, serve any kept version.
 
 Takes no options.
+
+### `mmw site adopt`
+
+Take over APT trees mmw didn't make: each found, checked against its
+Release and indexes, and linked into the store as a point of its suite —
+the newest served. The trees themselves are never changed. A folder on
+another machine, or a root over ssh, is adopted there: mmw runs on that
+host, over ssh.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `PATH` |  | A folder holding APT trees mmw didn't make (on another machine: [user@]host:/path) *(required)* |
+| `--root` |  | A root of the mirror to adopt into |
+| `--repo` |  | Adopt into this repository (label or key) |
+| `--as` |  | HOST/PATH a new repository is served at (deb.debian.org/debian) |
+| `--key` |  | Upstream's public key, to check signatures with (default: the keys this mirror serves) |
+| `--unverified` |  | Ignored: adopting without a key always marks 'signature not checked' |
+| `--dry-run` |  | Find and check; adopt nothing |
+| `--yes` |  | Don't ask |
+| `--break-lock` |  | Clear a lock a dead run left behind |
+
+### `mmw site adopted`
+
+The trees adopted from, each with what removing it frees; --remove one
+once you're satisfied (what was adopted stays served).
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | A root of the mirror |
+| `--remove` |  | Delete this adopted tree |
+| `--yes` |  | Don't ask |
+
+### `mmw site apply`
+
+Apply a bundle: each hostname goes to its root, everything is checked
+before anything served changes, and held repositories keep serving what
+they serve. The first apply makes the roots it names. Another network's
+bundle merges its repositories' history; its network files stay out.
+Ctrl-C stops before the next hostname, holding the rest (as the TUI's
+Stop); Ctrl-C again stops at once.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `SRC` |  | A bundle .tar, a stage directory, or - for stdin *(required)* |
+| `--root` |  | HOST=PATH: put a new hostname in the root at PATH ('*'=PATH: every new hostname). Known hostnames go where they are. |
+| `--forward` |  | Also move this held repository forward |
+| `--forward-all` |  | Move every held repository forward |
+| `--dry-run` |  | Check it; change nothing |
+| `--yes` |  | Apply even into a root that held a mirror and is empty now (else it asks: it may be an unmounted share), or over a mirror mmw didn't make, replacing its files |
+| `--deploy` |  | Another network's bundle: also deploy this repository (its label), which this mirror doesn't hold yet |
+| `--break-lock` |  | Clear a lock a dead run left behind |
+
+### `mmw site bundle`
+
+Send this mirror's repository history to another network: the points it
+hasn't sent there before (or --since a day, or --all). The other side
+applies it with `mmw site apply`; its own network files never change.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--to` |  | The network it is for (a name you choose; what went there before is remembered under it) *(required)* |
+| `--out` |  | The bundle to write (.tar), or - for stdout *(required)* |
+| `--repo` |  | Only this repository (repeatable) |
+| `--since` |  | Points dated after this day, sent before or not |
+| `--all` |  | Every point again (the other side's store keeps one copy) |
+| `--dry-run` |  | Say what it would send; write nothing |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--break-lock` |  | Clear a lock a dead run left behind |
+
+### `mmw site ca`
+
+The certificate authority (its location is kept on this machine).
+
+Takes no options.
+
+### `mmw site ca load`
+
+Use an existing CA. mmw records where it is — nothing more.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--cert` |  | The CA certificate (PEM) *(required)* |
+| `--key` |  | Its private key (PEM); never copied *(required)* |
+
+### `mmw site ca make`
+
+Make a new CA (never over an existing one) and use it.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--out` |  | Directory for ca.crt and ca.key *(required)* |
+| `--name` | `mmw mirror CA` | The CA's name |
+| `--encrypt` |  | Protect ca.key with a passphrase |
+
+### `mmw site ca show`
+
+The CA: name, expiry, where it is.
+
+Takes no options.
+
+### `mmw site certs`
+
+Sign every root's certificate with the CA and turn HTTPS on.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--days` | `730` | Validity of each certificate |
+| `--force` |  | Re-sign even a certificate that is fine |
+| `--out` |  | Also collect each root's NETWORK-ROOT.crt and .key, and ca.crt, here — for Nginx Proxy Manager |
+
+### `mmw site check-signatures`
+
+Check the signatures of points adopted without a key; each that
+verifies stops saying 'signature not checked'.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | A root of the mirror |
+| `--key` |  | Upstream's public key (default: the keys this mirror serves) |
+| `--break-lock` |  | Clear a lock a dead run left behind |
+
+### `mmw site clean`
+
+Clean up: delete the points past each suite's setting — never one served,
+pinned or served before — saying what each frees. Their records stay.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--dry-run` |  | Say what would go; delete nothing |
+| `--yes` |  | Don't ask |
+
+### `mmw site combine`
+
+Serve one suite's slices from different days together (amd64 from one,
+arm64 from another): a new Release, re-signed with a site key — said
+first, since clients then need that key.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `WHENS` |  | The points to combine: their dates (two or more) *(required)* |
+| `--track` |  | The suite *(required)* |
+| `--key` |  | The site signing key to re-sign with (mmw site signing-key) *(required)* |
+| `--yes` |  | Don't ask |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site delete`
+
+Delete a kept point (its record stays). The one served only with
+--yes, after a warning; never one pinned or served just before.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `VERSION` |  | A date (2026-11-03, 3nov), a label, or a point's digest (6+ hex) — see mmw site history *(required)* |
+| `--track` |  | Only this suite (bookworm, bookworm-updates, …) |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--yes` |  | Don't ask |
+| `--break-lock` |  | Clear a lock a dead run left behind |
+
+### `mmw site diff`
+
+List the packages added, removed, upgraded and downgraded between two kept points.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `A` |  | The older point: a date, a label or its digest *(required)* |
+| `B` |  | The newer point (default: the next kept point after A) |
+| `--track` |  | Only this suite |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site forward`
+
+Serve the newest version kept here and clear the hold.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) |
+| `--all` |  | Every held repository |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--break-lock` |  | Clear a lock a dead run left behind |
+
+### `mmw site history`
+
+A repository's kept versions, with what each takes and would free.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--package` |  | When each version of this package arrived (and left) |
+
+### `mmw site hold`
+
+Keep a repository where it is; bundles store its new versions unserved.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--break-lock` |  | Clear a lock a dead run left behind |
+
+### `mmw site keep`
+
+One suite's own history setting.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `--track` |  | The suite *(required)* |
+| `VALUE` |  | N, all, an age like 90d, or default (the site's) *(required)* |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site label`
+
+Name a kept point: Clean up keeps it whatever the retention, and
+`mmw site serve REPO NAME` serves it. Names given on the connected side
+arrive with bundles and win.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `VERSION` |  | A date (2026-11-03, 3nov), a label, or a point's digest (6+ hex) — see mmw site history *(required)* |
+| `NAME` |  | The name, e.g. golden-q4 |
+| `--clear` |  | Clear the point's name instead |
+| `--track` |  | Only this suite (bookworm, bookworm-updates, …) |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--break-lock` |  | Clear a lock a dead run left behind |
+
+### `mmw site lag`
+
+One suite's own lag: it serves its newest point at least that old.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `--track` |  | The suite *(required)* |
+| `VALUE` |  | An age like 7d, none, or default (the site's) *(required)* |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site local`
+
+Another mmw instance this site serves — its folder repositories — read, never written to.
+
+Takes no options.
+
+### `mmw site local add`
+
+Serve another mmw instance's network here (kept current there by hand, cron or CI).
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `PATH` |  | The instance's directory (its mmw.toml) *(required)* |
+| `--network`, `-n` |  | Its network to serve *(required)* |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site local list`
+
+The local instances this site serves.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site local remove`
+
+Stop bringing a local instance in (what it brought stays served).
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `NETWORK` |  |  *(required)* |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site local update`
+
+Bring every local instance in: unchanged repositories store nothing new.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site manage`
+
+The far-side TUI: repositories, their history, applying bundles.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site merge`
+
+Make one repository of an archive held here under two URLs (http and
+https, or a renamed host): OLDER's points join NEWER's history, NEWER
+serves, and OLDER's paths stop being served. Run again, it finishes one
+that was interrupted.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `OLDER` |  | The repository to fold in: its label or key *(required)* |
+| `NEWER` |  | The repository it is: its history goes here *(required)* |
+| `--dry-run` |  | Say what would move; change nothing |
+| `--abandon` |  | Give up an unfinished merge: NEWER keeps the points already carried, OLDER keeps its own; run the merge again later |
+| `--yes` |  | Don't ask |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site move`
+
+Move a repository, every kept version, to another root of the mirror.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `TO_ROOT` |  | The root to move it to (its name) *(required)* |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--yes` |  | Don't ask |
+| `--break-lock` |  | Clear a lock a dead run left behind |
+
+### `mmw site open`
+
+Remember a root on this machine, so commands and the TUI find its mirror.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `PATH` |  | A root of a mirror: a folder, or [user@]host:/path over ssh *(required)* |
+| `--install` |  | Push this mmw installer (mmw-<version>-<arch>.tar) to the ssh host first, over the same key-based ssh |
+
+### `mmw site packages`
+
+Local .debs, wheels and sdists this site adds to a repository it serves.
+
+Takes no options.
+
+### `mmw site packages add`
+
+Add local .debs to a repository this site serves, or wheels and sdists (a wheelhouse) to its
+PyPI mirror; it is served again with them, through every bundle after. With no mirror on this
+machine, a wheelhouse makes one at --root PATH, an empty folder.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `PATHS` |  | .deb files, wheels or sdists, or folders of them (searched all the way down) *(required)* |
+| `--repo` |  | Repository (URL or name); wheels and sdists alone go to PyPI, which is created when there is none |
+| `--suite` |  | Default: the first it has |
+| `--component` |  | Default main |
+| `--resign` |  | Re-sign with this site key |
+| `--unsigned` |  | Serve unsigned — unsafe, clients need trusted=yes |
+| `--on-clash` |  | keep or drop a deb that clashes with upstream's |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--yes` |  | Make a new mirror even where one was and is empty now (it may be an unmounted share) |
+
+### `mmw site packages list`
+
+Every local .deb, wheel and sdist, by repository.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site packages remove`
+
+Remove a local .deb, wheel or sdist; the repository is served again without it.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `FILENAME` |  |  *(required)* |
+| `--repo` |  |  *(required)* |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site packages signing`
+
+How this site serves a repository it adds local packages to.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `--resign` |  |  |
+| `--unsigned` |  |  |
+| `--upstream` |  |  |
+| `--contents`, `--no-contents` |  | Keep Contents right for apt-file (can make signing much slower) |
+| `--drop-valid-until`, `--keep-valid-until` |  |  |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site roots`
+
+The mirror's roots: where each is, its hostnames, its nginx setup and
+HTTPS (signed by which CA and until when, expiring, expired, or off), or MISSING.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site serve`
+
+Serve a repository as it was on a date (each suite's newest then), or
+one point — relinking, never copying. It stays pinned there until
+`mmw site forward`.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `VERSION` |  | A date (2026-11-03, 3nov), a label, or a point's digest (6+ hex) — see mmw site history *(required)* |
+| `--track` |  | Only this suite (bookworm, bookworm-updates, …) |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--yes` |  | Don't ask |
+| `--break-lock` |  | Clear a lock a dead run left behind |
+
+### `mmw site serve-bundle`
+
+Serve every repository as it was once a bundle was applied — each at its
+newest version from then; repositories that came later stay as they are.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `WHEN` |  | The bundle: its date (28oct, 2026-10-28), stamp or label *(required)* |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--yes` |  | Don't ask |
+| `--break-lock` |  | Clear a lock a dead run left behind |
+
+### `mmw site settings`
+
+Show or change what the mirror keeps and how far behind it serves (in
+every root here); --costs says what each choice would free.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--keep` |  | History per suite: N points, all, or an age like 90d (Clean up applies it) |
+| `--keep-all` |  | Keep every point |
+| `--auto-clean`, `--no-auto-clean` |  | Clean up after each apply, by the setting |
+| `--dated`, `--no-dated` |  | Every held point at HOST/PATH/@YYYY-MM-DD/ |
+| `--costs` |  | Also say what each setting would free (reads every point's file list) |
+| `--lag` |  | Serve each suite's newest point at least this old (7d), or none |
+
+### `mmw site signing-key`
+
+The far side's signing keys: site layers re-sign with them.
+
+Takes no options.
+
+### `mmw site signing-key export`
+
+Print a key, armoured: the public half unless --private.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `NAME` |  |  *(required)* |
+| `--private` |  |  |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site signing-key generate`
+
+Make a signing key on this side.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `NAME` |  |  *(required)* |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site signing-key import`
+
+Import an armoured private key to sign with.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `NAME` |  |  *(required)* |
+| `--file`, `-f` |  | Armoured private key ('-': stdin) |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site signing-key list`
+
+This side's signing keys (carried ones included).
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site signing-key remove`
+
+Delete a key no site layer signs with.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `NAME` |  |  *(required)* |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site sources-file`
+
+The sources file clients use for a repository with local packages.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REPO` |  | Repository (URL or name) *(required)* |
+| `--format` | `deb822` | deb822 or list |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site space`
+
+What each kept version takes, and what deleting it would free.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site status`
+
+Every repository: the version it serves, the newest here, held or current.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+
+### `mmw site tidy`
+
+Clear moved repositories' old copies — once nginx has been recreated.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--break-lock` |  | Clear a lock a dead run left behind |
+
+### `mmw site update`
+
+Update mmw — here and on every ssh root of the mirror, or none — from
+the installer next to a bundle (mmw site apply offers the same).
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `SRC` |  | A bundle (.tar or stage folder) the new mmw came with, or its installer (mmw-VERSION-ARCH.tar) *(required)* |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--yes` |  | Don't ask |
+
+### `mmw site verify`
+
+Hash every served file against what the mirror says it serves.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--points` |  | Check every kept point's APT consistency |
+| `--repair` |  | Put wrong or missing files back |
+| `--break-lock` |  | Clear a lock a dead run left behind |
 
 ### `mmw sources-file`
 
@@ -394,7 +1065,9 @@ Update mmw to the newest release, the way it was installed (uv tool, pipx, pip).
 
 ### `mmw verify`
 
-Check the pool holds every blob its mirrors' refs want (read-only unless --repair).
+Check the pool holds every blob its mirrors' refs want.
+
+An older pool is converted before verification, even without `--repair`.
 
 Results include phase timings. VS Code verification separates bulk pool lookup,
 metadata reads, and asset checks; all providers report reference checks and,

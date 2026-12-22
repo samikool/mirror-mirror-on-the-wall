@@ -173,8 +173,7 @@ the two wildcard zones.
 
 VS Code talks HTTPS only, so leave the network's TLS on (the default). The
 certificate mmw generates covers all seven names, wildcards included:
-`mmw certs -n lab --ca site-ca.crt --ca-key site-ca.key` signs a published
-tree here; on the far side `mmw site certs` signs with a CA held there (no CA
+`mmw certs -n lab --ca site-ca.crt --ca-key site-ca.key` signs the certificate here. Run `mmw publish -n lab` to install it; on the far side `mmw site certs` signs with a CA held there (no CA
 yet? `mmw site ca make`) — see [Airgapped operation](airgap.md#https).
 Install the CA on every client: Windows — Local Machine → Trusted Root
 Certification Authorities; macOS — the System keychain, Always Trust; Linux —
@@ -215,8 +214,8 @@ The network folder mounts at `/srv/mmw` inside nginx. Both containers use a
 shared bridge network, and nginx proxies to `gallery:8080`; no gallery host
 port is published.
 Host mappings default to `80:80` and `443:443`; edit the left side for other
-host ports and configure clients accordingly. Both copied publishes and applied bundles carry TLS assets in private
-`.mmw/tls/`; see `nginx/README.md` for signing and setup.
+host ports and configure clients accordingly. A copied publish carries its TLS files in private
+`.mmw/tls/`. A far side applying bundles makes its own key with `mmw site certs`; see `nginx/README.md` for signing and setup.
 
 ### 5. Check it
 

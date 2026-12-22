@@ -55,7 +55,8 @@ sh mmw-1.3.0/install.sh                 # or --prefix DIR for a system-wide inst
 mmw 1.3.0 installed — /home/sam/.local/bin/mmw
 ```
 
-- The installer needs only `/bin/sh`, `tar`, `gzip` and `uname`. The
+- The installer uses `/bin/sh`, `tar`, `gzip`, `uname`, `cksum`,
+  `mkdir`, `cp`, `chmod`, `cat`, `mv` and `rm`. The
   interpreter and a virtualenv go in
   `~/.local/share/mmw/VERSION-pyPYTHON-BUILD-ARCH/`, the launcher in
   `~/.local/bin/mmw` (it says so when that isn't on your `PATH`).
@@ -173,7 +174,7 @@ repositories take the points, `--deploy LABEL` adds one it lacks, and each
 point's `Release` is checked against its digest — one that doesn't match is
 refused on its own. The other side needs an mmw that reads points (this
 version or later): an older one stops at the bundle's header, before writing
-anything — update it there first (a bundle from the connected side carries the installer). In
+anything — update it there first (use `mmw bundle --installer` on the connected side). In
 the TUI, Bundles → **Send history…** (**x**) opens **Export to another network**:
 the network (those sent to before, or a new one), the repositories, what
 goes, and what that would send — then it runs in Activity.
@@ -514,8 +515,8 @@ mmw site tidy                       # once nginx is recreated in both: clear the
   one over ssh.
   The old root keeps serving its copy until you recreate nginx in both
   roots and run `mmw site tidy`.
-- Every command takes `--root PATH` (any root of the mirror) when this
-  machine has opened more than one mirror.
+- If this machine has opened more than one mirror, use `--root PATH`
+  to select one by any of its roots on commands that accept it.
 
 ## Roots over ssh
 

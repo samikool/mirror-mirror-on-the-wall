@@ -4,7 +4,7 @@ A mirror built for **airgapped networks**: APT repositories (`dists/`
 hierarchies and flat `Packages` repos), PyPI and the VS Code Marketplace,
 mirrored *exactly* and served at their own hostnames.
 
-Metadata is copied byte-for-byte, so upstream GPG signatures stay valid. Files
+By default, APT metadata is copied byte-for-byte, so upstream GPG signatures stay valid. Files
 are published in the same URL hierarchy as upstream, so a client that resolves
 `archive.ubuntu.com` to your mirror works with **no client-side configuration
 at all** — see [How clients find the mirror](#how-clients-find-the-mirror).
@@ -12,7 +12,7 @@ at all** — see [How clients find the mirror](#how-clients-find-the-mirror).
 NVIDIA, Docker, a PPA — still has to be installed on each client, exactly as it
 would online.)
 
-> **Status: 1.0.** Everything below is exercised by an offline test suite and
+> Everything below is exercised by an offline test suite and
 > has run against real upstreams. Bundling is tested end to end — a real bundle
 > is applied by `mmw site apply` and diffed against a directly published tree — but
 > report anything a physical airgap turns up. See [CHANGELOG.md](https://github.com/samikool/mirror-mirror-on-the-wall/blob/master/CHANGELOG.md).
@@ -27,10 +27,10 @@ would online.)
   mid-update, a stopped sync, a failed download: the previous consistent
   snapshot stays in force — and you are told so.
 - **Exact upstream layout** — published trees are `{root}/{hostname}/{path}`,
-  matching upstream URLs byte-for-byte. Nothing is rewritten, so nothing
-  invalidates a signature.
+  matching upstream URLs byte-for-byte. By default, APT keeps upstream signatures. A network
+  that adds packages re-signs its metadata or serves changed suites unsigned.
 - **Bundling across an airgap** — one plain `.tar` per network carrying only what
-  changed, plus a stdlib-only applier that runs on Python 3.6.
+  changed. Install mmw on the receiving side and run `mmw site apply`.
 - **VS Code too** — the Microsoft Marketplace (top N, chosen ids, or all),
   desktop installers and Remote-SSH server builds, served offline at
   Microsoft's own hostnames by nginx and a small gallery container. Same
@@ -82,7 +82,7 @@ uv run mmw manage --quiet                   # check what that expanded to
 uv run mmw dry-run                          # what would download, without downloading
 uv run mmw sync                             # TUI, live progress (--quiet for cron)
 uv run mmw verify                           # does the pool hold everything the indexes want?
-uv run mmw publish --dry-run                # read-only estimate
+uv run mmw publish --dry-run                # estimate without publishing
 uv run mmw publish --quiet                  # hardlink into the network root
 ```
 
@@ -157,7 +157,7 @@ and it names the paths of every index beneath it. `apt` fetches
 paths that file lists, checking each one's hash. Rewrite a path and you have to
 re-sign — with a key the clients do not trust, in a facility where you probably
 cannot get one signed. Keep the layout identical and the upstream signature
-keeps verifying, unmodified, forever. That is the whole trick: **the mirror is
+still covers the original metadata. By default **the APT metadata is
 byte-identical, so the only thing that has to change is which IP the hostname
 resolves to.**
 
@@ -250,9 +250,8 @@ volumes:
 
 Replace the host-side paths with your network folder; container paths stay
 fixed. Keep the edited deployment copy outside the published folder so
-publishes and bundle verification leave it alone. Publish and bundle carry
-the same deployment scripts and private TLS assets; no external certificate
-mounts or access to the original pool are needed.
+publishes and bundle verification leave it alone. The serving tree holds its TLS files in private `.mmw/tls/`.
+A far side creates its own key with `mmw site certs`.
 Compose uses bridge networking with editable `80:80` and `443:443` port
 mappings. Change the left side for other host ports, such as `8080:80`.
 VS Code networks include the gallery in the same stack at `gallery:8080`,
@@ -281,7 +280,8 @@ already wrote its key and signing request:
 uv run mmw certs -n lab --ca site-ca.crt --ca-key site-ca.key
 ```
 
-signs a certificate for every hostname the network serves. A published tree
+signs a certificate for every hostname the network serves. Run `mmw publish -n lab`
+to install it, then recreate the container. A published tree
 carries the key, signing request and certificate in private `.mmw/tls/` (key
 0600, directory 0700); no generated web root serves that directory, and the
 same container config enables HTTPS when the certificate fits the key. A far
@@ -297,14 +297,15 @@ sync  →  verify  →  publish   (or bundle)
 `verify` is the step people skip. Publish and bundle enumerate `refs ⋈
 packages` — a package the index wants but the pool does not hold is simply
 absent from both, with no error. The result applies cleanly, and the gap only surfaces as a 404 during `apt install` on the far side
-of an airgap. `mmw verify` is the read-only check that catches it while you can
-still fix it. (`publish` and `bundle` run it themselves too, but running it
+of an airgap. `mmw verify` checks for these gaps. On an older pool it converts history first,
+even without `--repair`. (`publish` and `bundle` run it themselves too, but running it
 separately tells you *before* you start a multi-hour transfer.)
 
 Those checks read the database, not the files. `mmw verify --stat` also stats
 every pool file and `--hash` re-hashes it — slow, so never implicit — and
 `--repair` drops any that are damaged so the next `mmw sync` downloads them
-again. A bundle refuses to write while the pool holds a damaged file.
+again. Both cover the files only older points hold too. A bundle refuses to
+write while the pool holds a damaged file.
 
 For a VS Code mirror with a few missing assets, use
 `mmw retry-failed --network lab` to retry its persisted list of failed
@@ -388,22 +389,20 @@ What actually helps:
   publishing costs directory entries rather than bytes. It does not make a
   second architecture's binaries free.
 
-`mmw prune` reclaims pool content no configured mirror's index references any
-more — superseded package versions are not kept forever. Narrowing a
-repository (dropping a suite, component or architecture from it) stops it
-being published right away, and the next prune frees what only it used.
+`mmw prune` reclaims files once no current mirror or retained point needs them.
+By default, all points are kept, including their superseded package versions.
 
 ## Moving a mirror to the airgapped side
 
 **Bundling is the supported route.** `mmw bundle` writes one plain `.tar` per
 network holding each repository's newest sync points (or, with `--history`,
 every one since the last bundle) and only the files that network was never
-sent. On the far side, mmw — installed offline from the installer the first
-bundle carries — applies it with `mmw site apply`, in any order, keeping every
+sent. Add `--installer` for a far side that needs mmw. Install it there, then
+apply the bundle with `mmw site apply`, in any order, keeping every
 point so any day can be served again.
 
 ```bash
-uv run mmw bundle -n lab                    # delta since the last bundle
+uv run mmw bundle -n lab --installer        # write the offline installer beside the bundle
 uv run mmw bundle -n lab --full             # send everything
 ssh mirrorhost mmw bundle -n lab --out - > /media/drive/lab.tar   # straight onto a drive, no disk spent
 # ...carry lab-20260906T143000Z.tar across...
@@ -422,7 +421,7 @@ troubleshooting table: **[docs/airgap.md](https://github.com/samikool/mirror-mir
 If you copy a published tree by hand instead, **use `rsync -aH --delete`**. A
 published tree is entirely hardlinks into the pool — the same package appears
 once per suite, component and network that wants it, all pointing at one inode.
-`cp -a`, or `rsync` without `-H`, expands every one of those into a separate
+`rsync` without `-H` expands every one of those into a separate
 full copy, which can multiply the transfer several times over and fill the
 destination. `-H` preserves the links; `--delete` gives you the same
 stale-file removal that `prune = true` gives a real publish.
@@ -437,16 +436,17 @@ content-addressed:
   .pool/packages/{xx}/{sha256}-{name}   ← the only copies (packages + indexes)
   .pool/mmw.db                          ← SQLite: blobs + per-mirror desired state
   keys/                                 ← collected GPG keys
-  certs/                                ← TLS material, never inside a served tree
+  certs/                                ← source TLS material
 
-{network.root}/                         ← built by publish, the only tree
+{network.root}/                         ← built by publish
+  .mmw/tls/                             ← private serving copy when TLS is configured
   deb.debian.org/debian/pool/...        ← hardlinks into the pool
   archive.ubuntu.com/ubuntu/pool/...    ← hardlinks into the pool
 ```
 
 Syncing records *what each mirror's index wants* (refs) and fills the pool with
 *what you have* (blobs). The index flip is one atomic transaction, so a sync
-interrupted at any point leaves the previous consistent snapshot in force.
+interrupted at any point leaves the previous consistent state in force.
 Publishing materializes exactly the selected mirrors as hardlinks — packages
 first, release files last, which is safe for a destination being served live.
 Re-syncing an unchanged mirror is a metadata fetch plus a database diff:

@@ -512,6 +512,8 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
                        for repo, now in listed_tracks.items())
         summaries = []
         names = pool.point_labels(cleared=True)
+        from mmw.core.signatures import problem
+        unverified = pool.point_signatures()
         for repo, ids in listing.items():
             label = repository_label(repo, cfg)
             entries = []
@@ -527,6 +529,10 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
                 from mmw.core.point_check import check_suite
                 from mmw.core.points import _reader
                 problems = check_suite(files[pid], t.name, _reader(pool, files[pid])) if t.name != 'network' else []
+                if pid in unverified:
+                    problems = [*problems, problem(unverified[pid])]
+                    result.warnings.append(f"{label} {t.suite or t.name.rsplit('/', 1)[-1]} {day(wire.date)}: "
+                                           f"{problem(unverified[pid])}")
                 if problems:
                     entries[-1]['problems'] = problems
             header_points[repo] = {"label": label, "bases": repo_bases.get(repo, []), "points": entries}

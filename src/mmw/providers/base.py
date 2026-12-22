@@ -20,6 +20,9 @@ class PackageInfo:
     filename: str
     checksum_known: bool = True
     item_id: str = ""       # related assets share an ID; empty counts this file as one item
+    # What upstream gives instead when `checksum` isn't known: (algorithm, hex
+    # digest) the download must match.
+    digest: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)

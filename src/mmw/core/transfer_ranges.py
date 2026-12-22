@@ -662,10 +662,13 @@ def preview_transfer(net, mirror_dir, *, cfg=None, since=None, until=None, full=
         from mmw.core.point_check import check_suite
         from mmw.core.points import _reader
         from mmw.site.versionref import day
+        from mmw.core import signatures
+        unverified = pool.point_signatures()
         for pid, mine in files.items():
             track = pool.track_of_point(pid)
             if track.name and track.name != 'network':
-                for problem in check_suite(mine, track.name, _reader(pool, mine)):
+                marked = [signatures.problem(unverified[pid])] if pid in unverified else []
+                for problem in [*marked, *check_suite(mine, track.name, _reader(pool, mine))]:
                     warnings.append(f'{track.repo}: {track.suite or track.name} {day(known[pid].date)}: {problem}')
         checksums = {cs for f in files.values() for cs in f.values()}
         checksums.update(extras.values())

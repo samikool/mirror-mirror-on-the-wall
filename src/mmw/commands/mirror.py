@@ -230,6 +230,7 @@ async def _mirror_all_inner(cfg, mirror_dir, summaries, mirror_errors, executor)
         )
     # Every sync is a point: each network using what synced records its own.
     synced = {m.source for m in mirrors if any(s.mirror == m.name and s.metadata_ok for s in summaries)}
+    unrecorded: list[str] = []
     if synced:
         from mmw.core.points import record_points_after_sync
         typer.echo("")
@@ -240,14 +241,18 @@ async def _mirror_all_inner(cfg, mirror_dir, summaries, mirror_errors, executor)
         main = threading.current_thread() is threading.main_thread()
         previous = signal.signal(signal.SIGINT, signal.default_int_handler) if main else None
         try:
-            record_points_after_sync(cfg, mirror_dir, synced, say=typer.echo, outcomes=summaries, attempted=mirrors)
+            record_points_after_sync(cfg, mirror_dir, synced, say=lambda line: typer.echo(line, err="⚠" in line),
+                                     outcomes=summaries, attempted=mirrors, failed=unrecorded)
         except KeyboardInterrupt:            # the sync itself finished: it stays a sync that worked
             typer.echo("\n  Interrupted while recording points — the sync is complete; "
                        "the next sync records them.", err=True)
         finally:
             if main:
                 signal.signal(signal.SIGINT, previous)
-    if total_failed or metadata_failed or resolve_errors or mirror_errors:
+    if unrecorded:
+        typer.echo(f"\n  {len(unrecorded)} not recorded: {', '.join(unrecorded)} — publish and bundle still "
+                   "ship what was recorded before.", err=True)
+    if total_failed or metadata_failed or resolve_errors or mirror_errors or unrecorded or total_key_errors:
         if total_failed:
             typer.echo(f"\n  {total_failed} package failure(s). See output above.", err=True)
         return 1

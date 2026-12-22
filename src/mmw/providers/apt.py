@@ -1,5 +1,6 @@
 import hashlib
 import re
+from dataclasses import replace
 from pathlib import PurePosixPath
 
 import httpx
@@ -31,26 +32,31 @@ def _parse_release_files(text: str) -> list[tuple[str, str, int]]:
     return results
 
 
+_DIGESTS = (("SHA512", "sha512"), ("SHA1", "sha1"), ("MD5sum", "md5"))
+
+
+def _package(name: str, base_url: str, path: str, size: str, sha256: str, digests) -> PackageInfo:
+    """A file an index names. One it gives no SHA256 for is fetched and
+    checked by the strongest hash it does give (`digests`: (algorithm, hex)):
+    dropping it here would leave the index naming a file nobody has."""
+    digest = None if sha256 else next(((a, d) for a, d in digests if d), None)
+    url = base_url.rstrip("/") + "/" + path
+    if digest:
+        url += f"#{digest[0]}={digest[1]}"         # never sent; a new digest at one path is a new file
+    return PackageInfo(name=name, url=url, checksum=sha256, checksum_type="sha256", size=int(size or 0),
+                       repo_path=path, filename=PurePosixPath(path).name,
+                       checksum_known=bool(sha256), digest=digest)
+
+
 def _parse_packages(text: str, base_url: str) -> list[PackageInfo]:
     packages = []
     block: dict[str, str] = {}
 
     def _flush():
-        filename = block.get("Filename", "")
-        sha256 = block.get("SHA256", "")
-        size = int(block.get("Size", 0))
-        name = block.get("Package", "")
-        if filename and sha256:
-            url = base_url.rstrip("/") + "/" + filename
-            packages.append(PackageInfo(
-                name=name,
-                url=url,
-                checksum=sha256,
-                checksum_type="sha256",
-                size=size,
-                repo_path=filename,
-                filename=PurePosixPath(filename).name,
-            ))
+        if filename := block.get("Filename", ""):
+            packages.append(_package(block.get("Package", ""), base_url, filename, block.get("Size", ""),
+                                     block.get("SHA256", ""),
+                                     [(a, block.get(field)) for field, a in _DIGESTS]))
 
     for line in text.splitlines():
         if line == "":
@@ -65,45 +71,33 @@ def _parse_packages(text: str, base_url: str) -> list[PackageInfo]:
     return packages
 
 
+_SOURCE_SUMS = {"Checksums-Sha256": "sha256", "Checksums-Sha512": "sha512", "Checksums-Sha1": "sha1", "Files": "md5"}
+
+
 def _parse_sources(text: str, base_url: str) -> list[PackageInfo]:
     """Parse a Sources file and return one PackageInfo per source file listed."""
     packages = []
     block: dict[str, str] = {}
-    sha256_lines: list[str] = []
-    in_sha256 = False
+    sums: dict[str, dict[str, tuple[str, str]]] = {}      # file → algorithm → (digest, size)
+    reading = None
 
     def _flush():
-        directory = block.get("Directory", "")
-        name = block.get("Package", "")
-        for line in sha256_lines:
-            parts = line.strip().split()
-            if len(parts) == 3:
-                checksum, size_str, filename = parts
-                repo_path = f"{directory}/{filename}"
-                packages.append(PackageInfo(
-                    name=name,
-                    url=base_url.rstrip("/") + "/" + repo_path,
-                    checksum=checksum,
-                    checksum_type="sha256",
-                    size=int(size_str),
-                    repo_path=repo_path,
-                    filename=filename,
-                ))
+        for filename, given in sums.items():
+            size = next(iter(given.values()))[1]
+            packages.append(_package(
+                block.get("Package", ""), base_url, f"{block.get('Directory', '')}/{filename}", size,
+                given.get("sha256", ("",))[0], [(a, given.get(a, (None,))[0]) for a in ("sha512", "sha1", "md5")]))
 
     for line in text.splitlines():
         if line == "":
             _flush()
-            block = {}
-            sha256_lines = []
-            in_sha256 = False
-        elif line.startswith("Checksums-Sha256:"):
-            in_sha256 = True
-        elif in_sha256 and line.startswith(" "):
-            sha256_lines.append(line)
+            block, sums, reading = {}, {}, None
+        elif line.startswith((" ", "\t")):
+            parts = line.split()
+            if reading and len(parts) == 3:
+                sums.setdefault(parts[2], {})[reading] = (parts[0], parts[1])
         else:
-            in_sha256 = False
-            if line.startswith((" ", "\t")):
-                continue  # continuation of some other multi-line field
+            reading = _SOURCE_SUMS.get(line.partition(":")[0])
             if ": " in line:
                 key, _, value = line.partition(": ")
                 block[key.strip()] = value.strip()
@@ -162,47 +156,18 @@ def _fetch_packages_file(url: str, base_url: str, client: httpx.Client) -> list[
 def _parse_packages_flat(text: str, base_url: str) -> list[PackageInfo]:
     """Like _parse_packages but strips leading ./ from Filename fields (flat repo convention)."""
     packages = []
-    block: dict[str, str] = {}
-
-    def _flush():
+    for p in _parse_packages(text, ""):
         # `removeprefix`, not `lstrip("./")`: lstrip strips a character SET,
         # so `.hidden/x.deb` lost its leading dot and `../x.deb` its `..` —
         # the second silently turning a traversal into a plausible path
         # instead of leaving it for `is_safe_repo_path` to refuse.
-        filename = block.get("Filename", "")
-        while filename.startswith("./"):
-            filename = filename[2:]
-        sha256 = block.get("SHA256", "")
-        size = int(block.get("Size", 0))
-        name = block.get("Package", "")
-        if filename and sha256:
-            url = base_url.rstrip("/") + "/" + filename
-            packages.append(PackageInfo(
-                name=name,
-                url=url,
-                checksum=sha256,
-                checksum_type="sha256",
-                size=size,
-                repo_path=filename,
-                filename=PurePosixPath(filename).name,
-            ))
-
-    for line in text.splitlines():
-        if line == "":
-            _flush()
-            block = {}
-        elif line.startswith((" ", "\t")):
-            continue  # continuation line — never a field, and may contain ": "
-        elif ": " in line:
-            key, _, value = line.partition(": ")
-            block[key.strip()] = value.strip()
-    _flush()
+        path, fragment = p.repo_path, p.url.partition("#")[2]
+        while path.startswith("./"):
+            path = path[2:]
+        if path:
+            packages.append(replace(p, repo_path=path, filename=PurePosixPath(path).name,
+                                    url=f"{base_url.rstrip('/')}/{path}" + (f"#{fragment}" if fragment else "")))
     return packages
-
-
-def _parse_apt_sha256(path) -> list[str]:
-    text = _decompress(disk_io.ops.read_bytes(path), path.name).decode("utf-8", errors="replace")
-    return [line[8:].strip() for line in text.splitlines() if line.startswith("SHA256: ")]
 
 
 _ARCHES = Dimension("arches", "arch", "Architectures", absent_matches=True)
@@ -301,18 +266,19 @@ class AptFlatProvider(_AptCommon):
         return _parse_packages_flat(text, "")
 
     def verify_witness(self, unit, pool, say=None, stop_event=None):
-        from mmw.core.verify import VerifyResult, _check_checksums, _resolve_first
+        from mmw.core.verify import VerifyResult, _resolve_first, check_index
         result = VerifyResult(unit.name, unit.provider)
         pkg_file = _resolve_first(pool, unit.name, ["Packages.xz", "Packages.gz", "Packages"])
         if pkg_file is None:
             result.error = "Packages index not in pool — has this mirror been synced?"
             return result
         try:
-            checksums = _parse_apt_sha256(pkg_file)
+            packages = self._parse_index(_decompress(disk_io.ops.read_bytes(pkg_file), pkg_file.name)
+                                         .decode("utf-8", errors="replace"))
         except Exception as e:
             result.error = f"failed to parse Packages file: {e}"
             return result
-        return _check_checksums(pool, result, checksums)
+        return check_index(pool, result, unit.name, packages)
 
     def fetch_all(self, mirror_config, client: httpx.Client, status_callback=None, history=None, releases=None):
         """One fetch of the index, handed to both halves.
@@ -561,7 +527,7 @@ class AptProvider(_AptCommon):
                          ctx.result.dist_upgrade_warnings, mirrors=ctx.units)
 
     def verify_witness(self, unit, pool, say=None, stop_event=None):
-        from mmw.core.verify import VerifyResult, _check_checksums, _resolve_first
+        from mmw.core.verify import VerifyResult, _resolve_first, check_index
         result = VerifyResult(unit.name, unit.provider)
         suite = unit.suite or ""
         component = unit.component or ""
@@ -585,11 +551,12 @@ class AptProvider(_AptCommon):
             result.error = "Packages index not in pool — has this mirror been synced?"
             return result
         try:
-            checksums = _parse_apt_sha256(pkg_file)
+            packages = self._parse_index(_decompress(disk_io.ops.read_bytes(pkg_file), pkg_file.name)
+                                         .decode("utf-8", errors="replace"))
         except Exception as e:
             result.error = f"failed to parse Packages file: {e}"
             return result
-        return _check_checksums(pool, result, checksums)
+        return check_index(pool, result, unit.name, packages)
 
     def probe(self, url: str):
         """The "Detect from URL" door. Looked up through the module at call

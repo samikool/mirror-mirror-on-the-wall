@@ -93,11 +93,18 @@ def partial_sync_note(pool, repo, current, recorded, now) -> str:
         track = pool.track_of_point(point.id)
         if track is not None and track.name and '/dists/' in track.name:
             tracks[track.name] = point
-    notes = []
+    notes, older = [], False
     for name, point in sorted(tracks.items()):
         if not any(p.startswith(name + '/') for p in changed):
             continue
         suite, date = name.rsplit('/dists/', 1)[1], day(point.date)
+        if any(p in now for p in (f"{name}/Release", f"{name}/InRelease")):
+            root = blob(now.get(f"{name}/Release") or now[f"{name}/InRelease"]) or b""
+            from mmw.core.apt_index import release_body
+            from mmw.site.tracks import release_date
+            if release_date(release_body(root).decode("utf-8", "replace"), point.date)[0] < point.date:
+                older = True                          # said when it was recorded (`_without_older`)
+                continue
         problems = check_suite(now, name, lambda path: blob(now[path]) if path in now else None)
         behind = set()
         for problem in problems:
@@ -108,11 +115,74 @@ def partial_sync_note(pool, repo, current, recorded, now) -> str:
                 behind.add('packages')            # an index names a file that never arrived
             else:
                 behind.add(problem.split('/', 1)[0].split(' ', 1)[0])
-        if behind:
+        if behind == {'packages'}:
+            notes.append(f"{repo}: {suite}'s indexes name packages that aren't here — it stays at {date} until they are")
+        elif behind:
             notes.append(f"{repo}: {', '.join(sorted(behind))} didn't sync — {suite} stays at {date} until it does")
         else:
             notes.append(f"{repo}: {suite} changed without a new point — it stays at {date} until a sync completes")
+    if older and not notes:
+        return ''
     return '; '.join(notes) or f"{repo}: files changed without a new point — it stays at its last point until a sync completes"
+
+
+def _check_signatures(pool, cfg, repo, units, recorded, mirror_dir, say) -> None:
+    """Who signed each suite just recorded, by the source's key or the
+    distributions'. One that doesn't verify is said and marked: it is mirrored
+    all the same. Points marked before are checked again, so the right key
+    clears them."""
+    from mmw.core import signatures
+    from mmw.core.config import normalize_url
+    from mmw.core.repos import repository_label
+    from mmw.site.versionref import day
+    if not units or units[0].provider not in ("apt", "apt-flat"):
+        return
+    source = next((s for s in cfg.sources if normalize_url(getattr(s, "url", "") or "") == repo), None)
+    keys = signatures.source_keys(source, units[0], mirror_dir)
+    marked = pool.point_signatures()
+    new = {pid for pid, created, _ in recorded if created}
+    again = [pid for pid in marked if pid not in {p for p, *_ in recorded}]
+    for pid in [*(pid for pid, _, _ in recorded), *again]:
+        point = pool.points_of([pid]).get(pid)
+        track = pool.track_of_point(pid) if point is not None and point.held else None
+        if track is None or track.repo != repo or not track.name:
+            continue
+        files = pool.point_files(pid)
+        read = _reader(pool, files)
+        found = {name: data for name in ("InRelease", "Release", "Release.gpg")
+                 if f"{track.name}/{name}" in files and (data := read(f"{track.name}/{name}")) is not None}
+        verdict = signatures.judge(found, keys)
+        bad = signatures.is_bad(verdict)
+        if bad or verdict == signatures.VERIFIED:
+            pool.set_point_signature(pid, verdict if bad else None)
+        what = f"{repository_label(repo, cfg)} {track.suite or track.name.rsplit('/', 1)[-1]} {day(point.date)}"
+        if bad and pid not in again:
+            say(f"  ⚠ {what}: signature doesn't verify — {verdict.removeprefix('bad: ')}. Mirrored and marked; "
+                "check it before you publish or bundle it. If upstream changed its key, set the new one "
+                "(gpg_key_url, or Edit the source) and sync again.")
+        elif pid in new and verdict.startswith("not checked") and keys != []:
+            say(f"  {what}: signature {verdict} — gpg_key_url on the source sets one")
+
+
+def _without_older(pool, cfg, repo, recorded, say) -> list:
+    """`recorded` less each suite whose Release upstream dated before the one
+    current here (a stale mirror or CDN edge): kept in history, not published."""
+    from mmw.core.repos import repository_label
+    from mmw.core.repository_points import current_repository_points
+    from mmw.site.versionref import day
+    now = {p.track: p for p in pool.points_of(current_repository_points(pool, repo)).values() if p.held}
+    kept = []
+    for pid, created, draft in recorded:
+        mine = pool.points_of([pid])[pid]
+        newer = now.get(mine.track)
+        if not draft.track or newer is None or newer.id == pid or draft.date >= newer.date:
+            kept.append((pid, created, draft))
+            continue
+        label, suite = repository_label(repo, cfg), draft.track.rsplit("/", 1)[-1]
+        say(f"  ⚠ {label} {suite}: upstream served an older Release ({day(draft.date)}) than the one here "
+            f"({day(newer.date)}) — kept in history, the newer one is still published. If upstream really went "
+            f"back: mmw history delete {label} {day(newer.date)} --suite {suite} --yes, then sync again.")
+    return kept
 
 
 # ── the walk's fingerprint ──────────────────────────────────────────────────
@@ -364,7 +434,8 @@ def record_network_points(network: NetworkConfig, cfg: Config, mirror_dir: Path,
                 actual = current_ref_projection(pool, [u for u in selected if u.source == repo],
                                                 shared_files(pool, candidates))
                 if plain != actual:
-                    report.warnings.append(partial_sync_note(pool, repo, candidates, plain, actual))
+                    if note := partial_sync_note(pool, repo, candidates, plain, actual):
+                        report.warnings.append(note)
             repository_files[repo] = {p: cs for files in slices.values() for p, cs in files.items()}
             slices_of[repo] = slices
         for repo, files in served_files(pool, network, cfg, mirror_dir).items():
@@ -473,10 +544,11 @@ def record_network_points(network: NetworkConfig, cfg: Config, mirror_dir: Path,
 
 
 def record_points_after_sync(cfg: Config, mirror_dir: Path, synced_sources: set[str],
-                             say=print, *, outcomes=None, attempted=None) -> list[PointsReport]:
+                             say=print, *, outcomes=None, attempted=None, failed=None) -> list[PointsReport]:
     """Record the points of every network that selects a source that just
-    synced. A network whose walk fails is said and skipped: a sync never
-    fails for its points."""
+    synced. A network whose walk fails is said and skipped; what wasn't
+    recorded, so isn't what publish and bundle ship, is added to `failed`."""
+    failed = [] if failed is None else failed
     from mmw.core.resolve import network_mirrors
     from mmw.core.resolve import available_mirrors
     from mmw.core.repos import repository_key
@@ -504,6 +576,7 @@ def record_points_after_sync(cfg: Config, mirror_dir: Path, synced_sources: set[
                     view, mine = accumulated_refs(pool, repo, mine, successes)
                 except Exception as e:  # noqa: BLE001 — report history failure without failing the sync
                     say(f"  ⚠ {repo}: repository points not recorded: {e}")
+                    failed.append(repo)
                     continue
                 if not mine:
                     continue
@@ -518,18 +591,23 @@ def record_points_after_sync(cfg: Config, mirror_dir: Path, synced_sources: set[
                     if not complete:
                         continue
                 try:
-                    recorded = record_repository(pool, repo, mine, mirror_dir, stamp, refs=None if view is pool else view, complete_suites=complete, say=say)
+                    recorded = record_repository(pool, repo, mine, mirror_dir, stamp, refs=None if view is pool else view, complete_suites=complete, say=say,
+                                                 failed=failed)
+                    _check_signatures(pool, cfg, repo, mine, recorded, mirror_dir, say)
                     set_current_repository_points(
-                        pool, repo, recorded, replace=False, whole=recorded_whole(repo, mine, recorded))
+                        pool, repo, _without_older(pool, cfg, repo, recorded, say), replace=False,
+                        whole=recorded_whole(repo, mine, recorded))
                     set_repository_synced(pool, repo, stamp)
                     fresh.update(pid for pid, _, _ in recorded)
                     new = [_say(repo, d, cfg) for _, created, d in recorded if created]
                     if new:
                         say("New repository point(s) — " + ", ".join(new))
-                except Exception as e:  # noqa: BLE001 — history cannot fail the sync
+                except Exception as e:  # noqa: BLE001 — said, and the next repository goes on
                     say(f"  ⚠ {repo}: repository points not recorded: {e}")
+                    failed.append(repo)
     except Exception as e:  # noqa: BLE001 — recording cannot turn a finished sync into a failure
         say(f"  ⚠ repository points not recorded: {e}")
+        failed.append("repository points")
     reports = []
     for network in cfg.networks:
         try:
@@ -538,6 +616,7 @@ def record_points_after_sync(cfg: Config, mirror_dir: Path, synced_sources: set[
             report = record_network_points(network, cfg, mirror_dir, after_sync=True, fresh=frozenset(fresh))
         except Exception as e:  # noqa: BLE001 — said, and the sync goes on
             report = PointsReport(network.name, warnings=[f"points not recorded: {e}"])
+            failed.append(network.name)
         for w in report.warnings:
             say(f"  ⚠ {network.name}: {w}")
         for note in report.notes:

@@ -191,7 +191,10 @@ def _check_blobs(pool: Pool, mirror_name: str, result: VerifyResult,
     still does. A blob deleted out from under the pool, or truncated by a full
     disk, is invisible to every other check here.
     """
-    rows = pool.mirror_files([mirror_name])
+    _check_rows(pool.mirror_files([mirror_name]), result, hash_blobs=hash_blobs, job=job, say=say)
+
+
+def _check_rows(rows: list, result: VerifyResult, *, hash_blobs: bool, job: "disk_io.DiskJob", say=None) -> None:
     total = len(rows)
     progress = (lambda done: say(f"stat {done:,}/{total:,} blobs…")) if say else None
     to_hash: list[tuple[str, str, str]] = []
@@ -230,12 +233,46 @@ def _check_blobs(pool: Pool, mirror_name: str, result: VerifyResult,
             result.corrupt_checksums.append(checksum)
 
 
+HISTORY = "kept history"
+
+
+def verify_history(pool: Pool, repos=None, *, hash_blobs: bool = False, say=None, stop_event=None) -> VerifyResult:
+    """The blobs only kept points hold, on disk: what no mirror's own check
+    looks at, since the last sync doesn't want them any more."""
+    rows = pool.history_blobs(repos)
+    named = {row[6]: f"{row[1]} {row[2][:4]}-{row[2][4:6]}-{row[2][6:8]}: {row[3]}" for row in rows}
+    lost = [(named[r[6]], r[6]) for r in rows if r[4] is None]
+    rows = [r for r in rows if r[4] is not None]
+    result = VerifyResult(HISTORY, "", total=len(rows) + len(lost), present=len(rows),
+                          missing_refs=lost[:20], missing_refs_count=len(lost))
+    with disk_io.DiskJob("verify", stop_event=stop_event) as job:
+        _check_rows([(named[r[6]], r[4], r[5], "", r[6]) for r in rows], result,
+                    hash_blobs=hash_blobs, job=job, say=say)
+    if job.stop_event is not None and job.stop_event.is_set():
+        result.error = "stopped"
+    return result
+
+
 def _resolve_first(pool: Pool, mirror_name: str, candidates: list[str]) -> Path | None:
     for repo_path in candidates:
         p = pool.resolve(mirror_name, repo_path)
         if p is not None and disk_io.ops.exists(p):
             return p
     return None
+
+
+def check_index(pool: Pool, result: VerifyResult, mirror_name: str, packages: list) -> VerifyResult:
+    """Every package an apt index names: by its SHA256, or, where the index
+    gives none, by the file the last sync fetched for its path."""
+    _check_checksums(pool, result, [p.checksum for p in packages if p.checksum_known])
+    unhashed = [p.repo_path for p in packages if not p.checksum_known]
+    if unhashed:
+        refs = pool.ref_map(mirror_name)
+        have = pool.batch_contains([refs[p] for p in unhashed if p in refs])
+        result.total += len(unhashed)
+        result.present += sum(refs.get(p) in have for p in unhashed)
+        result.missing_count = result.total - result.present
+    return result
 
 
 def _check_checksums(pool: Pool, result: VerifyResult, checksums: list[str]) -> VerifyResult:

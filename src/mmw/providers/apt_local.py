@@ -125,7 +125,8 @@ class AptLocalProvider(BaseProvider):
     def verify_witness(self, unit, pool, say=None, stop_event=None):
         """Every deb each pooled `Packages` index names is in the pool."""
         from mmw.core.verify import VerifyResult, _check_checksums
-        from mmw.providers.apt import _parse_apt_sha256
+        from mmw.core.compress import decompress
+        from mmw.providers.apt import _parse_packages
         result = VerifyResult(unit.name, unit.provider)
         indexes = [rel for rel in pool.ref_map(unit.name)
                    if rel == "Packages" or rel.endswith("/Packages")]
@@ -138,7 +139,8 @@ class AptLocalProvider(BaseProvider):
             if path is None:
                 result.error = f"{rel} is listed but not in the pool"
                 return result
-            checksums.update(_parse_apt_sha256(path))
+            text = decompress(disk_io.ops.read_bytes(path), path.name).decode("utf-8", errors="replace")
+            checksums.update(p.checksum for p in _parse_packages(text, "") if p.checksum)
         return _check_checksums(pool, result, sorted(checksums))
 
     def fetch_packages(self, mirror_config, client, status_callback=None):

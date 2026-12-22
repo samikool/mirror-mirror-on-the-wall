@@ -29,7 +29,7 @@ from mmw.core.pool import Pool, PoolBusy
 # the function body would bind a fresh reference to the real one on every
 # call, silently defeating the patch. Same reasoning as `commands/bundle.py`'s
 # module-level import of `bundle_network`.
-from mmw.core.verify import VerifyResult, verify_mirror
+from mmw.core.verify import HISTORY, VerifyResult, verify_history, verify_mirror
 
 
 def _verify_all(cfg, mirror_dir: Path, network: str | None, *,
@@ -66,6 +66,14 @@ def _verify_all(cfg, mirror_dir: Path, network: str | None, *,
                 say(f"{m.name}…")
             results.append(verify_mirror(m, mirror_dir, pool, stat_blobs=stat_blobs,
                                          hash_blobs=hash_blobs, say=step_say, stop_event=stop_event))
+        if (stat_blobs or hash_blobs) and not (stop_event is not None and stop_event.is_set()):
+            from mmw.core.repos import repository_key
+            if say is not None:
+                say(f"{HISTORY}…")
+            kept = verify_history(pool, {repository_key(m) for m in mirrors} if network else None,
+                                  hash_blobs=hash_blobs, say=step_say, stop_event=stop_event)
+            if kept.total:
+                results.append(kept)
         return results
     finally:
         pool.close()
@@ -80,6 +88,15 @@ def verify_pool(cfg, network: str | None = None, *, stat_blobs: bool = False, ha
         raise LookupError(f"Network '{network}' not found.")
     return _verify_all(cfg, cfg.settings.mirror_dir, network, stat_blobs=stat_blobs or hash_blobs,
                        hash_blobs=hash_blobs, say=say, stop_event=stop_event)
+
+
+HISTORY_ADVICE = ("Files only older points hold come back only if upstream still serves them. A point that can't be "
+                  "made whole can be deleted: mmw history delete REPO DATE.")
+
+
+def print_history_advice(results) -> None:
+    if any(r.mirror_name == HISTORY and not r.complete for r in results):
+        eprint(HISTORY_ADVICE)
 
 
 def damaged_blobs(results: list[VerifyResult]) -> set[str]:
@@ -159,9 +176,13 @@ def run(cfg_dir: Path = Path("."), network: str | None = None, stat_blobs: bool 
             return 1
         print(f"Dropped {count:,} damaged blob(s) ({fmt_size(size)}) — "
               "run `mmw sync` to download them again.")
+        print_history_advice(results)
     elif damaged:
         eprint(f"{len(damaged):,} damaged blob(s) — `mmw verify --repair` drops them so "
                "the next `mmw sync` downloads them again.")
+        print_history_advice(results)
+    elif any(r.mirror_name == HISTORY and not r.complete for r in results):
+        print_history_advice(results)
 
     # A completeness problem is an exit-1 condition — same rule
     # `mmw sync --quiet` documents: a cron job that silently reported nothing
@@ -174,10 +195,11 @@ def verify_points(pool, repos=None):
     """Check every held APT point, including retained pre-upgrade points."""
     from mmw.core.point_check import PointProblem, check_suite
     from mmw.core.points import _reader
+    from mmw.core.signatures import problem
     from mmw.site.versionref import day
     with pool._read() as conn:
         ids = [r[0] for r in conn.execute('SELECT id FROM points WHERE held = 1')]
-    problems = []
+    problems, unsigned = [], pool.point_signatures()
     for point in pool.points_of(ids).values():
         track = pool.track_of_point(point.id)
         if repos is not None and track.repo not in repos:
@@ -186,6 +208,8 @@ def verify_points(pool, repos=None):
             continue
         files = pool.point_files(point.id)
         found = check_suite(files, track.name, _reader(pool, files))
+        if point.id in unsigned:
+            found.append(problem(unsigned[point.id]))
         if found:
             problems.append(PointProblem(track.repo, track.suite or track.name.rsplit('/', 1)[-1],
                                          day(point.date), found))

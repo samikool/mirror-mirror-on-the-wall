@@ -145,7 +145,7 @@ def run(cfg_dir: Path = Path("."), network: str | None = None, dry_run: bool = F
         # from cron. Skipped on a dry run: generating real key material is
         # exactly the kind of write a dry run promises not to make.
         if net.certs and not dry_run and collect_hostnames(net, cfg):
-            generate_for(net, cfg)
+            ok = bool(generate_for(net, cfg)) and ok
 
         sizes = (f" ({fmt_size(result.linked_bytes)} of {fmt_size(result.total_bytes)}; "
                  f"each file counted once)" if dry_run else "")

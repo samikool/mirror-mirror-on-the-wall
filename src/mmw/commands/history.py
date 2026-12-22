@@ -10,7 +10,7 @@ class HistoryRow:
     """One point, as both sides' history tables and `mmw history` show it.
 
     `marks` ⊆ {current, published:ROOT, sent:NETWORK, unsent:NETWORK, drops,
-    labelled, inconsistent}. `size`: the point's distinct files; `frees`:
+    labelled, inconsistent, unverified}. `size`: the point's distinct files; `frees`:
     what deleting it alone frees (0 for a stub)."""
     repo: str
     suite: str
@@ -89,6 +89,7 @@ def prepare(cfg, *, network=None, repos=None, since=None):
     with Pool(cfg.settings.mirror_dir, read_only=True) as pool:
         published = _published(pool)
         labels = pool.point_labels()
+        unverified = pool.point_signatures()
         drops = set(retention_plan(pool, cfg.networks, cfg=cfg))
         owned = {p.id: pool.track_of_point(p.id).repo for p in pool.repository_points()}
         sent = {n.name: (pool.sent_point_ids(n.name), pool.sent_dates_by_track(n.name),
@@ -141,6 +142,8 @@ def prepare(cfg, *, network=None, repos=None, since=None):
                     marks.append('drops')
                 if not _consistent(pool, point, track):
                     marks.append('inconsistent')
+                if point.id in unverified:
+                    marks.append('unverified')
                 suite, alias = suite_names(track.name, track.suite, track.codename)
                 rows.append(HistoryRow(repo, suite, date, point.ident,
                                        point.held, sizes.get(point.id, 0),
@@ -166,6 +169,7 @@ def mark_text(mark: str, row: HistoryRow | None = None, *, short: bool = False) 
             'unsent': f'not yet sent to {arg}',
             'drops': 'pruned next' + (f' (frees {fmt_size(row.frees)})' if row and row.frees else ''),
             'labelled': f'labelled {row.label}' if row and row.label else 'labelled',
+            'unverified': "signature doesn't verify" + ('' if short else ' — see mmw verify --points'),
             'inconsistent': 'inconsistent — see mmw verify --points'}.get(kind, mark)
 
 

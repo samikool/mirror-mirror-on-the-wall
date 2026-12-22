@@ -15,12 +15,12 @@ import lzma
 import os
 import posixpath
 import shutil
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from mmw.core.apt_index import apt_reads_index, release_body
+from mmw.core.signatures import check_release, keyring_from  # noqa: F401 — keyring_from is this module's API too
 from mmw.site.db import STARTED
 from mmw.site.store import ChecksumMismatch
 from mmw.site.tracks import _fields, release_date, release_ident
@@ -146,46 +146,11 @@ class TreeCheck:
     signed_by: dict[str, str] = field(default_factory=dict)         # track dir → "uid (fingerprint)" that verified it
 
 
-def keyring_from(keys: list[bytes], into: Path) -> Path:
-    """One keyring gpgv reads, from armoured or binary public keys."""
-    from mmw.core.keys import dearmor, looks_armoured
-    into = Path(into)
-    into.parent.mkdir(parents=True, exist_ok=True)
-    into.write_bytes(b"".join(dearmor(k.decode("ascii", "replace")) if looks_armoured(k) else k for k in keys))
-    return into
-
-
-def _gpgv(keyring: Path, *files: Path) -> tuple[str, str | None]:
-    """(verdict, the key that signed it — "uid (fingerprint)" — when verified)."""
-    if shutil.which("gpgv") is None:
-        return "not checked (gpgv is not installed)", None
-    run = subprocess.run(["gpgv", "--status-fd", "1", "--keyring", str(keyring), *map(str, files)],
-                         capture_output=True, timeout=120)
-    if run.returncode == 0:
-        # Each good signature: GOODSIG's uid, then VALIDSIG's primary-key fingerprint (its last field).
-        uids, fprs = [], []
-        for ln in run.stdout.decode(errors="replace").splitlines():
-            parts = ln.split(" ", 3)
-            if parts[:2] == ["[GNUPG:]", "GOODSIG"] and len(parts) == 4:
-                uids.append(parts[3])
-            elif parts[:2] == ["[GNUPG:]", "VALIDSIG"]:
-                fields = ln.split()
-                fprs.append(fields[-1] if len(fields) >= 12 else fields[2] if len(fields) > 2 else "")
-        who = "; ".join(" ".join(x for x in (u, f"({f})" if f else None) if x)
-                        for u, f in zip(uids, fprs + [""] * (len(uids) - len(fprs)))) or None
-        return "verified", who
-    lines = [ln for ln in run.stderr.decode(errors="replace").splitlines() if ln.strip()]
-    return "bad: " + (lines[-1].removeprefix("gpgv: ") if lines else f"gpgv exit {run.returncode}"), None
-
-
 def _signature_and_signer(d: Path, keyring: Path | None) -> tuple[str, str | None]:
     if keyring is None:
         return "not checked", None
-    if (d / "InRelease").is_file():
-        return _gpgv(keyring, d / "InRelease")
-    if (d / "Release.gpg").is_file() and (d / "Release").is_file():
-        return _gpgv(keyring, d / "Release.gpg", d / "Release")
-    return "not checked (unsigned)", None
+    names = ("InRelease",) if (d / "InRelease").is_file() else ("Release", "Release.gpg")
+    return check_release({n: (d / n).read_bytes() for n in names if (d / n).is_file()}, keyring)
 
 
 def _signature(d: Path, keyring: Path | None) -> str:

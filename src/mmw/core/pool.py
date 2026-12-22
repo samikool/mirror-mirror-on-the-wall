@@ -233,6 +233,9 @@ CREATE TABLE IF NOT EXISTS published_points (
 -- A point's name (`mmw history label`): protected from pruning and carried
 -- to far sides. NULL: cleared — kept so the clear travels too.
 CREATE TABLE IF NOT EXISTS point_labels (point INTEGER PRIMARY KEY, label TEXT);
+-- What gpgv said of a point's Release when it was recorded, when it didn't
+-- verify (`core/signatures.py`): "bad: why". No row: verified, or not checked.
+CREATE TABLE IF NOT EXISTS point_signatures (point INTEGER PRIMARY KEY, verdict TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS history_upgrades (name TEXT PRIMARY KEY);
 
 -- A network whose far side may sit at a snapshot force-deleted here: the
@@ -2791,6 +2794,40 @@ class Pool:
                 return {}
         return {p: label for p, label in rows if cleared or label is not None}
 
+    def set_point_signature(self, point_id: int, verdict: str | None) -> None:
+        """Mark a point whose Release doesn't verify, or (None) clear it."""
+        with self._lock:
+            if verdict is None:
+                self._conn.execute('DELETE FROM point_signatures WHERE point = ?', (point_id,))
+            else:
+                self._conn.execute('INSERT OR REPLACE INTO point_signatures VALUES (?, ?)', (point_id, verdict))
+            self._conn.commit()
+
+    def point_signatures(self) -> dict[int, str]:
+        """Point → why its Release's signature doesn't verify."""
+        with self._read() as c:
+            try:
+                return dict(c.execute('SELECT point, verdict FROM point_signatures').fetchall())
+            except sqlite3.OperationalError:  # Read-only databases from before it.
+                return {}
+
+    def history_blobs(self, repos=None) -> list[tuple]:
+        """(repo, suite, date, path, blob path, size, checksum) of each file
+        only kept points hold: no live ref wants it, so nothing that walks the
+        refs ever looks at it. One row per file, its blob path and size None
+        when the pool has no such file any more; `repos` limits whose."""
+        sql = (
+            "SELECT t.repo, coalesce(nullif(t.name, ''), 'files'), max(p.date), s.path, k.filename, k.size, "
+            "b.checksum FROM point_files f JOIN points p ON p.id = f.point AND p.held = 1 "
+            "JOIN tracks t ON t.id = p.track JOIN snapshot_paths s ON s.id = f.path "
+            "JOIN snapshot_blobs b ON b.id = f.blob LEFT JOIN packages k ON k.checksum = b.checksum "
+            "WHERE NOT EXISTS (SELECT 1 FROM refs r WHERE r.checksum = b.checksum) GROUP BY b.checksum")
+        with self._read() as c:
+            rows = c.execute(sql).fetchall()
+        blob = self._blob_strs()
+        return [(repo, track.rsplit('/', 1)[-1], date, path, blob(cs, fn) if fn is not None else None, size, cs)
+                for repo, track, date, path, fn, size, cs in rows if repos is None or repo in repos]
+
     def published(self, network: str) -> list[PublishedInfo]:
         """Every destination this network was published to, newest first."""
         with self._read() as c:
@@ -2865,7 +2902,7 @@ class Pool:
                                               stop_event=stop_event, progress=progress)
 
     def _orphans_sql(self, ref_filter: str = "1",
-                     columns: str = "checksum, pool_path, size", *, released: bool = False) -> str:
+                     columns: str = "checksum, filename, size", *, released: bool = False) -> str:
         """Packages no ref passing `ref_filter` wants and no snapshot holds —
         the one definition of an orphan, shared by the prune and its preview."""
         # Only a complete snapshot holds: a history-only one's files may go.
@@ -3025,8 +3062,9 @@ class Pool:
         # rows both — for the next prune. A blob already gone counts as
         # removed: its row is what is left to drop.
         with disk_io.DiskJob("prune", stop_event=stop_event) as job:
-            for (checksum, _pool_path, size), result in job.meta_map(
-                    lambda row: disk_io.ops.remove(row[1]), orphans):
+            blob = self._blob_strs()        # where it is now, not where the row says it was added
+            for (checksum, _filename, size), result in job.meta_map(
+                    lambda row: disk_io.ops.remove(blob(row[0], row[1])), orphans):
                 if isinstance(result, Exception):
                     continue
                 removed += 1
@@ -3074,10 +3112,10 @@ class Pool:
                 for i in range(0, len(checksums), _CHUNK):
                     chunk = checksums[i:i + _CHUNK]
                     rows += self._conn.execute(
-                        f"SELECT checksum, pool_path, size FROM packages "
+                        f"SELECT checksum, filename, size FROM packages "
                         f"WHERE checksum IN ({','.join('?' * len(chunk))})", chunk).fetchall()
             with disk_io.DiskJob("repair") as job:
-                for _path, result in job.remove(Path(r[1]) for r in rows):
+                for _path, result in job.remove(self.blob_path(r[0], r[1]) for r in rows):
                     if isinstance(result, Exception):
                         raise result        # a blob that will not go keeps its row
             with self._lock:

@@ -496,6 +496,14 @@ def _pool_verified(pkg: PackageInfo, pool: Pool, tmp: Path, checksum: str,
     if pkg.checksum_known and checksum != pkg.checksum:
         disk_io.ops.unlink(tmp, missing_ok=True)   # a resumed partial may be the culprit
         return DownloadResult(status=Status.FAILED, path=tmp, error="checksum mismatch")
+    if pkg.digest is not None and not pkg.checksum_known:
+        algorithm, expected = pkg.digest
+        other = hashlib.new(algorithm)
+        for block in disk_io.ops.iter_chunks(tmp):
+            other.update(block)
+        if other.hexdigest() != expected.lower():
+            disk_io.ops.unlink(tmp, missing_ok=True)
+            return DownloadResult(status=Status.FAILED, path=tmp, error=f"checksum mismatch ({algorithm})")
     pool_path = pool.add(tmp, checksum, pkg.checksum_type, pkg.filename, size,
                          source_url=pkg.url if not pkg.checksum_known else "")
     return DownloadResult(status=Status.DOWNLOADED, path=pool_path,
@@ -542,7 +550,8 @@ def lookup_packages(
     pooled = pool.batch_contains([p.checksum for p in packages if p.checksum_known and p.checksum])
     unknown = [p for p in packages if not p.checksum_known]
     sources = pool.download_checksums([(p.url, p.checksum_type) for p in unknown]) if unknown else {}
-    fallback_paths = {p.repo_path for p in unknown if (p.url, p.checksum_type.lower()) not in sources}
+    # (A path's old file proves nothing about a digest given now.)
+    fallback_paths = {p.repo_path for p in unknown if p.digest is None and (p.url, p.checksum_type.lower()) not in sources}
     legacy = {}
     if fallback_paths and allow_legacy:
         refs = {path: cs for path, cs in pool.ref_map(mirror_name).items() if path in fallback_paths}

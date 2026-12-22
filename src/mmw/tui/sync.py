@@ -968,7 +968,9 @@ class SyncView(Vertical):
         finally:
             self._recording = False
         if notice:
-            self.app.call_from_thread(self.notify, notice, title="Points")
+            self.app.call_from_thread(self.notify, notice, title="Points",
+                                      severity="warning" if "⚠" in notice else "information",
+                                      timeout=30 if "⚠" in notice else None)
 
     def _finish_ticking(self) -> None:
         """Nothing moves once every card is done, so the 60 Hz tick stops —

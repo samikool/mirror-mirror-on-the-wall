@@ -380,7 +380,8 @@ def slice_files(pool, point_id: int, units: list[tuple[str, dict[str, str]]], *,
                     _blob_reader(pool), groups.values())
 
 
-def record_repository(pool, repo, units, mirror_dir, stamp, *, refs=None, complete_suites=None, say=None):
+def record_repository(pool, repo, units, mirror_dir, stamp, *, refs=None, complete_suites=None, say=None,
+                      failed=None):
     """Freeze an accumulated suite state, preserving each unit's own metadata."""
     from dataclasses import replace
     from mmw.core.points import split_repo, _reader
@@ -448,6 +449,8 @@ def record_repository(pool, repo, units, mirror_dir, stamp, *, refs=None, comple
                                for p, (cs, k, h) in raw.items()), read_blob, [raw for _, raw in memberships])
         problems = check_suite(projection, draft.track, _reader(pool, projection))
         if problems:
+            if failed is not None:
+                failed.append(f'{repo}: {draft.fields.get("Suite") or draft.track}')
             if say is not None:
                 warned = set()
                 for unit, raw, drafts in members:

@@ -310,3 +310,11 @@ def test_a_provider_clash_is_one_line_on_stderr_not_a_traceback(tmp_path, capsys
     f.write_text("deb https://vendor.test/repo noble main\n")
     assert add_cmd.run(file=f, cfg_dir=tmp_path) == 1
     assert "Nothing written" in capsys.readouterr().err
+
+
+def test_a_file_that_is_no_key_is_counted_missing_not_a_crash(tmp_path):
+    from mmw.commands.add import attach_keys
+    from mmw.core.config import SourceConfig
+    (tmp_path / "a.gpg").write_bytes(b"<html>")
+    s = SourceConfig(url="https://h/r", suites=["x"], components=["main"], gpg_key_name="a.gpg")
+    assert attach_keys([s], tmp_path) == (0, 1)

@@ -109,14 +109,14 @@ def problem(verdict: str) -> str:
 def source_keys(source, unit, mirror_dir: Path) -> list[bytes] | None:
     """The keys a source says sign it, or None when it names none. One that
     couldn't be fetched is an empty list: named, not here."""
-    from mmw.core.keys import KEYS_DIR, _stem_for
+    from mmw.core.keys import KEYS_DIR, url_key_stem
     from mmw.core.upstream import repository_name
     if getattr(source, "gpg_key", None):
         return [source.gpg_key.encode()]
     url = getattr(source, "gpg_key_url", None)
     if not url:
         return None
-    path = Path(mirror_dir) / KEYS_DIR / (unit.label or repository_name(unit)) / f"{_stem_for(url)}.asc"
+    path = Path(mirror_dir) / KEYS_DIR / (unit.label or repository_name(unit)) / f"{url_key_stem(url)}.asc"
     return [disk_io.ops.read_bytes(path)] if disk_io.ops.exists(path) else []
 
 
@@ -125,14 +125,17 @@ def judge(files: dict[str, bytes], keys: list[bytes] | None) -> str:
     (None) the distributions'. Without a key of its own, a signer nobody here
     knows is "not checked"; with one, so is nothing: unsigned is bad too."""
     if keys == []:
-        return "not checked (its key couldn't be fetched)"
+        return "not checked (its key isn't here)"
     named = keys is not None
     if not named:
         keys = [disk_io.ops.read_bytes(p) for p in DISTRO_KEYRINGS if disk_io.ops.exists(p)]
     if not keys:
         return "not checked (no key is set for it)"
-    with tempfile.TemporaryDirectory() as tmp:
-        verdict, _ = check_release(files, keyring_from(keys, Path(tmp) / "keys.gpg"))
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            verdict, _ = check_release(files, keyring_from(keys, Path(tmp) / "keys.gpg"))
+    except (OSError, ValueError, subprocess.SubprocessError) as e:      # a check that can't run decides nothing
+        return f"not checked ({e})"
     if named and verdict == UNSIGNED:
         return "bad: it isn't signed, though a key is set for it"
     if not named and verdict.endswith(_UNKNOWN):

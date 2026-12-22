@@ -26,7 +26,7 @@ from mmw.core.downloader import (
     lookup_packages,
 )
 from mmw.core import upstream
-from mmw.core.keys import KeySyncResult, sync_custom_key, write_key
+from mmw.core.keys import KeySyncResult, check_key, sync_custom_key, write_key
 from mmw.core.pool import Pool
 from mmw.core.item_progress import ItemInventory, ItemProgressSession, ItemResult, ItemTracker, item_id
 from mmw.core.download_coordinator import DownloadCoordinator
@@ -93,7 +93,7 @@ class KeySyncCoordinator:
     def sync_for(self, mirror: MirrorConfig) -> list[str]:
         """Blocking — run in an executor thread. Returns failure descriptions."""
         failures, raw = self._sync_key(mirror)
-        failures += self._sync_upstream(mirror, raw)
+        failures += self._sync_upstream(mirror, raw, key_failed=bool(failures))
         return failures
 
     def _sync_key(self, mirror: MirrorConfig) -> tuple[list[str], bytes | None]:
@@ -126,7 +126,7 @@ class KeySyncCoordinator:
         except Exception as e:
             return [f"{mirror.name} key: {e}"], None
 
-    def _sync_upstream(self, mirror: MirrorConfig, key_raw: bytes | None) -> list[str]:
+    def _sync_upstream(self, mirror: MirrorConfig, key_raw: bytes | None, *, key_failed: bool = False) -> list[str]:
         """upstream/{repository}/: the key URL and every extra file, as sent.
         Per repository (the derived source name), so a network gets exactly
         the files of the repositories it publishes. A failed fetch keeps the
@@ -138,9 +138,13 @@ class KeySyncCoordinator:
             return []
         failures: list[str] = []
         for u in dict.fromkeys(urls):
+            if u == url and key_failed and not getattr(mirror, "gpg_key", None):
+                continue                    # said already; the last good copy stays
             try:
                 raw = key_raw if (u == url and key_raw is not None) else \
                     upstream.fetch_bytes(u, _thread_client())
+                if u == url:
+                    check_key(raw)          # never a web page over the last good key
                 upstream.store(self._mirror_dir, group, u, raw)
             except Exception as e:
                 failures.append(f"{u}: {e}")

@@ -160,8 +160,12 @@ def _check_signatures(pool, cfg, repo, units, recorded, mirror_dir, say) -> None
             say(f"  ⚠ {what}: signature doesn't verify — {verdict.removeprefix('bad: ')}. Mirrored and marked; "
                 "check it before you publish or bundle it. If upstream changed its key, set the new one "
                 "(gpg_key_url, or Edit the source) and sync again.")
-        elif pid in new and verdict.startswith("not checked") and keys != []:
-            say(f"  {what}: signature {verdict} — gpg_key_url on the source sets one")
+        elif pid in new and verdict.startswith("not checked"):
+            if keys is None:
+                hint = " — gpg_key_url on the source sets one" if "no key is set" in verdict else ""
+                say(f"  {what}: signature {verdict}{hint}")
+            else:                                # a key is named, so someone counts on the check
+                say(f"  ⚠ {what}: signature {verdict}")
 
 
 def _without_older(pool, cfg, repo, recorded, say) -> list:
@@ -593,7 +597,10 @@ def record_points_after_sync(cfg: Config, mirror_dir: Path, synced_sources: set[
                 try:
                     recorded = record_repository(pool, repo, mine, mirror_dir, stamp, refs=None if view is pool else view, complete_suites=complete, say=say,
                                                  failed=failed)
-                    _check_signatures(pool, cfg, repo, mine, recorded, mirror_dir, say)
+                    try:
+                        _check_signatures(pool, cfg, repo, mine, recorded, mirror_dir, say)
+                    except Exception as e:  # noqa: BLE001 — what was synced is still published
+                        say(f"  ⚠ {repo}: signatures not checked: {e}")
                     set_current_repository_points(
                         pool, repo, _without_older(pool, cfg, repo, recorded, say), replace=False,
                         whole=recorded_whole(repo, mine, recorded))

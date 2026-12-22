@@ -113,7 +113,7 @@ class _FakeResponse:
     def iter_bytes(self):
         yield self.content
 
-    def __init__(self, content=b"key-bytes", status=200):
+    def __init__(self, content=b"\x99key-bytes", status=200):
         self.content = content
         self.status_code = status
 
@@ -123,7 +123,7 @@ class _FakeResponse:
 
 
 class _FakeClient:
-    def __init__(self, fail=False, content=b"key-bytes", status=200):
+    def __init__(self, fail=False, content=b"\x99key-bytes", status=200):
         self.fail = fail
         self.content = content
         self.status = status
@@ -169,8 +169,8 @@ def test_sync_custom_key_urls_with_the_same_basename_do_not_collide(tmp_path):
     """The exact case the verbatim-filename path lost: two repositories under
     one label whose key URLs both end in `/gpgkey`."""
     from mmw.core.keys import sync_custom_key
-    a = sync_custom_key("lbl", "https://vendor-a.example/gpgkey", tmp_path, _FakeClient(content=b"AAA"))
-    b = sync_custom_key("lbl", "https://vendor-b.example/gpgkey", tmp_path, _FakeClient(content=b"BBB"))
+    a = sync_custom_key("lbl", "https://vendor-a.example/gpgkey", tmp_path, _FakeClient(content=b"\x99AAA"))
+    b = sync_custom_key("lbl", "https://vendor-b.example/gpgkey", tmp_path, _FakeClient(content=b"\x99BBB"))
     assert a.ok and b.ok
     assert b.fetched == 2, "the second key must not be skipped as already present"
     keys = sorted(p.name for p in a.dest_dir.iterdir() if p.suffix == ".asc")

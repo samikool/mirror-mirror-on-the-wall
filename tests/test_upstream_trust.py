@@ -231,3 +231,105 @@ def test_a_certificate_that_could_not_be_made_fails_the_publish(make, monkeypatc
         raise OSError("disk full")
     monkeypatch.setattr(certs, "generate_certs", broken)
     assert publish.run(m.tmp) == 1
+
+
+def _key_at(m, name, body):
+    """The source's key comes from a URL, whose file is `name` holding `body`."""
+    m.up.root.joinpath(name).write_bytes(body if isinstance(body, bytes) else body.encode())
+    url = f"{m.up.url.removesuffix('/ubuntu')}/{name}"
+    _set(m, gpg_key=None, gpg_key_name=None, gpg_key_url=url)
+
+
+def _set(m, **options):
+    m.src = m.src.model_copy(update=options)
+    m.cfg = m.cfg.model_copy(update={"sources": [m.src]})
+    config.save(m.cfg, m.tmp)
+
+
+def _keys(m, name):
+    return [p.read_bytes() for p in (m.cfg.settings.mirror_dir / "keys").rglob(name)]
+
+
+@pytest.mark.parametrize("name,stem", [("llvm-snapshot.gpg.key", "llvm-snapshot"), ("postgresql.org.asc", "postgresql.org"),
+                                       ("release-2.0.key", "release-2.0"), ("vendor.asc", "vendor")])
+def test_a_fetched_key_is_checked_whatever_its_file_is_called(make, capsys, name, stem):
+    m = make()
+    _key_at(m, name, m.up.key_armor)
+    assert m.sync() == 0
+    assert len(_keys(m, f"{stem}.gpg")) == 1
+    assert "signature" not in "".join(capsys.readouterr())
+    m.publish("6.6", signer="mallory")
+    assert m.sync() == 0
+    assert "signature doesn't verify" in capsys.readouterr().err
+    assert any("unverified" in marks for marks in m.marks())
+
+
+def test_a_named_key_that_is_not_here_is_said(make, capsys):
+    m = make()
+    _set(m, gpg_key=None, gpg_key_url=f"{m.up.url}/gone.asc")
+    assert m.sync() == 1
+    assert "signature not checked (its key isn't here)" in capsys.readouterr().err
+
+
+def test_every_key_of_a_file_is_used_and_shipped(make, capsys):
+    from mmw.core.keys import dearmor
+    m = make()
+    m.up.keyring.generate("next")
+    second = m.up.keyring.public_armor("next")
+    _key_at(m, "two.asc", m.up.key_armor.rstrip() + "\n" + second)
+    m.publish("2", signer="next")
+    assert m.sync() == 0
+    assert "signature" not in "".join(capsys.readouterr())
+    assert _keys(m, "two.gpg") == [dearmor(m.up.key_armor) + dearmor(second)]
+
+
+def test_a_check_that_cannot_run_never_holds_back_a_sync(make, monkeypatch, capsys):
+    m = make()
+    assert m.sync() == 0
+    broken = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nAAAA!!\n-----END PGP PUBLIC KEY BLOCK-----\n"
+    _set(m, gpg_key=broken)
+    m.publish("2")
+    assert m.sync() == 1                                    # the key itself is reported
+    assert m.current() == ["alpha_2_amd64.deb"]
+    assert "signature not checked (armoured key is not valid base64" in capsys.readouterr().err
+
+    def hangs(*_a, **_kw):
+        import subprocess
+        raise subprocess.TimeoutExpired("gpgv", 120)
+    _set(m, gpg_key=m.up.key_armor)
+    m.publish("3", date="Sat, 23 Apr 2022 10:00:00 UTC")
+    monkeypatch.setattr(signatures, "gpgv", hangs)
+    assert m.sync() == 0
+    assert m.current() == ["alpha_3_amd64.deb"]
+    assert "timed out" in capsys.readouterr().err
+
+
+def test_a_web_page_is_no_key_and_never_replaces_one(make, capsys):
+    m = make()
+    _key_at(m, "vendor.asc", m.up.key_armor)
+    assert m.sync() == 0
+    _key_at(m, "vendor.asc", "<html>please log in</html>")
+    assert m.sync() == 1
+    assert "not an OpenPGP public key" in "".join(capsys.readouterr())
+    assert _keys(m, "vendor.asc") == [m.up.key_armor.encode()]
+    [kept] = (m.cfg.settings.mirror_dir / "upstream").rglob("vendor.asc")
+    assert kept.read_bytes() == m.up.key_armor.encode()
+
+
+def test_a_plus_in_a_file_name_is_quoted_as_apt_does(make, monkeypatch):
+    real = apt_upstream._Quiet.translate_path               # S3 reads a raw + as a space
+    monkeypatch.setattr(apt_upstream._Quiet, "translate_path", lambda self, p: real(self, p.replace("+", "%20")))
+    m = make()
+    m.publish("2+ds1")
+    assert m.sync() == 0
+    assert m.current() == ["alpha_2+ds1_amd64.deb"]
+
+
+def test_urls_quote_what_a_name_can_hold():
+    from mmw.providers.apt import _parse_packages, _parse_packages_flat
+    text = "Package: a\nFilename: ./pool/a++_1%3a2#x?y z~1.deb\nSHA256: 00\n"
+    [flat] = _parse_packages_flat(text, "https://h/r/")
+    assert flat.url == "https://h/r/pool/a%2B%2B_1%253a2%23x%3Fy%20z~1.deb"
+    assert flat.repo_path == "pool/a++_1%3a2#x?y z~1.deb"
+    [md5] = _parse_packages("Package: a\nFilename: a+b.deb\nMD5sum: 11\n", "https://h/r")
+    assert md5.url == "https://h/r/a%2Bb.deb#md5=11"

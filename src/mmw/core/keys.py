@@ -106,17 +106,24 @@ def dearmor(armour: str) -> bytes:
     can refetch. Header, footer, strict base64 and (when present) the CRC-24
     are all checked here instead.
 
-    Lossless in both directions: `dearmor(enarmor(x)) == x`.
+    A file may hold several blocks (a vendor's old key and its next one):
+    every key is decoded, in order. Lossless in both directions:
+    `dearmor(enarmor(x)) == x`.
     """
-    lines = armour.splitlines()
-    start = next((i for i, ln in enumerate(lines) if ln.strip() == _ARMOUR_HEADER), None)
-    end = next((i for i, ln in enumerate(lines)
-                if i > (start if start is not None else -1)
-                and ln.strip() == _ARMOUR_FOOTER), None)
-    if start is None or end is None:
+    lines = [ln.strip() for ln in armour.splitlines()]
+    decoded, i = [], 0
+    while _ARMOUR_HEADER in lines[i:]:
+        start = lines.index(_ARMOUR_HEADER, i)
+        if _ARMOUR_FOOTER not in lines[start:]:
+            raise ValueError("armoured key is cut short (no END line)")
+        i = lines.index(_ARMOUR_FOOTER, start)
+        decoded.append(_dearmor_block(lines[start + 1:i]))
+    if not decoded:
         raise ValueError("not an OpenPGP public key block (no BEGIN/END armour)")
+    return b"".join(decoded)
 
-    body = lines[start + 1:end]
+
+def _dearmor_block(body: list[str]) -> bytes:
     i = 0
     # Optional armour headers ("Version: GnuPG v1"), ended by a blank line.
     while i < len(body) and body[i].strip() and ":" in body[i]:
@@ -156,12 +163,40 @@ def dearmor(armour: str) -> bytes:
 
 
 def looks_armoured(data: bytes) -> bool:
-    return _ARMOUR_HEADER.encode() in data[:200]
+    return _ARMOUR_HEADER.encode() in data
 
 
 def _armour_bytes(raw: bytes) -> str:
-    """Whichever encoding these bytes are in, return them armoured."""
-    return raw.decode("utf-8", errors="replace") if looks_armoured(raw) else enarmor(raw)
+    """Whichever encoding these bytes are in, return them armoured. Bytes that
+    are neither (a login page, a keybox) raise `ValueError`."""
+    if looks_armoured(raw):
+        return raw.decode("utf-8", errors="replace")
+    if not _starts_with_public_key(raw):
+        raise ValueError("not an OpenPGP public key")
+    return enarmor(raw)
+
+
+def _starts_with_public_key(raw: bytes) -> bool:
+    """Whether the first OpenPGP packet is a public key (tag 6), its tag
+    written the old way or the new."""
+    return bool(raw) and (raw[0] == 0xC6 or raw[0] & 0xFC == 0x98)
+
+
+def check_key(raw: bytes) -> None:
+    """Raise `ValueError` unless these bytes are a public key, in either encoding."""
+    dearmor(_armour_bytes(raw))
+
+
+def key_stem(name: str) -> str:
+    """The name a key's files are written under, less a key file's extension.
+    Any other dot is part of the name: `release-2.0` and `release-2.1` are two."""
+    stem, dot, ext = name.rpartition(".")
+    return stem if dot and stem and ext.lower() in ("gpg", "asc", "key", "pub", "pgp") else name
+
+
+def url_key_stem(key_url: str) -> str:
+    """What sync writes the key fetched from `key_url` as."""
+    return key_stem(_stem_for(key_url))
 
 
 def read_key(path: Path) -> str:
@@ -223,7 +258,7 @@ def write_key(mirror_name: str, armour: str, mirror_dir: Path,
     disk_io.ops.mkdir(dest_dir, parents=True, exist_ok=True)
     result = KeySyncResult(dest_dir=dest_dir)
 
-    stem = (stem or mirror_name).rsplit(".", 1)[0]
+    stem = key_stem(stem or mirror_name)
     body = armour if armour.endswith("\n") else armour + "\n"
     try:
         binary = dearmor(body)
@@ -280,7 +315,7 @@ def sync_custom_key(mirror_name: str, key_url: str, mirror_dir: Path,
     returned "skipped" whenever the destination existed, so a rotated upstream
     key was never refetched.
     """
-    stem = stem or _stem_for(key_url)
+    stem = stem or url_key_stem(key_url)
     try:
         raw = fetch_key_bytes(key_url, client)
         armour = _armour_bytes(raw)

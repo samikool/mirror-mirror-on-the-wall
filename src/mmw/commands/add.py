@@ -88,7 +88,7 @@ def attach_keys(sources: list[config.SourceConfig], keys_dir: Path) -> tuple[int
         try:
             s.gpg_key = keys.read_key(path)
             matched += 1
-        except OSError:
+        except (OSError, ValueError):               # unreadable, or not a key
             missing += 1
     return matched, missing
 

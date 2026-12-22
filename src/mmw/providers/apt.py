@@ -2,6 +2,7 @@ import hashlib
 import re
 from dataclasses import replace
 from pathlib import PurePosixPath
+from urllib.parse import quote
 
 import httpx
 
@@ -32,6 +33,13 @@ def _parse_release_files(text: str) -> list[tuple[str, str, int]]:
     return results
 
 
+def _url_of(base_url: str, path: str) -> str:
+    """The URL of a file an index names, quoted as apt quotes it: S3 reads a
+    raw `+` as a space, and `%`, `#` or `?` in a name would mean something else."""
+    return f"{base_url.rstrip('/')}/{quote(path, safe=_URL_SAFE)}"
+
+
+_URL_SAFE = "/~:@!$&'()*,;="
 _DIGESTS = (("SHA512", "sha512"), ("SHA1", "sha1"), ("MD5sum", "md5"))
 
 
@@ -40,7 +48,7 @@ def _package(name: str, base_url: str, path: str, size: str, sha256: str, digest
     checked by the strongest hash it does give (`digests`: (algorithm, hex)):
     dropping it here would leave the index naming a file nobody has."""
     digest = None if sha256 else next(((a, d) for a, d in digests if d), None)
-    url = base_url.rstrip("/") + "/" + path
+    url = _url_of(base_url, path)
     if digest:
         url += f"#{digest[0]}={digest[1]}"         # never sent; a new digest at one path is a new file
     return PackageInfo(name=name, url=url, checksum=sha256, checksum_type="sha256", size=int(size or 0),
@@ -166,7 +174,7 @@ def _parse_packages_flat(text: str, base_url: str) -> list[PackageInfo]:
             path = path[2:]
         if path:
             packages.append(replace(p, repo_path=path, filename=PurePosixPath(path).name,
-                                    url=f"{base_url.rstrip('/')}/{path}" + (f"#{fragment}" if fragment else "")))
+                                    url=_url_of(base_url, path) + (f"#{fragment}" if fragment else "")))
     return packages
 
 
@@ -716,11 +724,11 @@ class AptProvider(_AptCommon):
                 if not _wanted_index_file(path, component, other_arches, include_sources):
                     continue
                 sha256 = release_checksums.get(path)
-                canonical_url = f"{dist_base}/{path}"
+                canonical_url = _url_of(dist_base, path)
                 # Fetch via by-hash so CDN propagation lag can't cause a mismatch.
                 # by-hash dir sits alongside the file: parent/by-hash/SHA256/<hash>
                 file_parent = PurePosixPath(path).parent
-                hash_base = f"{dist_base}/{file_parent}" if str(file_parent) != "." else dist_base
+                hash_base = _url_of(dist_base, str(file_parent)) if str(file_parent) != "." else dist_base
                 by_hash_url = f"{hash_base}/by-hash/SHA256/{sha256}"
                 files.append(MetadataFile(
                     url=by_hash_url,

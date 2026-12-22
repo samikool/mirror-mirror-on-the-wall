@@ -346,8 +346,10 @@ class TreeSink:
                 if self._progress:
                     self._progress(rel, "pruned")
         bh_pruned = 0
+        indexed = _indexed_dirs(keep) | {_by_hash_of(d) for d in self._bh_dirs}
         for bh_dir in bh_dirs:
-            bh_pruned += _prune_by_hash_dir(bh_dir, live_checksums, self.job)
+            bh_pruned += _prune_by_hash_dir(bh_dir, live_checksums, self.job,
+                                            dropped=_by_hash_of(bh_dir.relative_to(self.root).as_posix()) not in indexed)
         _rmdir_empty(seen_dirs, keep_root=dst_root)
         # Cumulative totals across every group a shared sink processes — handy
         # for a caller tracking overall progress — are kept separately from
@@ -371,6 +373,7 @@ class TreeSink:
         pruned = pruned_bytes = 0
         bh_dirs: set[Path] = set()
         emptied: set[Path] = set()
+        indexed = _indexed_dirs(keep) | {_by_hash_of(d) for d in self._bh_dirs}
         records = self._prev_sorted
         start = bisect.bisect_left(records, prefix)
         stale: list[str] = []
@@ -382,7 +385,8 @@ class TreeSink:
                 continue
             if "/by-hash/" in f"/{rel}":
                 bh_dirs.add((self.root / rel).parent)
-                continue
+                if _by_hash_of(rel) in indexed:
+                    continue                # else its suite or component is gone, and so is this
             stale.append(rel)
         done = 0
         for rel, size in self.job.meta_map(lambda r: disk_io.ops.remove(self.root / r), stale):
@@ -405,7 +409,8 @@ class TreeSink:
         for rel_dir in self._bh_dirs:
             if (rel_dir + "/").startswith(prefix) and not (skip and (rel_dir + "/").startswith(skip)):
                 bh_dirs.add(self.root / rel_dir)
-        bh_pruned = sum(_prune_by_hash_dir(d, live_checksums, self.job)
+        bh_pruned = sum(_prune_by_hash_dir(d, live_checksums, self.job,
+                                           dropped=_by_hash_of(d.relative_to(self.root).as_posix()) not in indexed)
                         for d in bh_dirs if disk_io.ops.is_dir(d))
         stop = self.root / base if base else self.root
         for d in sorted(emptied, key=lambda p: len(p.parts), reverse=True):
@@ -529,20 +534,33 @@ def _rmdir_empty(dirs: list[Path], keep_root: Path) -> int:
     return removed
 
 
-def _prune_by_hash_dir(bh_dir: Path, live_checksums: set[str], job: "disk_io.DiskJob") -> int:
+def _by_hash_of(rel: str) -> str:
+    """The directory whose indexes a by-hash path holds copies of."""
+    return f"/{rel}/".partition("/by-hash/")[0].strip("/")
+
+
+def _indexed_dirs(keep) -> set[str]:
+    """The directories `keep` still has a file in, by-hash copies counting for theirs."""
+    return {_by_hash_of(rel) if "/by-hash/" in f"/{rel}" else rel.rpartition("/")[0] for rel in keep}
+
+
+def _prune_by_hash_dir(bh_dir: Path, live_checksums: set[str], job: "disk_io.DiskJob", *,
+                       dropped: bool = False) -> int:
     """Retire stale by-hash generations, keeping the newest few for in-flight
     clients. An entry's name IS its checksum, so staleness is exact: not in
     the current refs set. (nlink can't be used here — the pool keeps old
-    blobs' link counts above 1.) One listing; the stats and unlinks go
+    blobs' link counts above 1.) `dropped`: the directory it belongs to is
+    published no more, so nothing in it is kept, whatever else still has the
+    same content. One listing; the stats and unlinks go
     through `job`'s lanes."""
     try:
-        names = [e for e in disk_io.ops.iterdir(bh_dir) if e.name not in live_checksums]
+        names = [e for e in disk_io.ops.iterdir(bh_dir) if dropped or e.name not in live_checksums]
     except OSError:
         return 0
     stale = [(st.st_mtime, e) for e, st in job.stat(names)
              if isinstance(st, os.stat_result) and S_ISREG(st.st_mode)]
     stale.sort(reverse=True)
-    return sum(1 for _e, size in job.remove([e for _, e in stale[_BY_HASH_KEEP_STALE:]])
+    return sum(1 for _e, size in job.remove([e for _, e in stale[0 if dropped else _BY_HASH_KEEP_STALE:]])
                if isinstance(size, int))
 
 

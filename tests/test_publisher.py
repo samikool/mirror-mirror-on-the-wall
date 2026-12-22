@@ -205,6 +205,28 @@ def test_prune_scan_keeps_by_hash_entries(tmp_path, pool):
     assert bh.exists()  # current generation survives the prune walk
 
 
+@pytest.mark.parametrize("recorded", [False, True])
+def test_a_dropped_suite_leaves_nothing_behind(tmp_path, pool, recorded):
+    """Its by-hash copies go too — even one a published suite has the same content as."""
+    same = _seed(pool, b"empty index", "Packages.gz")
+    units = []
+    for suite in ("bookworm", "sid"):
+        units.append(_mirror("https://deb.example.com/debian/", name=suite, provider="apt",
+                             suite=suite, component="main", arch="amd64"))
+        rel = _seed(pool, suite.encode(), "InRelease")
+        pool.reconcile_refs(suite, [(same, f"dists/{suite}/main/binary-amd64/Packages.gz", KIND_META),
+                                    (rel, f"dists/{suite}/InRelease", KIND_RELEASE)])
+    root = tmp_path / "pub"
+    first = TreeSink(root)
+    publish_group(units, first, pool)
+    dists = root / units[0].mirror_base / "dists"
+    assert (dists / "sid/main/binary-amd64/by-hash/SHA256" / same).exists()
+    sink = TreeSink(root, prev=dict(first.manifest_rows) if recorded else None)
+    publish_group(units[:1], sink, pool, prune=True)
+    assert [d.name for d in dists.iterdir()] == ["bookworm"]
+    assert (dists / "bookworm/main/binary-amd64/by-hash/SHA256" / same).exists()
+
+
 def test_link_rows_hands_a_sink_whole_runs_with_release_files_last():
     from mmw.core.publisher.links import _link_rows
     from mmw.core.publisher.results import MirrorPublishResult

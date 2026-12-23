@@ -240,7 +240,8 @@ class NetworksPage(Page):
         if edited is None:
             return
         try:
-            await self.app.save_config(lambda c: networks.replace_network(c, net.name, edited))
+            await self.app.save_config(lambda c: networks.replace_network(
+                config.as_seen(c, "networks", net), net.name, edited))
         except Exception as e:  # noqa: BLE001
             self.set_status(f"Not saved: {e}", "error")
             return

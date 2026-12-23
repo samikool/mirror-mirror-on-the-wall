@@ -119,7 +119,7 @@ def find_trees(path: Path, skip=()) -> list[FoundTree]:
                 found.append(FoundTree(d, True, [t]))
                 dirnames[:] = []
                 continue
-        dirnames[:] = sorted(n for n in dirnames if not (d / n).is_symlink())
+        dirnames[:] = sorted(n for n in dirnames if not (d / n).is_symlink() and not _mirror_made(d / n))
     return sorted(found, key=lambda t: str(t.path))
 
 
@@ -226,14 +226,44 @@ def _hash(path: Path) -> str:
 _HASHED: dict[tuple[int, int, int, int, int], str] = {}
 
 
-def _files(root: Path, *, skip_control=False) -> dict[str, os.stat_result]:
-    """Every regular file under `root` (no symlinks, none followed) → its stat."""
+def _mirror_made(d: Path) -> bool:
+    """A folder mmw made, never upstream's: a mirror's private `.mmw` (its
+    signing and TLS keys, its database) or a dated tree."""
+    from mmw.site.dated import MARKER
+    return d.name == ".mmw" or (d.name.startswith((".@", "@")) and (d / MARKER).is_file())
+
+
+def _root_made(root: Path) -> set[str]:
+    """What else mmw made in `root` when it is itself a mirror's root (an
+    archive adopted where it was): its nginx setup, the hosts it serves and
+    its network's files."""
+    import sqlite3
+
+    from mmw.site.db import SiteDB
+    from mmw.site.home import ROOT_HOME
+    if not (root / ROOT_HOME).is_dir():
+        return set()
+    try:
+        with SiteDB(root / ROOT_HOME) as db:
+            made = [b for st in db.repo_states() for b in st.bases] + list(db.network_files())
+    except (OSError, ValueError, sqlite3.Error) as e:
+        raise ValueError(f"{root} is a mirror's root, but its database can't be read ({e}) — "
+                         "what is the archive's and what is mmw's can't be told apart") from None
+    return {"nginx", *(p.split("/", 1)[0] for p in made)}
+
+
+def _files(root: Path, *, managed=False) -> dict[str, os.stat_result]:
+    """Every regular file under `root` (no symlinks, none followed) → its
+    stat. What mmw made there is left out: adopting it would serve it.
+    `managed`: a tree an older mmw laid out, being converted (again, after a
+    stop) — what it serves is what is taken, and only its `.mmw` is not."""
     out = {}
+    made = set() if managed else _root_made(root)
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         d = Path(dirpath)
         dirnames[:] = [n for n in dirnames if not (d / n).is_symlink()]
-        if skip_control and d == root:
-            dirnames[:] = [n for n in dirnames if n != '.mmw']
+        dirnames[:] = [n for n in dirnames if not (n == '.mmw' if managed else _mirror_made(d / n))
+                       and not (d == root and n in made)]
         for n in filenames:
             p = d / n
             st = p.lstat()
@@ -777,7 +807,7 @@ HELD_BACK = ("kept as this network's files, as before; its next bundle (or adopt
 def check_apply_tree(tree: ApplyTree, progress=None) -> ApplyCheck:
     """Read-only preflight shared by Look and adoption; never create a site."""
     check = ApplyCheck()
-    files = _files(tree.path, skip_control=True)
+    files = _files(tree.path, managed=True)
     bases = apt_bases(tree.rows)
     for rel, want in sorted(tree.rows.items()):
         group = next((b for b in bases if rel.startswith(b + '/')), None) or provider_of(rel)

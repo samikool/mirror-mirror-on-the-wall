@@ -1648,6 +1648,33 @@ def rename_network_state(mirror_dir: Path, old: str, new: str) -> list[str]:
     return problems
 
 
+def _network_to_dict(n: NetworkConfig) -> dict:
+    """One `[[networks]]` table, as it is written."""
+    return {
+        "name": n.name,
+        # root/bundle_dir are destinations belonging to the publish/bundle
+        # verbs, not the network itself — a network may have neither, so
+        # each is written only when set. `str(None)` would silently write
+        # the literal string "None" and round-trip as a bogus path.
+        **({"root": str(n.root)} if n.root is not None else {}),
+        **({"bundle_dir": str(n.bundle_dir)} if n.bundle_dir is not None else {}),
+        "prune": n.prune,
+        **(
+            {"select": [_select_to_dict(s) for s in n.select]}
+            if n.select else {}
+        ),
+        **({"nginx": False} if not n.nginx else {}),
+        **({"dist_upgrade": True} if n.dist_upgrade else {}),
+        **({"certs": False} if not n.certs else {}),
+        **({"retention": n.retention} if n.retention != DEFAULT_RETENTION else {}),
+        **({"history": True} if n.history else {}),
+        **({"runtime_arches": n.runtime_arches} if n.runtime_arches != ["x86_64"] else {}),
+        **({"runtime_python": n.runtime_python} if n.runtime_python != DEFAULT_RUNTIME_PYTHON else {}),
+        **({"layers": [_layer_to_dict(la) for la in n.layers]} if n.layers else {}),
+        **({"carry_keys": n.carry_keys} if n.carry_keys else {}),
+    }
+
+
 def _config_data(cfg: Config) -> dict:
     """The validated data used by save and configuration previews."""
 
@@ -1656,32 +1683,7 @@ def _config_data(cfg: Config) -> dict:
         d = source_to_dict(s)
         sources_data.append(d)
 
-    networks_data = [
-        {
-            "name": n.name,
-            # root/bundle_dir are destinations belonging to the publish/bundle
-            # verbs, not the network itself — a network may have neither, so
-            # each is written only when set. `str(None)` would silently write
-            # the literal string "None" and round-trip as a bogus path.
-            **({"root": str(n.root)} if n.root is not None else {}),
-            **({"bundle_dir": str(n.bundle_dir)} if n.bundle_dir is not None else {}),
-            "prune": n.prune,
-            **(
-                {"select": [_select_to_dict(s) for s in n.select]}
-                if n.select else {}
-            ),
-            **({"nginx": False} if not n.nginx else {}),
-            **({"dist_upgrade": True} if n.dist_upgrade else {}),
-            **({"certs": False} if not n.certs else {}),
-            **({"retention": n.retention} if n.retention != DEFAULT_RETENTION else {}),
-            **({"history": True} if n.history else {}),
-            **({"runtime_arches": n.runtime_arches} if n.runtime_arches != ["x86_64"] else {}),
-            **({"runtime_python": n.runtime_python} if n.runtime_python != DEFAULT_RUNTIME_PYTHON else {}),
-            **({"layers": [_layer_to_dict(la) for la in n.layers]} if n.layers else {}),
-            **({"carry_keys": n.carry_keys} if n.carry_keys else {}),
-        }
-        for n in cfg.networks
-    ]
+    networks_data = [_network_to_dict(n) for n in cfg.networks]
 
     # Omit empty tables: an emptied list serialises as a bare `networks = []`
     # ahead of the [[sources]] tables, which reads as noise in a hand-edited file.
@@ -1720,6 +1722,19 @@ def _config_data(cfg: Config) -> dict:
         ) from e
 
     return data
+
+
+def as_seen(cfg: Config, kind: str, seen):
+    """`cfg` (what mmw.toml holds now), if its entry of `kind` ("sources" or
+    "networks") is still as `seen` — what an edit started from. Refused when
+    another program changed or removed it: the edit would undo that."""
+    said = source_to_dict if kind == "sources" else _network_to_dict      # as written: two equal ones may differ in memory
+    same = (lambda e: e.identity == seen.identity) if kind == "sources" else (lambda e: e.name == seen.name)
+    now = next((e for e in getattr(cfg, kind) if same(e)), None)
+    if now is None or said(now) != said(seen):
+        raise ValueError(f"{seen.name} was {'removed from' if now is None else 'changed in'} {CONFIG_FILENAME} "
+                         "by another program since this page opened — nothing was written; open it again")
+    return cfg
 
 
 def dumps(cfg: Config) -> str:

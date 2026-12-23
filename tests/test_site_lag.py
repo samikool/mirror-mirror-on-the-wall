@@ -132,7 +132,7 @@ def test_cli_settings_lag_and_suite_lag(env, tmp_path, clock):  # noqa: F811
     r = CliRunner().invoke(cli.app, ["site", "status", "--root", root])
     assert r.exit_code == 0 and "5 days behind" in r.output, r.output
     r = CliRunner().invoke(cli.app, ["site", "settings", "--root", root, "--lag", "7x"])
-    assert r.exit_code == 1 and "7d, or none" in r.output, r.output
+    assert r.exit_code == 1 and "an age like 7d" in r.output, r.output
     r = CliRunner().invoke(cli.app, ["site", "lag", "a", "--track", "stable", "none", "--root", root])
     assert r.exit_code == 0 and "no lag" in r.output, r.output
     assert _served(home, cfg) == "20261105"

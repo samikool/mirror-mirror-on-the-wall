@@ -783,12 +783,22 @@ class SiteHomePage(SiteSection):
                                                    lambda freed: f"deleted {label} {suite} {when} — "
                                                                  f"{fmt_size(freed)} freed"))
             return
+        warn = []                                 # what the CLI asks --yes for
+        if point.snap_label:
+            warn.append(f"It is labelled {point.snap_label}; its name goes with it. ")
+        if mark == "newest":
+            warn.append("It is the newest point one of this mirror's networks sent, and that network's next bundle "
+                        "builds on it: it then has to send a full bundle. ")
+        elif mark == "incomplete":
+            warn.append("If it is the newest point a network sent, that network then has to send a full bundle. ")
+        asked = bool(warn)
         self.app.push_screen(
-            ConfirmDialog(f"Delete {label} {suite} {when} from this site?",
+            ConfirmDialog(f"Delete {label} {suite} {when} from this site?", "".join(warn) +
                           "Its files go too, unless another kept point uses them. Its record stays.",
-                          confirm_label="Delete"),
+                          confirm_label="Delete anyway" if asked else "Delete",
+                          **({"confirm_variant": "warning"} if asked else {})),
             lambda ok: ok and self._run_action(f"Deleting {label} {suite} {when}", [(repo, label)],
-                                               lambda progress: root.delete(*args, progress=progress),
+                                               lambda progress: root.delete(*args, asked, progress=progress),
                                                lambda freed: f"deleted {label} {suite} {when} — "
                                                              f"{fmt_size(freed)} freed"))
 
@@ -1088,7 +1098,7 @@ def _summary(history) -> dict:
             incomplete = incomplete or mark == "incomplete"
             if mark == "serving":
                 served.append(p.date)
-                newer = newer or any(m in ("", "previous") for *_x, m in rows[:i])
+                newer = newer or any(m in ("", "previous", "newest") for *_x, m in rows[:i])
     return {"served": served, "pinned": pinned, "newer": newer, "incomplete": incomplete}
 
 

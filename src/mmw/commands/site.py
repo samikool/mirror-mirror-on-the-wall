@@ -678,7 +678,7 @@ def status(root: Path | None = None) -> int:
             for i, (p, _total, _frees, mark) in enumerate(points):
                 if mark == "serving":
                     served.append(f"{suite_of(t)} {day(p.date)}")
-                    newer = newer or any(m in ("", "previous") for _p, _t, _f, m in points[:i])
+                    newer = newer or any(m in ("", "previous", "newest") for _p, _t, _f, m in points[:i])
         serving = ", ".join(served) or ("not converted yet" if name in waiting and s.serving is not None else "nothing")
         state = ("held" if s.held else "pinned" if pinned
                  else ", ".join(lag_words(x) for x in sorted(lags)) if lags

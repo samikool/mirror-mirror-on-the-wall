@@ -18,6 +18,14 @@ from mmw.core.config import MirrorConfig
 
 ROOT_PLACEHOLDER = "__MMW_ROOT__"
 
+# A mirror's private folder (keys, database), wherever it lies: never served.
+# A regex location, so it wins over every prefix one.
+_PRIVATE = """
+    location ~ /\\.mmw(/|$) {{
+        return 404;
+    }}
+"""
+
 _SITE = """\
 server {{
     listen 80;
@@ -42,7 +50,7 @@ server {{
     location /mmw-keys/ {{
         alias {root}/keys/;
     }}
-}}
+""" + _PRIVATE + """}}
 """
 
 _TLS = """\
@@ -75,7 +83,7 @@ _SITE_BLOCK = """\
 server {{
     listen 80;
 {tls}    server_name {server_name};
-{body}}}
+{body}""" + _PRIVATE + """}}
 """
 
 _STATIC_BODY = """

@@ -487,6 +487,8 @@ class RootApply:
             recorded[repo] = outcomes
             label = meta["label"]
             for o in outcomes:
+                if o.point is not None and o.status != "conflict":
+                    db.note_brought(o.point, header.network)
                 what = f"{o.suite or 'files'} {_day(o.date)}"
                 if o.status == "conflict":
                     why = o.note if o.note.startswith("its ") else f"{o.note} differs inside one Release"
@@ -500,7 +502,7 @@ class RootApply:
                         result.lines.append(f"  {label}  {what}: kept this mirror's copy of {o.note} — "
                                             "mmw site verify --points shows which matches its Release")
                     result.incomplete.setdefault(repo, []).append(o)
-                    fix = (f"mmw bundle -n {header.network} --repo '{label}' --full" if self.selection else
+                    fix = (f"mmw bundle -n {header.network} --repo '{label}' --full" if header.selection else
                            f"on {header.network}'s far side: mmw site bundle --to {self.settings.network} "
                            f"--repo '{label}' --all" if self.points_bundle else
                            f"mmw bundle -n {header.network} --repo '{label}' --full")

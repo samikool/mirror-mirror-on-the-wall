@@ -92,6 +92,24 @@ subjectAltName = @alt_names
     return cnf_path
 
 
+def write_private_key(path: Path, pem: bytes) -> bool:
+    """A new private key at `path`, 0600 from the start, there whole or not at
+    all: a kill part-way leaves no half key in its place. False when a key is
+    already there (another process made one first) — it is never replaced."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    disk_io.ops.unlink(tmp, missing_ok=True)
+    try:
+        fd = disk_io.ops.open_fd(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(pem)
+            f.flush()
+            disk_io.ops.fsync(f.fileno())
+        disk_io.ops.chmod(tmp, 0o600)               # defeat a permissive umask on some platforms
+        return disk_io.ops.link_into(tmp, path)
+    finally:
+        disk_io.ops.unlink(tmp, missing_ok=True)
+
+
 def generate_key_and_csr(hostnames: list[str], out_dir: Path) -> tuple[Path, Path, Path]:
     """Generate (or reuse) a 4096-bit RSA private key, an OpenSSL config, and a CSR.
 
@@ -105,6 +123,8 @@ def generate_key_and_csr(hostnames: list[str], out_dir: Path) -> tuple[Path, Pat
     disk_io.ops.mkdir(out_dir, parents=True, exist_ok=True)
 
     key_path = out_dir / "mirror.key"
+    if disk_io.ops.exists(key_path) and disk_io.ops.stat(key_path).st_size == 0:
+        disk_io.ops.unlink(key_path)                # a kill while an older mmw made it: no key, so nothing to keep
     if disk_io.ops.exists(key_path):
         key = serialization.load_pem_private_key(disk_io.ops.read_bytes(key_path), password=None)
         # Unconditional, not only on the write path: a key created before this
@@ -118,15 +138,8 @@ def generate_key_and_csr(hostnames: list[str], out_dir: Path) -> tuple[Path, Pat
             format=serialization.PrivateFormat.TraditionalOpenSSL,
             encryption_algorithm=serialization.NoEncryption(),
         )
-        # `write_bytes()` then `chmod()` creates the file 0644 under a typical
-        # umask and leaves it readable for as long as the write takes — and
-        # generating RSA-4096 means that window is not instantaneous. Create it
-        # 0600 in the first place, and O_EXCL so a concurrent generator cannot
-        # be the one that made it.
-        fd = disk_io.ops.open_fd(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(pem)
-        disk_io.ops.chmod(key_path, 0o600)          # defeat a permissive umask on some platforms
+        if not write_private_key(key_path, pem):    # another process made it meanwhile: that one is the key
+            key = serialization.load_pem_private_key(disk_io.ops.read_bytes(key_path), password=None)
 
     cnf_path = write_cnf(hostnames, out_dir)
 

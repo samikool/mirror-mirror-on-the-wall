@@ -110,8 +110,9 @@ def _capture(tmp_path: Path) -> dict:
 # The far-side scripts mmw no longer ships (phase 5: mmw runs on both sides).
 RETIRED = ("apply.py", "sign.py", "make-ca.py")
 # Deliberately rewritten since the golden (phase 5: the nginx guide names
-# `mmw site` instead of apply.py/sign.py). path → its sha256 now.
-REWRITTEN = {"nginx/README.md": "c6dfd71aa84d"}
+# `mmw site` instead of apply.py/sign.py; every server block refuses `.mmw`).
+# path → its sha256 now.
+REWRITTEN = {"nginx/README.md": "c6dfd71aa84d", "nginx/mirror.conf": "a6ca086d24f7"}
 
 
 @pytest.mark.parametrize("repository_history", [False, True])

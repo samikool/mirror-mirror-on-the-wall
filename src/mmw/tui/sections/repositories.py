@@ -416,14 +416,16 @@ class RepositoriesPage(Page):
         from mmw.tui.provider_form import ProviderEditPage
         if isinstance(page, ProviderEditPage):
             async def save_source(edited):
-                await self.app.save_config(lambda c: replace_source(c, src.identity, edited))
+                await self.app.save_config(lambda c: replace_source(
+                    config.as_seen(c, "sources", src), src.identity, edited))
             page.save_source = save_source
         edited = await self.app.push_screen_wait(page)
         if edited is None:
             return
         try:
             if not isinstance(page, ProviderEditPage):
-                await self.app.save_config(lambda c: replace_source(c, src.identity, edited))
+                await self.app.save_config(lambda c: replace_source(
+                    config.as_seen(c, "sources", src), src.identity, edited))
         except Exception as e:  # noqa: BLE001 — shown on the page
             self.set_status(f"Not saved: {e}", "error")
             return

@@ -387,10 +387,42 @@ def _gc(db: SiteDB, roots: Roots, progress=None) -> int:
     return freed
 
 
-def _protected(db: SiteDB, repo: str, track: TrackInfo, point: PointInfo) -> tuple[str, str] | None:
-    """Why a point can't be deleted — (kind, reason) — or None. Kind
-    "served" may be overridden (`force`); the others are what a pin, a
-    rollback or a running switch depends on."""
+def _networks_newest(db: SiteDB, track: TrackInfo) -> dict[int, str]:
+    """Point id → the network(s) whose newest point of the suite it is: what
+    each one's next bundle, which brings only new files, builds on. For a
+    network whose bundles came before mmw noted this, the newest point of
+    each slice (architectures, components) is taken as someone's."""
+    from mmw.site.combine import _selection_of
+    networks = sorted(n for n, present in db.track_networks(track.id).items() if present)
+    if len(networks) < 2:
+        return {}                                 # one network's newest is the suite's newest
+    points = db.points(track.id)
+    by_ident = {p.ident: p.id for p in points}
+    out: dict[int, list[str]] = {}
+    unknown = []
+    for n in networks:
+        pid = by_ident.get(db.brought(track.id, n))
+        if pid is None:
+            unknown.append(n)
+        else:
+            out.setdefault(pid, []).append(n)
+    if unknown and track.name:
+        slices = set()
+        for p in points:                          # newest first
+            s = _selection_of(db, p.id, track.name)
+            key = (tuple(s["arches"]), tuple(s["components"]))
+            if key not in slices:
+                slices.add(key)
+                out.setdefault(p.id, []).append(" or ".join(unknown))
+    return {pid: ", ".join(names) for pid, names in out.items()}
+
+
+def _protected(db: SiteDB, repo: str, track: TrackInfo, point: PointInfo,
+               newest: dict[int, str] | None = None) -> tuple[str, str] | None:
+    """Why a point can't be deleted — (kind, reason) — or None. Kinds
+    "served", "labelled" and "newest" may be overridden (`force`); the
+    others are what a pin, a rollback or a running switch depends on.
+    `newest`: `_networks_newest` of the track, when already known."""
     from mmw.site.versionref import day
     what, label = f"{suite_of(track)} {day(point.date)}", db.repo_state(repo).label
     for _r, f, t, _p in db.pending_switches():
@@ -407,6 +439,10 @@ def _protected(db: SiteDB, repo: str, track: TrackInfo, point: PointInfo) -> tup
     if point.snap_label:
         return "labelled", (f"{what} is labelled {point.snap_label} — pass --yes to delete it anyway; "
                             "its name goes with it")
+    newest = _networks_newest(db, track) if newest is None else newest
+    if point.id in newest:
+        return "newest", (f"{what} is the newest from {newest[point.id]}, whose next bundle builds on it — pass --yes "
+                          "to delete it anyway; that network then has to send a full bundle")
     return None
 
 
@@ -422,7 +458,7 @@ def delete_point(home: Path, ref: str, when: str, track: str | None = None, forc
                              f"({', '.join(suite_of(t) for t, _p in found)}) — say which: --track SUITE")
         t, p = found[0]
         why = _protected(db, repo, t, p)
-        if why and not (why[0] in ("served", "labelled") and force):
+        if why and not (why[0] in ("served", "labelled", "newest") and force):
             raise ValueError(why[1])
         db.stub_point(p.id)
         if p.snap_label:
@@ -476,15 +512,18 @@ def _past(points, keep, today: str) -> list:
 
 def clean_plan(db: SiteDB, settings, today: str | None = None) -> list[CleanItem]:
     """What Clean up would delete: per suite, the points past its setting
-    that nothing protects (served, served before, pinned, mid-switch)."""
+    that nothing protects (served, served before, pinned, mid-switch, a
+    network's newest)."""
     from mmw.core.publisher.manifest import now_stamp
     from mmw.site.versionref import day
     today = today or now_stamp()
     out = []
     for st in db.repo_states():
         for t in db.tracks(st.repo):
-            for pt in _past(db.points(t.id), keep_of(settings, t), today):
-                if _protected(db, st.repo, t, pt) is None:
+            past = _past(db.points(t.id), keep_of(settings, t), today)
+            newest = _networks_newest(db, t) if past else {}
+            for pt in past:
+                if _protected(db, st.repo, t, pt, newest) is None:
                     out.append(CleanItem(st.repo, st.label, suite_of(t), day(pt.date), pt.id,
                                          db.point_sizes(pt.id)[1]))
     return out
@@ -815,7 +854,8 @@ def deleted_stamps(home: Path, ref: str) -> list[str]:
 def history(home: Path, ref: str) -> list[tuple[TrackInfo, list[tuple[PointInfo, int, int, str]]]]:
     """A repository's suites, each with its points newest first: (point,
     total bytes, bytes deleting it frees, mark) — mark is serving, pinned,
-    previous, incomplete, stub, or ""."""
+    previous, incomplete, newest (another network's, which its next bundle
+    builds on), stub, or ""."""
     from mmw.site.timeline import is_complete
     _ensure_migrated(home, look_anyway=True)
     roots = _roots(home)
@@ -826,12 +866,14 @@ def history(home: Path, ref: str) -> list[tuple[TrackInfo, list[tuple[PointInfo,
         out = []
         for t in db.tracks(repo):
             rows = []
+            newest = _networks_newest(db, t)
             for pt in db.points(t.id, stubs=True):
                 total, frees = db.point_sizes(pt.id)
                 # A deleted point is a stub first: it can't be rolled back to.
                 mark = ("serving" if pt.id in served else "stub" if not pt.held
                         else "pinned" if t.pinned == pt.id else "previous" if t.previous == pt.id
-                        else "incomplete" if is_complete(db, store, pt.id) else "")
+                        else "incomplete" if is_complete(db, store, pt.id)
+                        else "newest" if pt.id in newest else "")
                 rows.append((pt, total, 0 if not pt.held else frees, mark))
             if rows:
                 out.append((t, rows))
@@ -1044,14 +1086,30 @@ def verify_points(home: Path, ref: str | None = None):
     return problems
 
 
+def exposed_private(db: SiteDB) -> list[str]:
+    """Points holding a mirror's own `.mmw` files, said: mmw up to 1.5.14 took
+    them in when an archive adopted in place was adopted again."""
+    from mmw.site.versionref import day
+    out = []
+    for state in db.repo_states():
+        for t in db.tracks(state.repo):
+            for p in db.points(t.id):
+                if any("/.mmw/" in f"/{path}" for path in db.point_files(p.id)):
+                    out.append(f"{state.label} {suite_of(t)} {day(p.date)} holds this mirror's private .mmw files "
+                               "(signing keys, TLS key, database), so clients could download them: delete the "
+                               f"point (mmw site delete '{state.label}' {day(p.date)} --track {suite_of(t)} --yes), "
+                               "then replace every signing key and the TLS key")
+    return out
+
+
 def verify(home: Path) -> list[str]:
     """Every served file present and exactly what the site says it serves.
     The problems found (none: the tree is right)."""
     roots = _roots(home)
     with SiteDB(home) as db:
         expected = _expected(db, roots)
+        problems = exposed_private(db)
     multi = len(roots.all) > 1
-    problems = []
     for r in roots.all:
         for rel, _cs, why in _wrong(Path(r.path), roots.store(r), expected[r.name]):
             problems.append(f"{r.name}: {rel}: {why}" if multi else f"{rel}: {why}")

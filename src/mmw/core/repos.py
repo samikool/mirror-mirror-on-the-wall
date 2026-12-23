@@ -17,6 +17,13 @@ def repository_key(unit: MirrorConfig) -> str:
     return provider.name if provider.repository_scope == "provider" else unit.source
 
 
+def source_repository(source) -> str:
+    """The key of the repository a configured source is, or is part of: what
+    `repository_key` says of its units."""
+    provider = get_provider(source.provider)
+    return provider.name if provider.repository_scope == "provider" else source.identity
+
+
 def repository_label(key: str, cfg: Config) -> str:
     """A repository's name for people: its source's name, the provider's
     label, or the key itself for one no longer configured."""

@@ -138,9 +138,10 @@ class MmwApp(SectionedApp):
         await self._serialised(lambda: self._write_settings(**changes))
 
     async def save_config(self, change: Callable[[config.Config], config.Config]) -> None:
-        """The one way MmwApp writes mmw.toml. `change` maps the *current*
-        config to the new one, inside the lock, so concurrent writers compose
-        instead of overwriting each other. On failure nothing changes."""
+        """The one way MmwApp writes mmw.toml. `change` maps the config the
+        file holds *now* to the new one, inside the lock, so writers here, the
+        CLI and a hand edit compose instead of overwriting each other. On
+        failure — a file that can't be read included — nothing changes."""
         await self._serialised(lambda: self._write_config(change))
 
     async def _serialised(self, write: Callable[[], Awaitable[None]]) -> None:
@@ -155,10 +156,23 @@ class MmwApp(SectionedApp):
                 await write()
         await asyncio.shield(run())
 
+    def _saved_config(self) -> config.Config:
+        """mmw.toml as it is now (what this app holds, when there is no file)."""
+        from mmw.core import disk_io
+        if not disk_io.ops.exists(config.config_path(self.cfg_dir)):
+            return self.cfg
+        try:
+            return config.load(self.cfg_dir)
+        except (OSError, ValueError) as e:       # TOML and validation errors are ValueErrors
+            raise ValueError(f"{config.CONFIG_FILENAME} was changed outside this app and can't be read — "
+                             f"nothing was written; fix it first: {e}") from None
+
     async def _write_config(self, change: Callable[[config.Config], config.Config]) -> None:
         """Caller holds `_save_lock`."""
-        candidate = change(self.cfg)
-        if candidate == self.cfg:
+        current = await asyncio.to_thread(self._saved_config)
+        candidate = change(current)
+        if candidate == current:
+            self.cfg = current
             return
         await asyncio.to_thread(config.save, candidate, self.cfg_dir)
         self.cfg = candidate
@@ -168,7 +182,10 @@ class MmwApp(SectionedApp):
         disk_io.configure(candidate.settings)
 
     async def _write_settings(self, **changes: object) -> None:
-        """Caller holds `_save_lock`."""
+        """Caller holds `_save_lock`. A field still as this app read it isn't
+        a change: what the file says of it now stays."""
+        changes = {k: v for k, v in changes.items() if v != getattr(self.cfg.settings, k)}
+
         def change(c: config.Config) -> config.Config:
             if "keep_points" in changes:
                 from mmw.commands.retention import configure

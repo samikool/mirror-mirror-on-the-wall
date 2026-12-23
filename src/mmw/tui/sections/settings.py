@@ -102,13 +102,16 @@ class SettingsPage(Page):
 
     @on(Button.Pressed, "#btn-settings-revert")
     def _revert(self) -> None:
+        self._show_saved()
+        self.set_status("Reverted to the saved values.")
+
+    def _show_saved(self) -> None:
         s = self.app.cfg.settings
         self.query_one("#settings-mirror-dir", Input).value = str(s.mirror_dir)
         self.query_one("#settings-max-connections", Input).value = str(s.max_connections)
         for key in ("disk_write_threads", "disk_read_threads", "disk_readahead"):
             self.query_one(f"#settings-{key.replace('_', '-')}", Input).value = str(getattr(s, key))
         self.query_one("#settings-keep-points", Input).value = str(s.keep_points)
-        self.set_status("Reverted to the saved values.")
 
     @on(Button.Pressed, "#btn-settings-save")
     async def _save(self) -> None:
@@ -135,6 +138,7 @@ class SettingsPage(Page):
         except Exception as e:  # noqa: BLE001 — reported on the page
             self.set_status(f"Not saved: {e}", "error")
             return
+        self._show_saved()                # with what another program changed meanwhile
         self.query_one("#settings-database-path", Label).update(
             escape(str(self.app.cfg.settings.database)))
         self.set_status("Saved." + (f" Pool directory is now {mirror_dir} — nothing was moved."

@@ -69,9 +69,9 @@ def make_ca(out: Path, name: str, password: bytes | None) -> tuple[Path, Path]:
             .sign(key, hashes.SHA256()))
     enc = (serialization.BestAvailableEncryption(password) if password else serialization.NoEncryption())
     pem_key = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, enc)
-    fd = disk_io.ops.open_fd(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)   # 0600 from the start
-    with disk_io.ops.open_file(fd, "wb") as fh:
-        fh.write(pem_key)
+    from mmw.core.certs import write_private_key
+    if not write_private_key(key_path, pem_key):
+        raise FileExistsError(f"a CA is already at {out} — a CA is made once; load it instead")
     disk_io.ops.write_bytes(crt, cert.public_bytes(serialization.Encoding.PEM))
     return crt, key_path
 
@@ -323,7 +323,6 @@ def collect_certs(roots: list[tuple[str, Path]], network: str, out: Path, settin
     root's certificate and key as `NETWORK-ROOT.crt` / `.key` (0600), and the
     CA's `ca.crt`, in `out`. A root not signed yet is skipped. The names
     written. `settings`: a site's own (an older site records its CA there)."""
-    import os
     import shutil
     ca = _ca_paths(settings)
     if ca is None:

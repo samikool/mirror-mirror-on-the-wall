@@ -716,7 +716,9 @@ filled back in by a later bundle). Never deleted, by hand or by Clean up:
 a point that is pinned, the one each suite served before its current one
 (kept for rolling back), or one a switch is part-way through. The point
 being served can be deleted by hand — it warns, names what that suite then
-serves, and needs `--yes`.
+serves, and needs `--yes`. So can the newest point each network of a mirror
+fed by several sent: Clean up keeps it, because that network's next bundle
+brings only what is new since. Deleted, that network has to send a full bundle.
 
 A labelled point (`mmw site label REPO POINT NAME [--track S]`, or Label… in
 the TUI's More…) is kept by Clean up whatever the setting, and deleting it by

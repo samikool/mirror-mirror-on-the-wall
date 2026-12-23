@@ -618,6 +618,18 @@ class SiteDB:
                               ((tid, network, int(name in names)) for tid, name in tracks))
                 self._update_track_retirement(repo)
 
+    def brought(self, track: int, network: str) -> str | None:
+        """The ident of the newest point `network` brought of a track."""
+        return self.get_meta(f"brought:{track}:{network}")
+
+    def note_brought(self, point: int, network: str) -> None:
+        """`network` brought this point: its newest, unless a newer one is here."""
+        p = self.point(point)
+        had = self.brought(p.track, network)
+        if any(q.ident == had and (q.date, q.stamp) > (p.date, p.stamp) for q in self.points(p.track)):
+            return
+        self.set_meta(f"brought:{p.track}:{network}", p.ident)
+
     def track_networks(self, track: int) -> dict[str, int]:
         return dict(self._conn.execute("SELECT network, present FROM track_networks WHERE track = ?", (track,)))
 

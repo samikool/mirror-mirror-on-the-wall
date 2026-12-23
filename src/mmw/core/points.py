@@ -767,7 +767,8 @@ def superseded_at(points_newest_first, now=None) -> dict[int, str]:
 
 def orphaned_histories(pool, cfg) -> list[tuple[str, int]]:
     """Removed repositories whose entire held history the prune releases."""
-    configured = {s.identity for s in cfg.sources}
+    from mmw.core.repos import source_repository
+    configured = {source_repository(s) for s in cfg.sources}
     gone = set(retention_plan(pool, cfg.networks, cfg=cfg))
     by_repo = {}
     for point in pool.repository_points():
@@ -811,6 +812,7 @@ def retention_plan(pool: Pool, networks: list[NetworkConfig], *, now: str | None
     `keep_points`. A removed repository or network keeps nothing."""
     from types import SimpleNamespace
     from mmw.core.publisher.manifest import now_stamp
+    from mmw.core.repos import source_repository
     from mmw.core.repository_points import current_repository_points
     now = now or now_stamp()
     names = {n.name for n in networks}
@@ -847,7 +849,7 @@ def retention_plan(pool: Pool, networks: list[NetworkConfig], *, now: str | None
                 continue
             rule = SimpleNamespace(keep_points=cfg.settings.keep_points, keep_suites={})
         else:
-            source = next((s for s in cfg.sources if s.identity == repo), None)
+            source = next((s for s in cfg.sources if source_repository(s) == repo), None)
             if source is None:
                 continue
             own = getattr(source, "keep_points", None)

@@ -27,17 +27,22 @@ class RootConfig(BaseModel):
     serve_path: Path                    # where the serving host sees it (Compose mounts)
 
 
+MAX_DAYS = 36500                     # a century, as `[settings] keep_points` takes: dates before year 1 don't exist
+MAX_POINTS = 1_000_000
+
+
 def parse_keep(value) -> int | str:
     """A history setting: a number of points (≥ 1), "all", or an age ("90d")."""
     import re
     text = str(value).strip().lower()
     if text == "all":
         return "all"
-    if re.fullmatch(r"\d+d", text) and int(text[:-1]) > 0:
+    if re.fullmatch(r"0*[1-9][0-9]{0,4}d", text) and int(text[:-1]) <= MAX_DAYS:
         return text
-    if text.isdigit() and int(text) > 0:
+    if re.fullmatch(r"0*[1-9][0-9]{0,6}", text) and int(text) <= MAX_POINTS:
         return int(text)
-    raise ValueError(f"keep {value!r}: a number of points, all, or an age like 90d")
+    raise ValueError(f"keep {value!r}: a number of points (up to {MAX_POINTS:,}), all, or an age like 90d "
+                     f"(up to {MAX_DAYS}d)")
 
 
 def parse_lag(value) -> str | None:
@@ -49,9 +54,15 @@ def parse_lag(value) -> str | None:
     text = str(value).strip().lower()
     if text in ("none", "0d", ""):
         return None
-    if re.fullmatch(r"\d+d", text):
-        return text
-    raise ValueError(f"lag {value!r}: an age like 7d, or none")
+    if re.fullmatch(r"0*[0-9]{1,5}d", text) and int(text[:-1]) <= MAX_DAYS:
+        return text if int(text[:-1]) else None
+    raise ValueError(f"lag {value!r}: an age like 7d (up to {MAX_DAYS}d), or none")
+
+
+def _too_big(value) -> bool:
+    """A number or an age over the limits, as an older mmw stored them."""
+    import re
+    return re.fullmatch(r"[0-9]+d?", str(value).strip().lower()) is not None and len(str(value).strip()) > 5
 
 
 def lag_words(lag: str | None) -> str:
@@ -72,14 +83,24 @@ class SiteSettings(BaseModel):
     @field_validator("keep", mode="before")
     @classmethod
     def _keep_reads(cls, value):
-        return parse_keep(value)
+        try:
+            return parse_keep(value)
+        except ValueError:
+            if _too_big(value):              # stored before there was a limit: it kept everything
+                return "all"
+            raise
     # Serve each suite's newest point at least this old ("7d"); None: the newest.
     lag: str | None = None
 
     @field_validator("lag", mode="before")
     @classmethod
     def _lag_reads(cls, value):
-        return parse_lag(value)
+        try:
+            return parse_lag(value)
+        except ValueError:
+            if _too_big(value):              # stored before there was a limit: as far back as a lag goes
+                return f"{MAX_DAYS}d"
+            raise
     dated: bool = True                  # every held point at {base}/@YYYY-MM-DD/
     # The site's CA, by path only: mmw never copies the key, never keeps its passphrase.
     ca_cert: Path | None = None

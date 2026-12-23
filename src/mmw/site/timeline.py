@@ -320,8 +320,9 @@ def lag_of(site: str | None, track) -> str | None:
 
 def _cutoff(lag: str, now: str) -> str:
     from datetime import datetime, timedelta, timezone
+    from mmw.site.home import MAX_DAYS          # a suite's own lag may be from before there was a limit
     at = datetime.strptime(now, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
-    return (at - timedelta(days=int(lag[:-1]))).strftime("%Y%m%dT%H%M%SZ")
+    return (at - timedelta(days=min(int(lag[:-1]), MAX_DAYS))).strftime("%Y%m%dT%H%M%SZ")
 
 
 def lagging(db) -> bool:

@@ -613,6 +613,24 @@ def shared_pool_lock(mirror_dir: Path):
 _IMMUTABLE: dict[str, int] = {}       # key → how many are open (re-entrant)
 
 
+def _roll_back_unfinished(db_path: Path) -> None:
+    """A run killed while it made the database (before it was in WAL mode)
+    leaves a rollback journal. SQLite undoes it on the first read, but not
+    from a read-only connection: that one fails, at every open. So it is read
+    once from one that may write. SQLite's own locks tell a journal still in
+    use from one left behind."""
+    if not disk_io.ops.exists(db_path.with_name(db_path.name + "-journal")):
+        return
+    try:
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute("PRAGMA schema_version").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.OperationalError:        # a disk mounted read-only, or a run at work: the open says what it finds
+        pass
+
+
 @contextmanager
 def immutable_reads(mirror_dir: Path):
     """Within it, every Pool of `mirror_dir` opens read-only and SQLite-
@@ -986,6 +1004,8 @@ class Pool:
                 "blobs — move the database there, or point settings.database at it")
         if read_only:
             if disk_io.ops.exists(db_path):
+                if not immutable:
+                    _roll_back_unfinished(db_path)
                 self._conn = sqlite3.connect(f"file:{db_path}{ro}", uri=True, check_same_thread=False)
             else:
                 # Nothing synced yet — empty in-memory DB answers every query with "no".

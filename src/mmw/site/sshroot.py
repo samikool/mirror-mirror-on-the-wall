@@ -448,7 +448,9 @@ class SshRoot:
 
     def clean(self, points=None, progress=None) -> int:
         body = {"points": sorted(points) if points is not None else None}
-        return self._call("clean", input=json.dumps(body).encode())["freed"]
+        from mmw.site.ops import Cleaned
+        got = self._call("clean", input=json.dumps(body).encode())
+        return Cleaned(got["freed"], got.get("points"))
 
     def keep_costs(self) -> dict:
         return {int(k) if k.isdigit() else k: v for k, v in self._call("keep-costs").items()}
@@ -539,6 +541,16 @@ class SshRoot:
                 raise ValueError(f"{self.info.name}: its mmw is older — update it first (mmw site open "
                                  f"{self.info.location} --install …), then set its history") from None
             raise
+
+    def lock_holder(self) -> tuple[str, str] | None:
+        """As `LocalRoot.lock_holder`, asked on the host."""
+        try:
+            held = self._call("lock-holder")["held"]
+        except ValueError as e:
+            if "unknown verb" in str(e):    # an older mmw there: only that there may be one
+                return "a run on its host (an older mmw there can't say more)", "unknown"
+            raise
+        return tuple(held) if held else None
 
     def break_lock(self) -> bool:
         return self._call("break-lock")["removed"]

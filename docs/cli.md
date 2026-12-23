@@ -385,8 +385,8 @@ Remove orphaned pool packages not referenced by any mirror.
 
 ### `mmw publish`
 
-Publish mirrors to network targets. Without --quiet opens the TUI
-(--as-of / --root / --recheck always run headless).
+Publish mirrors to network targets. Without --quiet opens the TUI, at -n's network
+(--as-of / --root / --recheck / --allow-incomplete always run headless).
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -530,6 +530,7 @@ applies it with `mmw site apply`; its own network files never change.
 | `--dry-run` |  | Say what it would send; write nothing |
 | `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
 | `--break-lock` |  | Clear a lock a dead run left behind |
+| `--yes` |  | Don't ask |
 
 ### `mmw site ca`
 
@@ -984,6 +985,7 @@ Clear moved repositories' old copies — once nginx has been recreated.
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--yes` |  | Don't ask |
 | `--break-lock` |  | Clear a lock a dead run left behind |
 
 ### `mmw site update`

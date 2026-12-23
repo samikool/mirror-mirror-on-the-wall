@@ -196,6 +196,8 @@ goes`, with the names it already knows). The record is written only once a
 bundle is complete: one cut short leaves no file and sends the same again
 next time. Points that are incomplete or deleted here are listed as skipped,
 never sent. `--out -` writes the tar to stdout (the summary goes to stderr).
+A file already at `--out` is asked about before it is replaced; without a
+terminal only an earlier bundle is replaced, anything else needs `--yes`.
 
 On the other side, `mmw site apply to-elm.tar` merges it as above: its
 repositories take the points, `--deploy LABEL` adds one it lacks, and each
@@ -549,7 +551,8 @@ mmw site tidy                       # once nginx is recreated in both: clear the
   apply does, and Move lists each root with where it is — *on HOST · /path* for
   one over ssh.
   The old root keeps serving its copy until you recreate nginx in both
-  roots and run `mmw site tidy`.
+  roots and run `mmw site tidy`, which asks first (`--yes`: don't): mmw can't
+  see whether nginx was recreated.
 - If this machine has opened more than one mirror, use `--root PATH`
   to select one by any of its roots on commands that accept it.
 
@@ -880,7 +883,7 @@ network, no bundle ever applied) and with one a bundle made.
   what is wrong), **Local instances…** (**i**) the other mmw instances it
   serves — list, add, remove, update; under More…, **o** the trees adopted
   from (and removes one), **t** tidies, **g** checks the signatures of points
-  adopted without a key.
+  adopted without a key, **B** breaks a lock a run that is gone left.
 - **4 Serving** — per root, what `mmw site roots` says: its hostnames, when
   its `nginx/` setup last changed (mmw can't see the container: recreate
   nginx if it hasn't been since) and its HTTPS, in the words `mmw site
@@ -902,7 +905,7 @@ network, no bundle ever applied) and with one a bundle made.
   next to a bundle, as a job in Activity).
 
 Applying from the TUI: in Bundles, pick the bundle (a `.tar` or a stage
-directory; the last five are remembered), review it — every repository it
+directory; the last one is chosen already), review it — every repository it
 changes, ticked unless held; unticking one stores its new version and holds
 it — then Apply. It runs in Activity: the read rate and each repository
 switching. Stop keeps every repository already switched; the rest keep
@@ -913,7 +916,9 @@ and what needs a person, such as recreating nginx.
 ## One operator at a time
 
 Commands that change a root take the lock in its `.mmw/`. A second one says
-who holds it; `--break-lock` clears a lock a dead run left behind.
+who holds it; `--break-lock` clears a lock a dead run left behind. The TUI
+offers **Break lock** where the lock refuses something and its run isn't
+known to be working, and in Mirror → More… at any time.
 
 ## Exit codes
 

@@ -3,6 +3,7 @@
 The same frame as `mmw manage` (`SectionedApp`): Repositories, Bundles,
 Mirror, Serving, Activity and Settings in a sidebar. With no mirror yet,
 Repositories offers the ways in."""
+import re
 
 from textual.binding import Binding
 
@@ -11,6 +12,30 @@ from mmw.tui.site.activity import ActivitySection
 from mmw.tui.site.home import SiteHomePage
 from mmw.tui.site.sections import BundlesSection, MirrorSection, ServingSection, SettingsSection
 from mmw.tui.ui.sectioned import SectionedApp
+
+
+# Commands named in refusals and notes the CLI and the TUI share, as the TUI does them.
+_HERE = [(re.compile(pattern), here) for pattern, here in (
+    (r"mount it, then: mmw site open PATH", "mount it, then open it in Mirror (r)"),
+    (r"\(mmw site move\)", "(Move, in Mirror)"),
+    (r"--all sends (everything|it) again", r"Send: Everything again sends \1 again"),
+    (r"re-signing needs a key — --resign KEY", "re-signing needs a key — choose it under Key"),
+    (r"Choose --resign KEY \((.*?)\) or --unsigned \(", r"Choose re-sign under Signing (\1) or unsigned ("),
+    (r"pass --key FILE", "give a key file"),
+    (r"`?mmw site forward (?:'[^']*'|--all|\S+)`?", "Forward (f, in Repositories)"),
+    (r"`?mmw site forward`?", "Forward (f, in Repositories)"),
+    (r"`?mmw site combine '[^']*' \S+ \S+ --track \S+ --key KEY`? serves both",
+     "Combine (Repositories › More…) serves both"),
+    (r"`?mmw site merge '[^']*' '[^']*'`?", "Merge into… (Repositories › More…)"),
+    (r"`?mmw site merge \S+ \S+`?(?! --abandon)(?=[ ,;.)]|$)", "Merge into… (Repositories › More…)"),
+    (r"`?mmw site tidy`?", "Tidy (Mirror › More…)"),
+    (r"`?mmw site verify --repair`?", "Verify… (in Mirror)"),
+    (r"`?mmw site verify --points`?", "Verify… › Check points (in Mirror)"),
+    (r"`?mmw site check-signatures`?", "Check signatures (Mirror › More…)"),
+    (r"`?mmw site certs`?", "Sign certificates (in Serving)"),
+    (r"`?mmw site signing-key import (?:NAME|\S+) (?:--file )?(?:FILE|KEY)`?", "Import… (Signing keys, in Serving)"),
+    (r"`?mmw site signing-key generate (\S+?)`?(?=[)\s]|$)", r"Generate \1 (Signing keys, in Serving)"),
+)]
 
 
 class SiteApp(SectionedApp):
@@ -26,8 +51,9 @@ class SiteApp(SectionedApp):
     BUSY_NOTE = "a far-side job is running — update once it's done"
     BINDINGS = [Binding("s", "section('settings')", "Settings", show=False)]   # as it always opened them
 
-    def __init__(self, mset, problem=""):
-        self.open_problem = problem
+    def __init__(self, mset, problem="", *, gone: bool = False):
+        """`gone`: the mirror opened here before isn't there now (`problem`: why)."""
+        self.open_problem, self.gone = problem, gone and mset is None
         super().__init__()
         import threading
         self.mset = mset
@@ -38,7 +64,8 @@ class SiteApp(SectionedApp):
     def _titles(self) -> None:
         m = self.mset
         from mmw.site.mset import network_name
-        self.title = f"mmw · {network_name(m.network)} (far side)" if m else "mmw (far side)"
+        # With no root reachable its network isn't known: not "no network yet".
+        self.title = f"mmw · {network_name(m.network)} (far side)" if m and m.roots else "mmw (far side)"
         if m is None:
             self.sub_title = self.open_problem or "no mirror opened yet"
         else:
@@ -72,7 +99,7 @@ class SiteApp(SectionedApp):
         with self._reads:
             if mine < self._read_kept:
                 return
-            self._read_kept, self.mset = mine, got
+            self._read_kept, self.mset, self.gone = mine, got, False
         self._titles()
 
     def mirror_changed(self) -> None:
@@ -133,13 +160,84 @@ class SiteApp(SectionedApp):
 
         def label(ref):
             return next((s.label for s in getattr(home, "_states", []) if ref in (s.repo, s.label)), ref)
+        message = message.replace("mmw site verify --break-lock", "Break lock… (Mirror › More…)")
         found = MERGE_PENDING.search(message)
         if found is not None:
             message = (message[:found.start()] + f"finish the interrupted merge first: press M on "
                        f"{label(found.group(2))} to finish or abandon it" + message[found.end():])
         message = re.sub(r"\(mmw site merge \S+ (\S+) --abandon(: [^)]*)?\)",
                          lambda m: f"(M on {label(m.group(1))}, then Abandon{m.group(2) or ''})", message)
-        return message.replace("(mmw site move)", "(Move, in Mirror)")
+        for pattern, here in _HERE:
+            message = pattern.sub(here, message)
+        return message
+
+    # ── a lock a dead run left ──────────────────────────────────────────────
+
+    def refused(self, message: str) -> None:
+        """A page or a job said why something didn't go: when that is a lock
+        whose run isn't known to be working, Break lock is offered there and then."""
+        if "mmw site verify --break-lock" in message and self.mset is not None:
+            self.run_worker(lambda: self._read_locks(False), thread=True, group="site-locks", exclusive=True,
+                            exit_on_error=False)
+
+    def break_lock(self) -> None:
+        """Break lock…, asked for: what holds the mirror, and clear it (`mmw site verify --break-lock`)."""
+        self.run_worker(lambda: self._read_locks(True), thread=True, group="site-locks", exclusive=True,
+                        exit_on_error=False)
+
+    def _read_locks(self, asked: bool) -> None:
+        """**Blocking**: who holds each root's lock."""
+        from mmw.site.db import error_words
+        held, failed = [], []
+        for r in self.mset.roots:
+            try:
+                found = r.lock_holder()
+            except Exception as e:  # noqa: BLE001 — a host out of reach: said, the others still asked
+                failed.append(f"{r.info.name}: {error_words(e)}")
+                continue
+            if found is not None:
+                held.append((r.info.name, *found))
+        self.call_from_thread(self._ask_break_lock, held, failed, asked)
+
+    def _ask_break_lock(self, held, failed, asked: bool) -> None:
+        from mmw.site.lock import ALIVE, ELSEWHERE, GONE
+        from mmw.tui.ui.markup import escape
+        from mmw.tui.ui.dialog import ConfirmDialog
+        # A run still working is only ever broken by hand, never offered.
+        loose = [h for h in held if h[2] != ALIVE] or (held if asked else [])
+        if not loose:
+            if asked:
+                self.notify("; ".join(["No run holds this mirror's lock.", *failed]))
+            return
+        if isinstance(self.screen, ConfirmDialog):
+            return                              # it is being asked, or something else is
+        unsure = "whether it still runs can't be told"
+        said = {ALIVE: "still running", GONE: "that run is gone",
+                ELSEWHERE: "on another machine — can't be told from here"}
+        lines = [f"{name}: {who} — {said.get(kind, unsure)}" for name, who, kind in loose]
+        names = {name for name, _who, _kind in loose}
+        self.push_screen(
+            ConfirmDialog("Break the site lock?", escape("\n".join([*lines, *failed])) + "\n\nOnly if that run is gone — "
+                          "one still working would be cut under. Then do what was refused again.",
+                          confirm_label="Break lock", confirm_variant="error", cancel_variant="default"),
+            lambda ok: ok and self.run_worker(lambda: self._break_locks(names), thread=True, group="site-locks",
+                                              exit_on_error=False))
+
+    def _break_locks(self, names: set[str]) -> None:
+        from mmw.commands.site import break_locks
+        from mmw.site.db import error_words
+        try:
+            done = break_locks(self.mset, names)
+        except Exception as e:  # noqa: BLE001 — said
+            self.call_from_thread(self.notify, error_words(e), severity="error")
+            return
+        self.call_from_thread(self.notify, "; ".join(done) or "the lock was gone already")
+        self.call_from_thread(self._reload_shown)
+
+    def _reload_shown(self) -> None:
+        root = self.section(self.current_mode)
+        if root is not None and root.is_mounted:
+            root.reload()
 
     def root_of(self, repo: str):
         """The root holding `repo` (its interface: local now, ssh too)."""

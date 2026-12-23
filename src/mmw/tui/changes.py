@@ -35,7 +35,8 @@ class ChangesPage(Page):
         from mmw.core.point_diff import describe
         try:
             text = describe(await asyncio.to_thread(self._load_diffs), limit=SHOWN)
-        except (ValueError, LookupError, OSError) as exc:
-            text = str(exc)
+        except Exception as exc:  # noqa: BLE001 — an ssh host gone, a point gone: said on the page
+            from mmw.site.db import error_words
+            text = error_words(exc)
         if self.is_mounted:
             self.query_one('#changes-text', Static).update(text)

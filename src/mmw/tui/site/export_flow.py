@@ -3,7 +3,6 @@ network — pick the network (those sent to before, or a new one), the
 repositories, and what goes; then the bundle is written on a progress page."""
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,8 +34,9 @@ class ExportChoice:
     labels: tuple
 
 
-def _default_out(network: str, target: str) -> str:
-    return str(Path.home() / f"{network}-to-{target or 'network'}-{time.strftime('%Y%m%d')}.tar")
+def _default_out(network: str | None, target: str) -> str:
+    from mmw.site.export import default_name
+    return str(Path.home() / default_name(network, target))
 
 
 class ExportPage(Page):
@@ -53,7 +53,7 @@ class ExportPage(Page):
         self._network, self._targets, self._repos = network, targets, repos
         self._plan = None
         self._error: str | None = None
-        self.subtitle = f"from {network}"
+        self.subtitle = f"from {network}" if network else "from this mirror"
 
     def compose_body(self) -> ComposeResult:
         fields = []
@@ -167,8 +167,28 @@ class ExportPage(Page):
             self.set_status(self._error or "still working out what it would send…", "error")
             return
         target, mode, since, repos, out = self._choice()
-        self.dismiss(ExportChoice(target, out, repos, mode, since, self._plan.bytes,
-                                  tuple((label, label) for label in sorted(self._plan.per_repo))))
+        self._go_with(out, ExportChoice(target, out, repos, mode, since, self._plan.bytes,
+                                        tuple((label, label) for label in sorted(self._plan.per_repo))))
+
+    @work(thread=True, exclusive=True, group="export-out", exit_on_error=False)
+    def _go_with(self, out: str, choice: ExportChoice) -> None:
+        from mmw.site.export import replaces
+        self.app.call_from_thread(self._ask_replace, replaces(out), choice)
+
+    def _ask_replace(self, there: str | None, choice: ExportChoice) -> None:
+        """A file already at Write to is never replaced unasked."""
+        if not self.is_attached:
+            return
+        if there is None:
+            self.dismiss(choice)
+            return
+        from mmw.tui.ui.markup import escape
+
+        from mmw.tui.ui.dialog import ConfirmDialog
+        self.app.push_screen(
+            ConfirmDialog("Replace the file there?", escape(f"{there}."), confirm_label="Replace",
+                          confirm_variant="warning", cancel_variant="default"),
+            lambda ok: ok and self.dismiss(choice))
 
 
 class ExportRun(RunView):
@@ -201,7 +221,7 @@ class ExportRun(RunView):
             self.app.call_from_thread(self._show_notes)
 
     def _warnings(self, notes) -> str:
-        from textual.markup import escape
+        from mmw.tui.ui.markup import escape
         return "".join(f"\n[$warning]⚠ {escape(note)}[/]" for note in notes)
 
     def _show_notes(self) -> None:
@@ -212,7 +232,7 @@ class ExportRun(RunView):
         return self._warnings(self._notes)
 
     def _done(self, result) -> None:
-        from textual.markup import escape
+        from mmw.tui.ui.markup import escape
         self.query_one("#run-done", Static).update(
             f"[b $success]✓ wrote {escape(result.out)} — {result.points} point(s) for {escape(result.target)}[/]\n"
             f"next time, only newer points are sent to {escape(result.target)}" + self._warnings(result.notes))

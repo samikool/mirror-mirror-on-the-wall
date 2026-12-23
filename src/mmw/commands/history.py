@@ -81,7 +81,7 @@ def prepare(cfg, *, network=None, repos=None, since=None):
         units = network_mirrors(net, cfg, cfg.settings.mirror_dir)
     else:
         units = list({u.name: u for u in [*cfg.mirrors, *available_mirrors(cfg, cfg.settings.mirror_dir)]}.values())
-    names = {repository_key(u): repository_label(repository_key(u), cfg) for u in units}
+    names = {key: repository_label(key, cfg) for key in {repository_key(u): None for u in units}}
     chosen = resolve_repo_refs(list(repos), names) if repos else sorted(names)
     cutoff = resolve_when(since)[:8] + 'T000000Z' if since and 'T' not in since.upper() else (
         resolve_when(since) if since else None)

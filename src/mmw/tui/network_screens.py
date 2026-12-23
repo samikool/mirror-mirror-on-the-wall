@@ -10,14 +10,13 @@ form *mode*, not a second implementation: Add picks the directory the network
 is published **under** (the network name is created inside it); Edit shows and
 saves the directory it publishes **into**, verbatim.
 """
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import Vertical
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Checkbox, Input, Label, SelectionList, Static
 from textual.widgets.selection_list import Selection
 
@@ -28,7 +27,7 @@ from mmw.tui import networks
 from mmw.tui.ui.form import Form, PathField, TextField, ToggleField
 from mmw.tui.ui.page import Page
 from mmw.tui.ui.wizard import Wizard
-from mmw.tui.ui.widgets import Button, JumpSelectionList
+from mmw.tui.ui.widgets import Button, JumpSelectionList, safe_id
 
 
 @dataclass
@@ -40,11 +39,12 @@ class _Axis:
     values: dict[str, list[str]]          # dimension name → values on offer
     chosen: "config.NetworkSelect | None"
 
+    # safe_id: two addresses that differ only in punctuation never share one.
     def _id(self, dim: str) -> str:
-        return "axis-" + re.sub(r"[^a-zA-Z0-9_-]", "-", self.source) + "-" + dim
+        return safe_id(self.source, prefix="axis-") + "-" + dim
 
     def block_id(self) -> str:
-        return "axis-block-" + re.sub(r"[^a-zA-Z0-9_-]", "-", self.source)
+        return safe_id(self.source, prefix="axis-block-")
 
     def _picked(self, dim: str, available: list[str]) -> set[str]:
         """Empty in the stored select means all — show that as everything ticked."""
@@ -63,7 +63,7 @@ class _Axis:
             picked = self._picked(d.name, values)
             yield Label(f"[dim]{d.name}[/]", classes="axis-dim")
             yield JumpSelectionList(
-                *[Selection(v, v, v in picked) for v in values],
+                *[Selection(escape(v), v, v in picked) for v in values],
                 id=self._id(d.name),
                 classes="axis-list",
                 compact=True,
@@ -83,9 +83,21 @@ class _Axis:
             chosen = list(sl.selected)
             if not chosen:
                 return None
-            # Everything ticked is stored as "all", so the network keeps
-            # following the source as new suites or arches appear.
-            picked[d.name] = [] if set(chosen) == set(values) else chosen
+            stored = self.chosen.dims.get(d.name, []) if self.chosen is not None else []
+            if set(chosen) == self._picked(d.name, values) & set(values):
+                # Not touched: as stored — a list stays that list, even when it
+                # names all there is today, and "all" stays all.
+                picked[d.name] = list(stored)
+            elif set(chosen) == set(values):
+                # Everything ticked is stored as "all", so the network keeps
+                # following the source as new suites or arches appear.
+                picked[d.name] = []
+            else:
+                # What it names that isn't here (yet) has no box to untick.
+                picked[d.name] = chosen + [v for v in stored if v not in values]
+        for name, stored in (self.chosen.dims if self.chosen is not None else {}).items():
+            if stored and not self.values.get(name):
+                picked[name] = list(stored)             # nothing of it to show yet: kept
         return config.NetworkSelect(source=self.source, **picked)
 
 
@@ -106,8 +118,12 @@ def build_axes(mirrors, existing_select) -> "list[_Axis]":
             dimensions=dims,
             values={d.name: sorted({m.dims[d.unit_key] for m in group if m.dims.get(d.unit_key)})
                     for d in dims},
-            chosen=chosen_by_source.get(config.normalize_url(source)),
+            chosen=chosen_by_source.pop(config.normalize_url(source), None),
         ))
+    # Selected, but not mirrored yet (its first sync is to come): listed too,
+    # so a save keeps it as it is, and it can be unticked.
+    axes += [_Axis(source=s.source, label="not mirrored yet", dimensions=(), values={}, chosen=s)
+             for s in chosen_by_source.values()]
     return axes
 
 
@@ -184,9 +200,11 @@ class NetworkForm(Vertical):
             if add:
                 yield Label("", id="preview")
         with Vertical(id="nf-repos"):
-            yield Label("[dim]Which repositories to include · ctrl+a toggles all[/]")
+            follows = net is not None and not net.select
+            yield Label("[dim]Which repositories to include · ctrl+a toggles all"
+                        + (" · all: later ones too" if follows else "") + "[/]", id="nf-repos-note")
             yield JumpSelectionList(
-                *[Selection(f"{a.label}  {a.source}", a.source, a.source in self._checked_sources)
+                *[Selection(escape(f"{a.label}  {a.source}"), a.source, a.source in self._checked_sources)
                   for a in self._axes],
                 id="repo-checklist",
                 compact=True,
@@ -254,6 +272,15 @@ class NetworkForm(Vertical):
 
     def selects(self) -> "list[config.NetworkSelect]":
         return [s for s in (a.to_select(self) for a in self.checked_axes()) if s is not None]
+
+    def _stored_select(self, selects: "list[config.NetworkSelect]") -> "list[config.NetworkSelect]":
+        """What is saved for `selects`. A network without a `select` serves
+        every repository, ones added later included: with all still ticked it
+        stays that way, never a list of today's."""
+        follows = self._network is not None and not self._network.select
+        if follows and len(selects) == len(self._axes) and not any(v for s in selects for v in s.dims.values()):
+            return []
+        return selects
 
     # ── values ───────────────────────────────────────────────────────────────
 
@@ -344,7 +371,7 @@ class NetworkForm(Vertical):
             "name": self.network_name(),
             "root": self._root(),
             "bundle_dir": Path(bundle) if bundle else None,
-            "select": selects,
+            "select": self._stored_select(selects),
             "prune": self._flag("prune-switch"),
             "dist_upgrade": self._flag("du-switch"),
             "history": self._flag("history-switch"),

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from textual import on
 from textual.app import ComposeResult
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Label
 
 from mmw.tui.ui.form import Heading

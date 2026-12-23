@@ -10,12 +10,12 @@ from pathlib import Path
 
 from textual.app import ComposeResult
 from textual.containers import ScrollableContainer, Vertical
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Checkbox, Input, Label, Static
 
 from mmw.core import config
 from mmw.providers import get_provider
-from mmw.tui.ui.form import Heading
+from mmw.tui.ui.form import Heading, whole_number_problem
 
 
 class WizardStep(Static):
@@ -49,13 +49,19 @@ class StepSettings(WizardStep):
         yield Input(placeholder="10", id="max-connections", value=str(self._max_connections),
                     compact=True)
 
+    def problem(self) -> str | None:
+        """What is wrong with the settings typed, or None."""
+        return whole_number_problem("Max concurrent connections", self._connections(), 1, config.MAX_THREADS)
+
+    def _connections(self) -> str:
+        return self.query_one("#max-connections", Input).value.strip() or "10"
+
+    def mirror_dir(self) -> Path:
+        return Path(self.query_one("#mirror-dir", Input).value.strip() or "./mirror").expanduser()
+
     def get_settings(self) -> tuple[Path, int]:
-        mirror_dir = Path(self.query_one("#mirror-dir", Input).value or "./mirror")
-        try:
-            conns = int(self.query_one("#max-connections", Input).value or "10")
-        except ValueError:
-            conns = 10
-        return mirror_dir, conns
+        """(pool directory, connections) — ask `problem()` first."""
+        return self.mirror_dir(), int(self._connections())
 
 class StepConfirm(WizardStep):
 

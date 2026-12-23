@@ -10,7 +10,7 @@ from dataclasses import replace
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Static
 
 from mmw.core import config

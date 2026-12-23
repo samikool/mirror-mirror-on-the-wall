@@ -269,7 +269,7 @@ def test_save_refuses_to_write_a_config_that_cannot_be_loaded(tmp_path):
     command."""
     cfg = _sample_config()
     cfg.sources[1].name = cfg.sources[0].name      # duplicate source name
-    with pytest.raises(ValueError, match="unloadable"):
+    with pytest.raises(ValueError, match="mmw.toml is unchanged"):
         config.save(cfg, tmp_path)
     assert not config.config_path(tmp_path).exists(), "nothing may reach disk"
 
@@ -277,7 +277,7 @@ def test_save_refuses_to_write_a_config_that_cannot_be_loaded(tmp_path):
 def test_save_refuses_duplicate_network_names(tmp_path):
     cfg = _sample_config()
     cfg.networks.append(cfg.networks[0].model_copy(deep=True))
-    with pytest.raises(ValueError, match="unloadable"):
+    with pytest.raises(ValueError, match="mmw.toml is unchanged"):
         config.save(cfg, tmp_path)
 
 

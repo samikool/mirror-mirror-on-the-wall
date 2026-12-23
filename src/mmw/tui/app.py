@@ -9,6 +9,7 @@ from textual.signal import Signal
 from textual.theme import Theme
 
 from mmw.core import config
+from mmw.core.words import words
 from mmw.tui.navigation import SECTION_MODES, SECTIONS
 from mmw.tui.sections.networks import NetworksPage
 from mmw.tui.sections.publish import PublishSection
@@ -40,7 +41,8 @@ class MmwApp(SectionedApp):
                  max_connections: int | None = None,
                  start_sync_with: "tuple[list[config.MirrorConfig], bool] | None" = None,
                  start_sync_selection: "tuple[object, bool] | None" = None,
-                 start_past: "tuple[str | None, str | None, str | None] | None" = None):
+                 start_past: "tuple[str | None, str | None, str | None] | None" = None,
+                 start_network: str | None = None):
         if initial_section not in (*SECTION_MODES, "setup"):
             raise ValueError(f"unknown section {initial_section!r} "
                              f"(one of: {', '.join(SECTION_MODES)})")
@@ -54,6 +56,7 @@ class MmwApp(SectionedApp):
         # `mmw sync --as-of/--from-url` without --quiet: (as_of, from_url, repo),
         # opened on the Add a past point page, already looking.
         self._start_past = start_past
+        self.start_network = start_network      # `mmw publish -n NAME`: the network Networks opens on
         self._resolving = False
         self._resolve_gen = 0
         self._resolve_stop: threading.Event | None = None
@@ -117,6 +120,26 @@ class MmwApp(SectionedApp):
     def _update_mirror_dir(self):
         return self.cfg.settings.mirror_dir if self.cfg is not None else None
 
+    async def action_update(self) -> None:
+        """Settings' Update mmw…, and `u`: the newer mmw found at the start,
+        or looked for now (`mmw update`)."""
+        if self._update_offer is not None:
+            super().action_update()
+            return
+        self.notify("Looking for a newer mmw…")
+        self.run_worker(self._look_for_update(), group="update-look", exclusive=True)
+
+    async def _look_for_update(self) -> None:
+        from mmw.core import update as U
+        newest = await asyncio.to_thread(U.newest_release)
+        offer = U.offer(newest)
+        if offer is not None:
+            self.offer_update(offer)
+        elif newest is None:
+            self.notify("Couldn't reach PyPI to check for a newer mmw.", severity="warning")
+        else:
+            self.notify(f"mmw {U.current_version()} is the newest.")
+
     def _theme_changed(self, theme: Theme) -> None:
         # Not exclusive: cancelling a worker does not stop a write already
         # handed to a thread, so queue behind the lock instead.
@@ -165,7 +188,7 @@ class MmwApp(SectionedApp):
             return config.load(self.cfg_dir)
         except (OSError, ValueError) as e:       # TOML and validation errors are ValueErrors
             raise ValueError(f"{config.CONFIG_FILENAME} was changed outside this app and can't be read — "
-                             f"nothing was written; fix it first: {e}") from None
+                             f"nothing was written; fix it first: {words(e)}") from None
 
     async def _write_config(self, change: Callable[[config.Config], config.Config]) -> None:
         """Caller holds `_save_lock`."""

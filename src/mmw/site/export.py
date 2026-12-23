@@ -502,6 +502,31 @@ class _Joined:
         return buf[:n]
 
 
+def default_name(network: str | None, target: str) -> str:
+    """A name for `target`'s bundle; `network`: this mirror's (an adopted one may have none yet)."""
+    import time
+    return f"{network or 'mirror'}-to-{target or 'network'}-{time.strftime('%Y%m%d')}.tar"
+
+
+def replaces(out: str) -> str | None:
+    """What writing to `out` would replace, in words — asked first; None: nothing."""
+    from mmw.core import disk_io
+    path = Path(out).expanduser()
+    if out == "-" or not disk_io.ops.exists(path) or disk_io.ops.is_dir(path):
+        return None
+    return f"{path} is an earlier bundle" if is_bundle(path) else f"{path} is there already, and is no bundle"
+
+
+def is_bundle(path: Path) -> bool:
+    import tarfile
+    try:
+        with tarfile.open(path, mode="r:") as tar:
+            first = tar.next()
+    except (OSError, tarfile.TarError):
+        return False
+    return first is not None and first.name == ".mmw/manifest.jsonl"
+
+
 def export_bundle(mset, target: str, out: str, *, repos: set[str] | None = None, mode: str = "new",
                   since: str | None = None, dry_run: bool = False, progress=None,
                   stop_event=None, on_plan=None) -> ExportResult:
@@ -519,6 +544,8 @@ def export_bundle(mset, target: str, out: str, *, repos: set[str] | None = None,
     for root in mset.roots:
         known += [t for t in root.export_targets() if t not in known]
     final = None if out == "-" else Path(out).expanduser()        # one path for the spool and the tar
+    if final is not None and not dry_run and final.is_dir():
+        raise ValueError(f"{final} is a folder — name the file to write: {final / default_name(mset.network, target)}")
     spool, notes = _open_spool(final, dry_run)
     notes += getattr(mset, "left_out", list)()                    # what a root out of reach has isn't sent
     try:

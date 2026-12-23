@@ -26,8 +26,9 @@ class CheckPointsPage(Page):
         try:
             found = await asyncio.to_thread(self._read_points)
             text = describe_points(found)
-        except (ValueError, LookupError, OSError) as e:
-            text = str(e)
+        except Exception as e:  # noqa: BLE001 — an ssh host gone, a point gone: said on the page
+            from mmw.site.db import error_words
+            text = error_words(e)
         if self.is_mounted:
             self.query_one('#points-result', Static).update(text)
 

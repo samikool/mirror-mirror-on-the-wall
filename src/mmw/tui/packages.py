@@ -7,12 +7,14 @@ from pathlib import Path
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.screen import ModalScreen
 from textual.widgets import Checkbox, Label, ListItem, ListView, Select, SelectionList, Static
 from textual.widgets.selection_list import Selection
 
 from mmw.core import layers
+from mmw.core.words import words
+from mmw.tui.ui.dialog import ConfirmDialog
 from mmw.tui.ui.form import ChoiceField, Form, ToggleField
 from mmw.tui.ui.page import Page
 from mmw.tui.ui.widgets import Button
@@ -211,7 +213,7 @@ class NetworkPackagesPage(Page):
                 cfg, self.network_name, repo.name, signing=c["signing"], key=c["key"],
                 contents=c["contents"], drop_valid_until=c["drop_valid_until"]))
         except ValueError as e:
-            self.set_status(str(e).splitlines()[-1] if "\n" in str(e) else str(e), "error")
+            self.set_status(words(e), "error")
             return
         if await self._rebuild():
             self.set_status(f"Saved — publish {self.network_name} to serve it.", "ok")
@@ -263,8 +265,8 @@ class NetworkPackagesPage(Page):
                 suite=suite, component=component,
                 signing=c["signing"] if new_layer else None, key=c["key"] if new_layer else None,
                 ask=lambda clash: answers[clash.filename])
-        except ValueError as e:
-            self.set_status(str(e), "error")
+        except (ValueError, OSError) as e:
+            self.set_status(words(e), "error")
             return
         # Only this network's layers, applied to the config as it is now.
         await self.app.save_config(lambda cur: layers.with_network_layers(cur, out.cfg, self.network_name))
@@ -281,12 +283,17 @@ class NetworkPackagesPage(Page):
         if index is None or not 0 <= index < len(self._rows):
             self.set_status("Highlight a package to remove.", "warning")
             return
-        _, name = self._rows[index]
+        location, name = self._rows[index]
+        if not await self.app.push_screen_wait(ConfirmDialog(
+                "Remove package", f"Remove [b]{escape(name)}[/b]{escape(f' ({location})' if location else '')} from "
+                f"{escape(self._repo().name)} in {escape(self.network_name)}? mmw's copy is deleted; the next publish drops it.",
+                "Remove")):
+            return
         try:
             await asyncio.to_thread(layers.remove_package, self.app.cfg, self.app.cfg.settings.mirror_dir,
                                     name, into=self._repo().name, network=self.network_name)
-        except ValueError as e:
-            self.set_status(str(e), "error")
+        except (ValueError, OSError) as e:
+            self.set_status(words(e), "error")
             return
         await self._list()
         if await self._rebuild():
@@ -392,8 +399,8 @@ class AddPackagesPage(Page):
                     kw["ask"] = lambda clash, answers=answers: answers[clash.filename]
                 out = await asyncio.to_thread(layers.add_packages, cfg, mirror_dir, self.paths, into=into,
                                               network=network, **kw)
-            except ValueError as e:
-                notes.append(f"{_label(target)}: {e}")
+            except (ValueError, OSError) as e:
+                notes.append(f"{_label(target)}: {words(e)}")
                 continue
             if out.cfg is not cfg and network:
                 await self.app.save_config(

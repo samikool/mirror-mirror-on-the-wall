@@ -14,7 +14,7 @@ from pathlib import Path
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import Horizontal
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import DirectoryTree, Input, Label
 
 from mmw.core import disk_io
@@ -83,7 +83,8 @@ class PathPickPage(Page):
         self.subtitle = subtitle or "browse, or type a path and press enter"
         self._dirs_only = dirs_only
         self._suffixes = suffixes
-        self._root, self._selected = _resolve_start(start)
+        self._root, self._selected = _resolve_start(start, files=not dirs_only)
+        self._preset = self._selected != self._root     # a file is chosen already: opening its folder keeps it
 
     def compose_body(self) -> ComposeResult:
         with Horizontal(id="path-row"):
@@ -115,6 +116,9 @@ class PathPickPage(Page):
         boxes = list(self.query("#path-input").results(Input))
         if not boxes or boxes[0].value.strip() != str(self._selected):
             return
+        if self._preset and event.node.is_root:
+            return                              # the tree showing itself, not a choice
+        self._preset = False
         if entry is not None:
             self._set_selected(entry.path)
 
@@ -204,7 +208,7 @@ class PathPickPage(Page):
         self.dismiss(str(path))
 
 
-def _resolve_start(start: str) -> "tuple[Path, Path]":
+def _resolve_start(start: str, files: bool = True) -> "tuple[Path, Path]":
     """(root to browse, path to preselect) from whatever the caller had.
 
     An empty or nonexistent value must still open *somewhere* — falling back to
@@ -213,4 +217,6 @@ def _resolve_start(start: str) -> "tuple[Path, Path]":
     path = Path(start).expanduser() if start.strip() else Path.cwd()
     if not disk_io.ops.exists(path):
         path = Path.cwd()
-    return (path, path) if disk_io.ops.is_dir(path) else (path.parent, path)
+    if disk_io.ops.is_dir(path):
+        return path, path
+    return path.parent, path if files else path.parent

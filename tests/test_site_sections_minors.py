@@ -163,7 +163,7 @@ def test_mirror_says_the_same_words_for_a_root_gone(adopted, mirror_folder, tmp_
     async def check(app, pilot):
         shutil.move(mirror_folder, tmp_path / "unplugged")
         await _to(pilot, app, "3", "mirror")
-        await until(pilot, lambda: any(LOCAL_HINT in r[4] for r in _table(app, "mirror-roots")))
+        await until(pilot, lambda: any(LOCAL_HINT in r[1] for r in _table(app, "mirror-roots")))
     _run(adopted, check)
 
 

@@ -18,7 +18,7 @@ from pathlib import Path
 from textual import work
 from textual.app import ComposeResult
 from textual.containers import Vertical
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widget import Widget
 from textual.widgets import Label
 

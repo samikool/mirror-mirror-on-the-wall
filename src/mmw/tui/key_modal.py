@@ -28,7 +28,7 @@ from pathlib import Path
 from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Input, Label, OptionList, TextArea
 
 from mmw.core import keys

@@ -210,7 +210,8 @@ def error_words(e: BaseException) -> str:
         # Integrity, programming, interface and the rest: no disk or permission mends them — mmw's own mistake.
         return (f"mmw hit an internal database error ({type(e).__name__}: {e}) — this is a bug in mmw, not your "
                 "disk: please report it with the command you ran and this message")
-    return str(e).strip("'\"")
+    from mmw.core.words import words
+    return words(e).strip("'\"")
 
 
 def _guard(conn, call, *args):

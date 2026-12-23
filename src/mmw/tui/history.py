@@ -288,7 +288,7 @@ class HistoryPage(Page):
         from mmw.core.format import fmt_size
         from mmw.core.pool import Pool, PoolBusy
         from mmw.site.versionref import day_time
-        from textual.markup import escape
+        from mmw.tui.ui.markup import escape
         from mmw.tui.ui.dialog import ConfirmDialog
         row = self._picked('delete')
         if row is None:

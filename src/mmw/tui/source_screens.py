@@ -22,7 +22,7 @@ from copy import deepcopy
 
 from textual import on, work
 from textual.app import ComposeResult
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Checkbox, Input, Select, TextArea
 
 from mmw.core import config

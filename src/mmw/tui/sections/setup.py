@@ -11,10 +11,11 @@ from pathlib import Path
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import Vertical
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Input, Label, Static
 
 from mmw.core import config
+from mmw.core.words import words
 from mmw.tui.add_source import AddSourcePage
 from mmw.tui.ui.dialog import ConfirmDialog
 from mmw.tui.ui.wizard import Wizard
@@ -91,7 +92,12 @@ class SetupPage(Wizard):
 
     async def leave(self, step: int) -> bool:
         if step == 0:
-            self._mirror_dir, self._max_connections = self.query_one(StepSettings).get_settings()
+            settings = self.query_one(StepSettings)
+            if problem := settings.problem():
+                self.set_status(problem, "error")
+                self.query_one("#max-connections").focus()
+                return False
+            self._mirror_dir, self._max_connections = settings.get_settings()
         self.set_status("")
         return True
 
@@ -116,11 +122,11 @@ class SetupPage(Wizard):
         if picked is None:
             return
         paths = list(dict.fromkeys([*self._bundle_paths, Path(picked)]))
-        mirror_dir, _ = self.query_one(StepSettings).get_settings()
+        mirror_dir = self.query_one(StepSettings).mirror_dir()
         try:
             cfg, notes = await asyncio.to_thread(prepare, paths, mirror_dir)
         except (OSError, ValueError) as exc:
-            self.set_status(str(exc), "error")
+            self.set_status(words(exc), "error")
             return
         self._bundle_paths, self._recovered = paths, cfg
         self._planned = list(cfg.sources)
@@ -140,7 +146,7 @@ class SetupPage(Wizard):
             cfg = await asyncio.to_thread(build_config, self._mirror_dir, self._max_connections,
                                           self._planned, self._recovered)
         except ValueError as exc:
-            self.set_status(str(exc), "error")
+            self.set_status(words(exc), "error")
             return
         edited = await self.app.push_screen_wait(BundleConfigReviewPage(cfg))
         if edited is not None:
@@ -186,7 +192,7 @@ class SetupPage(Wizard):
                                           self._planned, self._recovered)
             await asyncio.to_thread(config.save, cfg, self.app.cfg_dir)
         except Exception as e:  # noqa: BLE001 — a refusal must be readable
-            message = (f"Could not write mmw.toml: {e} — nothing was written. Go back and adjust "
+            message = (f"Could not write mmw.toml: {words(e)} — nothing was written. Go back and adjust "
                        "the repositories, or quit and import with `mmw add -f`.")
             self.set_status(message, "error")
             self.notify(message, severity="error", timeout=20)

@@ -10,11 +10,12 @@ from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import DataTable, Static
 
 from mmw.core.format import fmt_size
 from mmw.site import ops
+from mmw.site.db import error_words
 from mmw.site.home import keep_words, lag_words
 from mmw.tui.site.home import (ActionRun, CaSetupPage, MoveRootPage, MoveRun, PassphrasePage, ServeBundlePage,
                                TidyRun, _bundle_when, _recheck, _rechecked, _verified, _verify, and_list, where)
@@ -63,7 +64,7 @@ class BundlesSection(SiteSection):
             "Apply (a): pick the .tar (or stage folder), review, place new hostnames, then it runs in Activity.\n"
             "As of (b): serve every repository as it was after a bundle — each stays pinned there until\n"
             "you forward it (mmw site serve-bundle). Send history (x): a bundle of this mirror's points\n"
-            "for another network (mmw site export).")
+            "for another network (mmw site bundle).")
     BINDINGS = [
         Binding("a", "apply", "Apply"),
         Binding("b", "serve_bundle", "As of"),
@@ -103,6 +104,7 @@ class BundlesSection(SiteSection):
             self._no_read()
             self._states, self._bundles = [], []
             self.query_one("#bundles-none", Static).update(
+                escape(self.no_mirror_text()) if self.app.gone else
                 "No mirror yet — applying a bundle makes one (or adopt the mirror you have in Repositories).")
             return
         self._read(self._begin_read())
@@ -115,7 +117,7 @@ class BundlesSection(SiteSection):
             states = [st for _name, st in ops.set_status(mset)]
             bundles = arrived_bundles(mset)
         except Exception as e:  # noqa: BLE001 — an ssh root down: said on the page
-            self.app.call_from_thread(self._read_failed, gen, str(e))
+            self.app.call_from_thread(self._read_failed, gen, error_words(e))
             return
         self.app.call_from_thread(self._show, gen, states, bundles)
 
@@ -167,7 +169,7 @@ class BundlesSection(SiteSection):
             for root in self.app.mset.roots:
                 targets += [t for t in root.export_targets() if t not in targets]
         except Exception as e:  # noqa: BLE001
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
         self.app.call_from_thread(self._export_page, targets)
 
@@ -193,7 +195,7 @@ class BundlesSection(SiteSection):
         try:
             steps = ops.bundle_plan(self.app.mset, stamp)
         except Exception as e:  # noqa: BLE001 — an ssh root down: said on the page
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
         self.app.call_from_thread(self._confirm_bundle, stamp, steps)
 
@@ -209,7 +211,7 @@ class BundlesSection(SiteSection):
                           "Each suite serves its newest point from then; repositories that came later stay "
                           "as they are. Each stays pinned there until you forward it.",
                           confirm_label="Serve", confirm_variant="primary", cancel_variant="default",
-                          details="\n".join(s.line() for s in steps)),
+                          details=escape("\n".join(s.line() for s in steps))),
             lambda ok: ok and self._switch(steps, f"As of the {when} bundle"))
 
     def action_apply(self) -> None:
@@ -236,7 +238,7 @@ class BundlesSection(SiteSection):
             plan = plan_apply(self.app.mset, path)
             placing = plan_set_apply(self.app.mset, path, deploy=set(deploy or ()))
         except Exception as e:  # noqa: BLE001 — not a bundle, and the like
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
         if placing.foreign:
             if deploy is None and placing.not_here:
@@ -261,13 +263,16 @@ class BundlesSection(SiteSection):
         if placing is not None and any(o not in here for o in placing.owner.values()):
             # A new hostname needs a root, or a root is missing: place first.
             from mmw.tui.site.place import PlacePage
+            back = {repo: owner for host, owner in placing.owner.items() if owner is not None and owner not in here
+                    for repo in placing.hosts.get(host, ())}         # its root isn't here: held back, whatever is ticked
             self.set_status("")
             self.app.push_screen(PlacePage(placing, path, self.app.mset),
                                  lambda c: c and self.app.push_screen(
-                                     ApplyReviewPage(plan, path, said, placing.foreign), lambda r: self._chosen(r, c.place)))
+                                     ApplyReviewPage(plan, path, said, placing.foreign, picked=c.only, back=back),
+                                     lambda r: self._chosen(r, c.place)))
             return
         banner = self.query_one("#bundles-banner", Static)
-        banner.update(f"▶ {Path(path).name}: {plan.network} → {plan.created} · "
+        banner.update(f"▶ {escape(Path(path).name)}: {plan.network} → {plan.created} · "
                       f"{sum(1 for r in plan.rows if not r.unchanged)} repositories change")
         banner.display = True
         self.set_status("")
@@ -297,7 +302,8 @@ class MirrorSection(SiteSection):
             "A: adopt trees mmw didn't make (mmw site adopt); r: add a root (mmw site open);\n"
             "m: move a repository to another root (mmw site move); v: verify served files, and repair;\n"
             "o: trees adopted from; t: tidy moved repositories' old copies; g: check adopted signatures;\n"
-            "i: local instances — other mmw instances this site serves (mmw site local).")
+            "i: local instances — other mmw instances this site serves (mmw site local);\n"
+            "B: break lock — clear the lock a run that is gone left (mmw site verify --break-lock).")
     BINDINGS = [
         Binding("A", "adopt", "Adopt"),
         Binding("r", "add_root", "Add root"),
@@ -307,8 +313,9 @@ class MirrorSection(SiteSection):
         Binding("t", "tidy", "Tidy", show=False),
         Binding("g", "check_signatures", "Check signatures", show=False),
         Binding("i", "local_instances", "Local instances", show=False),
+        Binding("B", "break_lock", "Break lock…", show=False),
     ]
-    MORE = ("adopted", "tidy", "check_signatures")
+    MORE = ("adopted", "tidy", "check_signatures", "break_lock")
 
     def __init__(self):
         super().__init__()
@@ -331,7 +338,7 @@ class MirrorSection(SiteSection):
                 "btn-mirror-verify": "verify", "btn-mirror-local": "local_instances"}
 
     def first_load(self) -> None:
-        self.query_one("#mirror-roots", DataTable).add_columns("Root", "Location", "Hostnames", "Free", "State")
+        self.query_one("#mirror-roots", DataTable).add_columns("Root", "State", "Location", "Hostnames", "Free")
         self.reload()
 
     def reload(self) -> None:
@@ -356,7 +363,7 @@ class MirrorSection(SiteSection):
             try:
                 hosts = ", ".join(sorted(r.hostnames())) or "none yet"
             except Exception as e:  # noqa: BLE001 — an ssh root gone quiet: said in its row
-                rows.append((r.info.name, r.info.location, "", "", f"unreachable — {e}"))
+                rows.append((r.info.name, f"unreachable — {error_words(e)}", r.info.location, "", ""))
                 continue
             try:
                 rep = r.space()
@@ -367,9 +374,9 @@ class MirrorSection(SiteSection):
             except Exception as e:  # noqa: BLE001 — an older mmw over ssh: the rest still shows
                 free_text = ""
                 notes.append(f"{r.info.name}: space not known — {e}")
-            rows.append((r.info.name, r.info.location, hosts, free_text, "here"))
+            rows.append((r.info.name, "here", r.info.location, hosts, free_text))
         for name in mset.missing:
-            rows.append((name, "", "", "", f"MISSING — {mset.missing_hint(name, self.OPEN_HOW)}"))
+            rows.append((name, f"MISSING — {mset.missing_hint(name, self.OPEN_HOW)}", "", "", ""))
         try:
             states = ops.set_status(mset)
         except Exception as e:  # noqa: BLE001 — said on the page
@@ -386,7 +393,7 @@ class MirrorSection(SiteSection):
         t = self.query_one("#mirror-roots", DataTable)
         t.clear()
         for row in rows:
-            t.add_row(*row, key=row[0])
+            t.add_row(*map(Text, row), key=row[0])
         self.query_one("#mirror-space", Static).update(space)
         self.query_one(WaysIn).display = self.no_roots()       # none left: open one, or adopt afresh
         then()
@@ -418,10 +425,10 @@ class MirrorSection(SiteSection):
                 self.app.call_from_thread(offer_install, self, path, e, lambda: self.add_root_path(path),
                                           self.set_status)
             else:
-                self.app.call_from_thread(self.set_status, str(e), "error")
+                self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
         except Exception as e:  # noqa: BLE001 — another mirror's root, ssh refused: said on the page
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
         self.app.call_from_thread(self.after, msg)
 
@@ -443,7 +450,7 @@ class MirrorSection(SiteSection):
 
     def action_adopted(self) -> None:
         if self.app.mset is None:
-            self.set_status(self.NO_MIRROR, "error")
+            self.set_status(self.no_mirror_text(), "error")
             return
         self._adopted_read(list(self.app.mset.roots))
 
@@ -452,7 +459,7 @@ class MirrorSection(SiteSection):
         try:
             rows = [(r, o) for r in roots for o in r.originals()]
         except Exception as e:  # noqa: BLE001
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
         from mmw.tui.site.settings_flow import AdoptedPage
         self.app.call_from_thread(self.app.push_screen, AdoptedPage(rows), self._adopted_remove)
@@ -464,7 +471,7 @@ class MirrorSection(SiteSection):
         root, o = picked
         from mmw.commands.site import roots_beside, where_adopted
         every, where = roots_beside(root, self.app.mset.roots), where_adopted(root, o)
-        refused = (f"\nNot adopted from it (refused): {', '.join(o.refused)} — removing it loses those files."
+        refused = escape(f"\nNot adopted from it (refused): {', '.join(o.refused)} — removing it loses those files."
                    if o.refused else "")
         self.app.push_screen(
             ConfirmDialog(f"Remove {where}?", f"It frees {fmt_size(o.frees)}; what was adopted from it stays "
@@ -479,7 +486,7 @@ class MirrorSection(SiteSection):
         """Move a repository to another root: which one, then where — once
         the list of repositories is read."""
         if self.app.mset is None:
-            self.set_status(self.NO_MIRROR, "error")
+            self.set_status(self.no_mirror_text(), "error")
             return
         self._when_read(self._move_pick)
 
@@ -543,7 +550,7 @@ class MirrorSection(SiteSection):
                 message = (f"Copies {size} (every kept version) into {root}'s store first. {current} keeps "
                            "serving it until nginx is recreated in both roots, then tidy (t) clears the old copy.")
             self.app.push_screen(
-                ConfirmDialog(title, message, confirm_label="Move", confirm_variant="primary",
+                ConfirmDialog(title, escape(message), confirm_label="Move", confirm_variant="primary",
                               cancel_variant="default"),
                 lambda ok: ok and self.app.start_job(MoveRun(repo, current, root, p), lambda _: self.reload()))
         self.app.push_screen(MoveRootPage(state.label, current,
@@ -554,31 +561,45 @@ class MirrorSection(SiteSection):
         try:                                     # lists every kept file: never on the screen's thread
             p = ops.move_preview(self.app.mset, repo, root)
         except Exception as e:  # noqa: BLE001
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
         self.app.call_from_thread(then, p)
 
     def action_local_instances(self) -> None:
         """Other mmw instances this site serves: list, add, remove, update."""
         if self.app.mset is None:
-            self.set_status(self.NO_MIRROR, "error")
+            self.set_status(self.no_mirror_text(), "error")
             return
         if self._rootless():
             return
         from mmw.tui.site.local_flow import LocalInstancesPage, pick_local_root
         pick_local_root(self, lambda root: self.app.push_screen(LocalInstancesPage(root)))
 
+    def action_break_lock(self) -> None:
+        if self.app.mset is None:
+            self.set_status(self.no_mirror_text(), "error")
+            return
+        if not self._rootless():
+            self.app.break_lock()
+
     def action_tidy(self) -> None:
         if self.app.mset is None:
-            self.set_status(self.NO_MIRROR, "error")
+            self.set_status(self.no_mirror_text(), "error")
             return
         if self._rootless():
             return
+        from mmw.commands.site import TIDY_ASKS
+        from mmw.tui.ui.dialog import ConfirmDialog
+        self.app.push_screen(ConfirmDialog("Clear moved repositories' old copies?", TIDY_ASKS, confirm_label="Tidy",
+                                           confirm_variant="warning", cancel_variant="default"),
+                             lambda ok: ok and self._tidy())
+
+    def _tidy(self) -> None:
         self.app.start_job(TidyRun([r.info.name for r in self.app.mset.roots]), lambda _: self.reload())
 
     def action_verify(self) -> None:
         if self.app.mset is None:
-            self.set_status(self.NO_MIRROR, "error")
+            self.set_status(self.no_mirror_text(), "error")
             return
         if self._rootless():
             return
@@ -605,7 +626,8 @@ class MirrorSection(SiteSection):
             return found
         self.app.start_job(
             ActionRun("Verifying", [(r.info.name, r.info.name) for r in roots], job,
-                      lambda problems: _verified(problems, self.app.mset.left_out())),
+                      lambda problems: _verified(problems, self.app.mset.left_out()),
+                      wrong=lambda problems: bool(problems or self.app.mset.missing)),
             lambda _: self._offer_repair(roots, len(found)))
 
     def _offer_repair(self, roots, problems: int) -> None:
@@ -624,13 +646,14 @@ class MirrorSection(SiteSection):
 
     def action_check_signatures(self) -> None:
         if self.app.mset is None:
-            self.set_status(self.NO_MIRROR, "error")
+            self.set_status(self.no_mirror_text(), "error")
             return
         roots = list(self.app.mset.roots)
         from mmw.tui.site.settings_flow import CheckSignaturesPage
         self.app.push_screen(CheckSignaturesPage(), lambda key: key is not None and self._run_action(
             "Checking signatures", [(r.info.name, r.info.name) for r in roots],
-            lambda progress: _recheck(roots, key, progress), _rechecked))
+            lambda progress: _recheck(roots, key, progress), _rechecked,
+            wrong=lambda results: any(verdict != "verified" for _l, _w, verdict in results)))
 
 
 class ServingSection(SiteSection):
@@ -666,7 +689,7 @@ class ServingSection(SiteSection):
             self.query_one(f"#{b}").display = not none
         if none:
             self._no_read()
-            self.query_one("#serving-roots", Static).update(self.NO_MIRROR)
+            self.query_one("#serving-roots", Static).update(self.no_mirror_text())
             self.query_one("#serving-ca", Static).update("")
             return
         self._read(self._begin_read())
@@ -681,7 +704,7 @@ class ServingSection(SiteSection):
             ca_text = (f"CA: {ca[0]} · expires {ca[1]:%Y-%m-%d} · {ca[2]}" if ca else
                        "No CA yet — Sign certificates sets one up (make one, or load yours).")
         except Exception as e:  # noqa: BLE001 — a CA file gone or unreadable: said
-            ca_text = f"CA: can't be read — {e}"
+            ca_text = f"CA: can't be read — {error_words(e)}"
         self.app.call_from_thread(self._show, gen, facts, ca_text)
 
     def _show(self, gen: int, facts, ca_text: str) -> None:
@@ -698,7 +721,7 @@ class ServingSection(SiteSection):
                 lines.append(f"  nginx: changed {f.nginx_changed} UTC — recreate nginx if it hasn't been since"
                              if f.nginx_changed else "  nginx: none")
                 lines.append(f"  https: {f.https}")
-            lines += [f"  {n}" for n in f.notes]
+            lines += [f"  {self.app.status_words(n)}" for n in f.notes]
             blocks.append("\n".join(lines))
         blocks += self.missing_lines()
         self.query_one("#serving-roots", Static).update("\n\n".join(blocks))
@@ -707,11 +730,16 @@ class ServingSection(SiteSection):
     def action_certs(self, password: bytes | None = None) -> None:
         from mmw.site.certs import show_ca
         if self.app.mset is None:
-            self.set_status(self.NO_MIRROR, "error")
+            self.set_status(self.no_mirror_text(), "error")
             return
         if self._rootless():
             return
-        if password is None and show_ca() is None:
+        try:
+            none = password is None and show_ca() is None
+        except Exception as e:  # noqa: BLE001 — its files gone (a drive unplugged), unreadable: said
+            self.set_status(error_words(e), "error")
+            return
+        if none:
             # No CA yet: set one up here, rather than send the person to the CLI.
             self.app.push_screen(CaSetupPage(), self._ca_chosen)
             return
@@ -743,7 +771,7 @@ class ServingSection(SiteSection):
             crt, key = C.make_ca(Path(where), name, password)
             C.load_ca(crt, key, password)
         except Exception as e:  # noqa: BLE001 — a CA already there, a folder it can't write
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
         self.app.call_from_thread(self.set_status, f"made the CA at {where} — now signing…")
         self._sign_now(password)
@@ -757,10 +785,11 @@ class ServingSection(SiteSection):
         except CAKeyEncrypted:
             self.app.call_from_thread(lambda: self.app.push_screen(
                 PassphrasePage("The CA key's passphrase", "Load"),
-                lambda pw: pw and self.load_ca(crt, key, pw.encode())))
+                lambda pw: self.load_ca(crt, key, pw.encode()) if pw else
+                self.set_status("Not loaded — the CA's key needs its passphrase.")))
             return
         except Exception as e:  # noqa: BLE001 — not a CA, not its key
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
         self._sign_now(password)
 
@@ -779,7 +808,7 @@ class ServingSection(SiteSection):
             self.app.call_from_thread(self._ask_passphrase)
             return
         except Exception as e:  # noqa: BLE001 — no CA yet, a wrong passphrase: said on the page
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
         signed = [r.root for r in results if r.action == "signed"]
         text = "; ".join(f"{r.root} {r.action}" for r in results)
@@ -792,13 +821,14 @@ class ServingSection(SiteSection):
         self.app.call_from_thread(self.after, text, "ok")
 
     def _ask_passphrase(self) -> None:
-        self.app.push_screen(PassphrasePage(), lambda pw: pw and self.action_certs(pw.encode()))
+        self.app.push_screen(PassphrasePage(), lambda pw: self.action_certs(pw.encode()) if pw else
+                             self.set_status("Not signed — the CA's key needs its passphrase."))
 
     def action_signing_keys(self) -> None:
         """A root's signing keys: a site layer signs with its own root's keyring —
         which root, when there are several here."""
         if self.app.mset is None:
-            self.set_status(self.NO_MIRROR, "error")
+            self.set_status(self.no_mirror_text(), "error")
             return
         if self._rootless():
             return
@@ -822,7 +852,7 @@ class ServingSection(SiteSection):
 
     def action_local_update(self) -> None:
         if self.app.mset is None:
-            self.set_status(self.NO_MIRROR, "error")
+            self.set_status(self.no_mirror_text(), "error")
             return
         if self._rootless():
             return
@@ -849,6 +879,7 @@ class SettingsSection(SiteSection):
         super().__init__()
         self._roots = []
         self._keep = self._auto = self._dated = self._lag = None
+        self._shown: dict | None = None             # the form's values as they were read: what differs was typed
 
     def compose_body(self) -> ComposeResult:
         yield Static("", id="settings-none")
@@ -884,7 +915,7 @@ class SettingsSection(SiteSection):
         try:
             far = far_update_offer(src, self.app.mset)
         except FileNotFoundError as e:                # the CLI's words, too
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
         self.app.call_from_thread(self._update_offered, src, far)
 
@@ -907,7 +938,7 @@ class SettingsSection(SiteSection):
         none = self.app.mset is None
         if none:
             self._no_read()
-            self._no_form(self.NO_MIRROR)
+            self._no_form(self.no_mirror_text())
             return
         self._settings_read(self._begin_read())
 
@@ -915,7 +946,7 @@ class SettingsSection(SiteSection):
         """Nothing to set here: `why` in place of the form."""
         if gen is not None and (self._landed(gen) is None or not self.is_attached):
             return
-        self._roots = []
+        self._roots, self._shown = [], None
         for b in self._BUTTONS:
             self.query_one(f"#{b}").display = False
         self.query_one("#settings-none", Static).update(escape(why))
@@ -933,7 +964,7 @@ class SettingsSection(SiteSection):
             keep, lag = roots[0].keep_setting(), roots[0].lag_setting()
             s = next((s for r in roots if (s := r.site_settings()) is not None), None)     # the first that can say
         except Exception as e:  # noqa: BLE001 — said on the page
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
         auto, dated = (s.auto_clean, s.dated) if s is not None else (None, None)   # over ssh, an older mmw: it can't say
         self.app.call_from_thread(self._show, gen, roots, keep, auto, dated, lag)
@@ -947,8 +978,13 @@ class SettingsSection(SiteSection):
         for b in self._BUTTONS:
             self.query_one(f"#{b}").display = True
         gone = self.missing_lines()
-        self.query_one("#settings-none", Static).update(
-            escape("\n".join([*gone, "Save changes the roots here; a missing one keeps its own."])) if gone else "")
+        typed = self._typed()
+        said = ([*gone, "Save changes the roots here; a missing one keeps its own."] if gone else []) + \
+               (["Not saved yet: what you changed here before is kept — Save it, or type the old values back."]
+                if typed else [])
+        self.query_one("#settings-none", Static).update(escape("\n".join(said)))
+        if typed:
+            return                                  # never typed over by a look at another section
         fields = [TextField("Keep", str(keep), id="set-keep",
                             hint=f"now: {keep_words(keep)} per suite — N, all, or an age like 90d"),
                   TextField("Lag", lag or "none", id="set-lag",
@@ -962,10 +998,17 @@ class SettingsSection(SiteSection):
         box = self.query_one("#settings-form")
         await box.remove_children()
         await box.mount(Form(*fields))
+        self._shown = {"set-keep": str(keep), "set-lag": lag or "none",
+                       **({"set-auto": auto, "set-dated": dated} if auto is not None else {})}
         self.query_one("#set-costs", Static).update(
             "" if auto is not None else
             f"Clean up after each apply and dated URLs: the mmw on {roots[0].info.name}'s host is older and can't "
             "say — update it, or set them there (mmw site settings).")
+
+    def _typed(self) -> bool:
+        """Whether the form holds changes nobody saved."""
+        forms = self.query(Form)
+        return bool(forms) and self._shown is not None and forms.first().values() != self._shown
 
     def action_costs(self) -> None:
         if not self._roots:
@@ -1024,8 +1067,9 @@ class SettingsSection(SiteSection):
             for r in roots:
                 r.set_options(keep=c.get("keep"), auto_clean=c.get("auto_clean"), dated=c.get("dated"),
                               lag=c.get("lag"))
+            self._shown = None                      # saved: the form is read anew
         except Exception as e:  # noqa: BLE001
-            self.app.call_from_thread(self.after, str(e), "error")
+            self.app.call_from_thread(self.after, error_words(e), "error")
             return
         from mmw.site.home import parse_lag
         said = ([f"keeps {keep_words(c['keep'])} per suite"] if "keep" in c else []) + \

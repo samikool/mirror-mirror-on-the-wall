@@ -14,7 +14,7 @@ from pathlib import Path
 from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Checkbox, Input, Label
 
 from mmw.core import keys

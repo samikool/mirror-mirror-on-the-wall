@@ -28,6 +28,12 @@ class ThemedApp(App):
             self.register_theme(theme)
         self.theme = DEFAULT_THEME
 
+    def notify(self, message: str, *, title: str = "", severity="information", timeout: float | None = None,
+               markup: bool = True) -> None:
+        """A toast's words are shown as they are: names, paths and other
+        programs' messages, where a `[/x]` read as markup would end the app."""
+        super().notify(message, title=title, severity=severity, timeout=timeout, markup=False)
+
     def get_theme_variable_defaults(self) -> dict[str, str]:
         # Re-evaluated on every theme change, so the roles follow the theme.
         return role_defaults(self.current_theme)

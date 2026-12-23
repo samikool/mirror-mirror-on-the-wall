@@ -13,6 +13,7 @@ from textual import on, work
 from textual.app import ComposeResult
 from textual.widgets import Input, Static
 
+from mmw.site.db import error_words
 from mmw.tui.ui.form import Form, TextField, ToggleField
 from mmw.tui.site.run_view import RunView
 from mmw.tui.ui.page import Page
@@ -129,14 +130,14 @@ class AdoptPage(Page):
         try:
             code, lines = _run_adopt(self._root, c, dry_run=True, said=self._said)
         except Exception as e:  # noqa: BLE001 — shown on the page
-            code, lines = 1, [str(e)]
+            code, lines = 1, [error_words(e)]
         self.app.call_from_thread(self._show, c, code, lines)
 
     def _said(self, text: str) -> None:
         """From the worker: how far looking has got."""
         def show() -> None:
             if self.is_attached and self._looked is None:
-                self.query_one("#adopt-report", Static).update(f"looking and checking… {text}")
+                self.query_one("#adopt-report", Static).update(Text(f"looking and checking… {text}"))
         self.app.call_from_thread(show)
 
     def _show(self, c: AdoptChoice, code: int, lines: list[str]) -> None:
@@ -180,5 +181,6 @@ class AdoptRun(RunView):
         self.query_one("#run-done", Static).update(Text("\n".join(lines), style=None if code == 0 else "yellow"))
         if code != 0:
             self._failed_once = True
+            self.app.refused("\n".join(lines))         # a lock a dead run left: offered to be broken
         self.set_status("adopted" if code == 0 else "nothing adopted", "info" if code == 0 else "error")
         self._finish()

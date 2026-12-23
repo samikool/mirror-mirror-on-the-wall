@@ -219,11 +219,15 @@ def test_ctrl_c_during_resolve_stops_it(monkeypatch, tmp_path):
         seen["stopped"] = context.stop_event.is_set()
         return [], [], []
     monkeypatch.setattr(mirror_cmd, "resolve_sources", fake_resolve)
-    before = signal.getsignal(signal.SIGINT)
     cfg = config.Config(settings=config.Settings(mirror_dir=tmp_path / "m"))
-    with pytest.raises(KeyboardInterrupt):
-        mirror_cmd.resolve_and_report(cfg, echo=lambda *_: None)
-    assert seen["stopped"] and signal.getsignal(signal.SIGINT) is before
+    outer, before = signal.getsignal(signal.SIGINT), signal.default_int_handler
+    signal.signal(signal.SIGINT, before)          # a suite started with `&` has it ignored
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            mirror_cmd.resolve_and_report(cfg, echo=lambda *_: None)
+        assert seen["stopped"] and signal.getsignal(signal.SIGINT) is before
+    finally:
+        signal.signal(signal.SIGINT, outer)
 
 
 def test_resolve_progress_is_printed_but_throttled(monkeypatch, tmp_path):

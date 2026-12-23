@@ -16,7 +16,7 @@ from mmw.commands.site import APPLY_STOP_NOTE
 from mmw.core import disk_io
 from mmw.core.format import fmt_size
 from mmw.tui.ui.page import Page
-from mmw.tui.site.run_view import RunView
+from mmw.tui.site.run_view import RunView, as_here
 from mmw.tui.ui.widgets import Button, JumpSelectionList
 
 RECENT = "recent-bundles.json"           # on this machine, beside its recent roots
@@ -86,28 +86,38 @@ class ApplyReviewPage(Page):
             "Older points are stored; rollback and removing retained points are explicit site actions.\n"
             "Unticked and held repositories store arrivals and keep serving their current points.")
 
-    def __init__(self, plan, src: str, lines: tuple[str, ...] = (), foreign: bool = False):
+    def __init__(self, plan, src: str, lines: tuple[str, ...] = (), foreign: bool = False,
+                 picked: "frozenset[str] | None" = None, back: "dict[str, str] | None" = None):
+        """`picked`: what was ticked on the placing page (None: there was
+        none). `back`: repositories held back, → their root, which isn't here."""
         super().__init__()
+        self._picked, self._back = picked, dict(back or {})
         self._foreign = foreign
         self._plan, self._src = plan, src
         self._lines = tuple(lines)              # what applying another network's bundle would say (dry run too)
         self.subtitle = f"{Path(src).name} · {plan.network} → {plan.created}"
         self._changed = [r for r in plan.rows if not r.unchanged]
 
+    def _ticked(self, r) -> bool:
+        return not r.held and r.repo not in self._back and (self._picked is None or r.repo in self._picked)
+
     def _line(self, r) -> str:
+        if r.repo in self._back:
+            return f"{r.label}  held back — its root {self._back[r.repo]} isn't here"
         mset = getattr(self.app, "mset", None)          # none in a bare harness: the path as it is
         where_is = {str(x.info.path): x.info.location for x in (mset.roots if mset else [])}
         return _row_text(r, where_is.get(str(r.root), str(r.root)))
 
     def compose_body(self) -> ComposeResult:
-        yield JumpSelectionList(*[Selection(Text(self._line(r)), r.repo, not r.held) for r in self._changed],
+        yield JumpSelectionList(*[Selection(Text(self._line(r)), r.repo, self._ticked(r), disabled=r.repo in self._back)
+                                  for r in self._changed],
                                 id="review-repos", compact=True)
         for r in self._plan.rows:
             if r.unchanged:
-                yield Label(f"[dim]  {r.label}  already at {_on(r.serving_date, 'it')}[/]")
+                yield Label(f"[dim]  {escape_markup(r.label)}  already at {_on(r.serving_date, 'it')}[/]")
         if self._lines:
             yield Static("\n".join(self._lines), id="review-foreign", markup=False)
-        picked = {r.repo for r in self._changed if not r.held}
+        picked = {r.repo for r in self._changed if self._ticked(r)}
         yield Static(self._notes(picked), id="review-notes")
         yield Static(self._totals(), id="review-totals")
 
@@ -126,6 +136,8 @@ class ApplyReviewPage(Page):
     def _notes(self, picked: set[str]) -> Text:
         notes = [f"⚠ {r.label}: {problem}" for r in self._plan.rows for problem in r.problems]
         for r in self._changed:
+            if r.repo in self._back:
+                continue
             serving = _on(r.serving_date, "nothing")
             if r.held and r.repo not in picked:
                 notes.append(f"◐ {r.label}: held at {serving}. {_on(r.to_date, 'What it brings')} is stored "
@@ -238,7 +250,7 @@ class ApplyRun(RunView):
                 self._run()
             else:
                 self._failed(str(e))
-        self.app.push_screen(ConfirmDialog("Apply anyway?", str(e), confirm_label="Apply anyway",
+        self.app.push_screen(ConfirmDialog("Apply anyway?", escape_markup(str(e)), confirm_label="Apply anyway",
                                            confirm_variant="warning", cancel_variant="default"), answered)
 
     def job_done(self, outcome) -> None:
@@ -271,8 +283,8 @@ class ApplyRun(RunView):
                      "what they did (forward them, f in Repositories, to serve the new points)[/]"]
         else:
             lines = [f"[b $success]✓ applied {result.created}[/]"]
-        lines += map(escape_markup, result.lines)
-        lines += [f"[b $warning]! {escape_markup(a)}[/]" for a in result.actions]
+        lines += [escape_markup(as_here(self.app, line)) for line in result.lines]
+        lines += [f"[b $warning]! {escape_markup(as_here(self.app, a))}[/]" for a in result.actions]
         for name, verb, cmds in steps:
             lines.append(f"[b $warning]! {verb} nginx in {escape_markup(name)} on the serving host:[/]")
             lines += [f"    {escape_markup(c)}" for c in cmds]
@@ -282,5 +294,5 @@ class ApplyRun(RunView):
 
 
 def escape_markup(text: str) -> str:
-    from textual.markup import escape
+    from mmw.tui.ui.markup import escape
     return escape(text)

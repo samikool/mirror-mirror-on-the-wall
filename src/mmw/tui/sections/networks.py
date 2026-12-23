@@ -9,10 +9,11 @@ import asyncio
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Label, ListItem, ListView
 
 from mmw.core import config
+from mmw.core.words import words
 from mmw.tui import networks
 from mmw.tui.modals import DeleteProgressModal
 from mmw.tui.network_screens import AddNetworkPage, EditNetworkPage
@@ -74,7 +75,7 @@ class NetworksPage(Page):
         # A transfer finishing while this section is the one showing: re-read
         # the detail now, not only on the next visit (on_screen_resume).
         self.app.transfer_finished_signal.subscribe(self, self._transfer_finished)
-        await self.refresh_rows()
+        await self.refresh_rows(select=self.app.start_network)       # `mmw publish -n NAME`
         self.query_one("#net-list", ListView).focus()
 
     def _transfer_finished(self, _: object) -> None:
@@ -190,7 +191,7 @@ class NetworksPage(Page):
         from mmw.tui.packages import NetworkPackagesPage
         self.app.push_screen(NetworkPackagesPage(net), lambda _: self._show_detail(force=True))
 
-
+    @on(Button.Pressed, "#btn-net-publish")
     def _publish_pressed(self) -> None:
         self.action_verb("publish")
 
@@ -223,7 +224,7 @@ class NetworksPage(Page):
         try:
             await self.app.save_config(lambda c: networks.with_network(c, net))
         except Exception as e:  # noqa: BLE001 — shown on the page
-            self.set_status(f"Not added: {e}", "error")
+            self.set_status(f"Not added: {words(e)}", "error")
             return
         await self.refresh_rows(select=net.name)
 
@@ -243,7 +244,7 @@ class NetworksPage(Page):
             await self.app.save_config(lambda c: networks.replace_network(
                 config.as_seen(c, "networks", net), net.name, edited))
         except Exception as e:  # noqa: BLE001
-            self.set_status(f"Not saved: {e}", "error")
+            self.set_status(f"Not saved: {words(e)}", "error")
             return
         mirror_dir = self.app.cfg.settings.mirror_dir
         # A rename moves the network's certs and bundle ledger with it.
@@ -289,7 +290,7 @@ class NetworksPage(Page):
         try:
             await self.app.save_config(lambda c: networks.without_network(c, net.name))
         except Exception as e:  # noqa: BLE001
-            self.set_status(f"Not removed: {e}", "error")
+            self.set_status(f"Not removed: {words(e)}", "error")
             return
         await self.refresh_rows()
         mirror_dir = self.app.cfg.settings.mirror_dir

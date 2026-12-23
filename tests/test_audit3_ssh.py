@@ -519,3 +519,33 @@ def test_manage_opens_a_mirror_on_a_host_that_is_down_as_that(tmp_path, monkeypa
     monkeypatch.setattr("mmw.cli._run_tui", got.append)
     assert S.manage() == 0
     assert got[0].mset.missing == ["ru"] and "can't reach farhost" in got[0].sub_title
+
+
+# ── group H: the TUI's Break lock, on a host ─────────────────────────────────
+
+def test_a_lock_on_an_ssh_root_is_offered_to_be_broken(tmp_path):
+    from test_audit3_tui import _asked, _name, _open, _rows, _site, until
+    lock = root_home(_only(tmp_path)) / "lock"
+
+    async def check(app, pilot):
+        page = app.screen
+        await until(pilot, lambda: len(_rows(app, "site-repos")) == 1 and page.selected_repo() is not None)
+        lock.write_text("otherhost 4242 2026-12-22T10:00:00\n")
+        page.action_hold()
+        await until(pilot, lambda: "otherhost 4242" in _asked(app))
+        app.screen.query_one("#confirm").press()
+        await until(pilot, lambda: not lock.exists())
+        await until(pilot, lambda: _name(app) == "SiteHomePage" and not page._acting())
+        page.action_hold()
+        await until(pilot, lambda: any(st.held for st in page._states))
+    _site(_open(), check)
+
+
+def test_an_older_mmw_there_only_cant_say_who_holds_it(tmp_path, monkeypatch):
+    from mmw.site.sshroot import SshRoot
+    _only(tmp_path)
+    root = open_set().roots[0]
+    assert root.lock_holder() is None
+    assert "lock-holder" in remote._VERBS
+    monkeypatch.setattr(SshRoot, "_call", lambda self, verb, *a, **k: (_ for _ in ()).throw(ValueError(f"unknown verb {verb!r}")))
+    assert root.lock_holder()[1] == "unknown"

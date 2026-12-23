@@ -165,7 +165,7 @@ class PlacePage(Page):
             mark = "☑" if h in self.ticked else "☐"
             where = self.targets.get(h) or ("held back" if h in self.held_back else "choose a root")
             state = "held back" if h in self.held_back else ("known" if self._known(h) else "new")
-            t.add_row(mark, h, str(len(repos)), fmt_size(self._plan.sizes[h]), where, state, key=h)
+            t.add_row(mark, h, str(len(repos)), fmt_size(self._plan.sizes[h]), Text(where), state, key=h)
         if t.row_count:
             t.move_cursor(row=min(keep, t.row_count - 1))
         needs = self._needs()

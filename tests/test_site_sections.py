@@ -404,7 +404,7 @@ def test_mirror_lists_roots_and_space(adopted, mirror_folder):
     async def check(app, pilot):
         await _to(pilot, app, "3", "mirror")
         await until(pilot, lambda: len(_table(app, "mirror-roots")) == 1)
-        name, location, hosts, free, state = _table(app, "mirror-roots")[0]
+        name, state, location, hosts, free = _table(app, "mirror-roots")[0]
         assert name == "main" and location == str(mirror_folder)
         assert "deb.debian.org" in hosts and free and state == "here"
         await until(pilot, lambda: "main" in _text(app, "#mirror-space"))
@@ -430,7 +430,7 @@ def test_mirror_section_with_a_missing_root(adopted, tmp_path):
         await _to(pilot, app, "3", "mirror")
         await until(pilot, lambda: len(_table(app, "mirror-roots")) == 2)
         gone = next(r for r in _table(app, "mirror-roots") if r[0] != "main")
-        assert gone[4].startswith("MISSING — ")
+        assert gone[1].startswith("MISSING — ")          # beside its name: seen at 80 columns
         assert app.return_code is None
     _run(mset, check)
 

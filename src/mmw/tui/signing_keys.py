@@ -4,11 +4,12 @@ from pathlib import Path
 
 from textual import on
 from textual.app import ComposeResult
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Input, Label, ListItem, ListView, TextArea
 
 from mmw.core import disk_io
 from mmw.core.signing import Keyring, SigningError
+from mmw.core.words import words
 from mmw.tui.ui.dialog import ConfirmDialog
 from mmw.tui.ui.page import Page
 from mmw.tui.ui.widgets import Button
@@ -104,8 +105,11 @@ class SigningKeysPage(Page):
             text = await asyncio.to_thread(disk_io.ops.read_text, Path(picked))
             key = await asyncio.to_thread(self._keyring().import_armored, text, name)
             weak = (await asyncio.to_thread(self._keyring().weaknesses)).get(key.name)
-        except (OSError, UnicodeDecodeError, SigningError) as e:
-            self.set_status(str(e), "error")
+        except UnicodeDecodeError:
+            self.set_status(f"{picked} isn't an armoured private key (it is no text file)", "error")
+            return
+        except (OSError, SigningError) as e:
+            self.set_status(words(e), "error")
             return
         await self._reload()
         if weak:

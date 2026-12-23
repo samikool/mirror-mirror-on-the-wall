@@ -94,6 +94,8 @@ def test_tidy_runs_on_the_progress_page_and_says_when_there_is_nothing(env, tmp_
     async def check(app, pilot):
         await until(pilot, lambda: len(_rows(app, "site-repos")) == 2)
         (await to_section(pilot, app, "mirror")).action_tidy()
+        await until(pilot, lambda: _name(app) == "ConfirmDialog" and app.screen.query("#confirm"))     # nginx in both roots first: asked
+        app.screen.query_one("#confirm").press()
         await until(pilot, lambda: "nothing to tidy" in _on(app, "TidyRun", "#run-done"))
     _run(home_dir, check)
 

@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 from mmw.core import disk_io
 from mmw.core import config, pool as pool_mod
+from mmw.core.words import words
 from mmw.core.resolve import available_mirrors, pooled_mirrors, resolve_sources
 from mmw.providers import get_provider
 
@@ -386,7 +387,7 @@ def edited_source(draft, *, original: config.SourceConfig, url: str, name: str, 
     try:
         source = config.SourceConfig.model_validate(source.model_dump())
     except Exception as e:  # noqa: BLE001 — shown to the user
-        return None, f"✗ {e}", None
+        return None, f"✗ {words(e)}", None
     return source, None, None
 
 

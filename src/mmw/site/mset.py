@@ -308,6 +308,11 @@ class LocalRoot:
         with SiteDB(self.home) as db:
             return urls(db, _roots(self.home))
 
+    def lock_holder(self) -> tuple[str, str] | None:
+        """Who holds this root's lock, and what is known of that run (`lock.lock_holder`)."""
+        from mmw.site.lock import lock_holder
+        return lock_holder(self.home)
+
     def break_lock(self) -> bool:
         from mmw.site.lock import break_lock
         return break_lock(self.home)

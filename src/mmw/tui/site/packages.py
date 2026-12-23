@@ -7,11 +7,11 @@ from pathlib import Path
 
 from textual import on
 from textual.app import ComposeResult
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Checkbox, Label, ListItem, ListView, Select
 
 from mmw.site import layers as site_layers
-from mmw.site.db import SiteDB
+from mmw.site.db import SiteDB, error_words
 from mmw.tui.packages import _RESIGN_NOTE, _SIGNING, _UNSIGNED_WARNING, ask_clashes
 from mmw.tui.ui.form import ChoiceField, Form, ToggleField
 from mmw.tui.ui.page import Page
@@ -159,8 +159,8 @@ class SitePackagesPage(Page):
             return self._relayer()
         try:
             said = await asyncio.to_thread(save)
-        except ValueError as e:
-            self.set_status(str(e), "error")
+        except Exception as e:  # noqa: BLE001 — a refusal, the lock, the disk: said on the page
+            self.set_status(error_words(e), "error")
             return
         self.set_status(f"Saved. {said}", "ok")
 
@@ -210,8 +210,8 @@ class SitePackagesPage(Page):
                         key=c["key"] if new else None, decisions=answers)
                 return notes, self._relayer()
             notes, said = await asyncio.to_thread(add)
-        except ValueError as e:
-            self.set_status(str(e), "error")
+        except Exception as e:  # noqa: BLE001 — a refusal, the lock, the disk: said on the page
+            self.set_status(error_words(e), "error")
             return
         await self._list()
         self.set_status(f"{' '.join(notes[-1:])} {said}", "ok")
@@ -221,8 +221,8 @@ class SitePackagesPage(Page):
         from mmw.site.pypi_layer import add_pypi_packages
         try:
             lines = await asyncio.to_thread(add_pypi_packages, self.home, paths)
-        except ValueError as e:
-            self.set_status(str(e), "error")
+        except Exception as e:  # noqa: BLE001 — a refusal, the lock, the disk: said on the page
+            self.set_status(error_words(e), "error")
             return
         await self._list()
         added = sum(line.startswith("added ") for line in lines)
@@ -241,14 +241,19 @@ class SitePackagesPage(Page):
             self.set_status("Highlight a package to remove.", "warning")
             return
         location, name = self._rows[index]
+        from mmw.tui.ui.dialog import ConfirmDialog
+        if not await self.app.push_screen_wait(ConfirmDialog(
+                "Remove package", f"Remove [b]{escape(name)}[/b]{escape(f' ({location})' if location else '')}? This site's copy "
+                "is deleted and it is no longer served, at once.", "Remove")):
+            return
 
         def remove():
             site_layers.remove_site_package(self.home, self.repo, name, location=location)
             return self._relayer()
         try:
             said = await asyncio.to_thread(remove)
-        except ValueError as e:
-            self.set_status(str(e), "error")
+        except Exception as e:  # noqa: BLE001 — a refusal, the lock, the disk: said on the page
+            self.set_status(error_words(e), "error")
             return
         await self._list()
         self.set_status(f"Removed {name}. {said}", "ok")

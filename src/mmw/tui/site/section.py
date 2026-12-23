@@ -55,6 +55,11 @@ class SiteSection(Page):
 
     # ── a root gone ─────────────────────────────────────────────────────────
 
+    def no_mirror_text(self) -> str:
+        """Why there is nothing to show with no mirror open: none yet, or the
+        one opened here before isn't there now (never said to be none)."""
+        return self.app.open_problem if self.app.gone else self.NO_MIRROR
+
     def missing_lines(self) -> list[str]:
         """One line per root of the mirror that isn't here, and why — the
         words Mirror's list and `mmw site roots` use."""
@@ -137,10 +142,10 @@ class SiteSection(Page):
         from mmw.tui.site.home import SwitchRun
         self.app.start_job(SwitchRun(steps, title, total), lambda _: self.reload())
 
-    def _run_action(self, title: str, rows, job, said) -> None:
+    def _run_action(self, title: str, rows, job, said, wrong=None) -> None:
         """A change that may take a while: a job, in Activity."""
         from mmw.tui.site.home import ActionRun
-        self.app.start_job(ActionRun(title, rows, job, said), lambda _: self.reload())
+        self.app.start_job(ActionRun(title, rows, job, said, wrong), lambda _: self.reload())
 
     @work(thread=True, exclusive=True, group="site-act", exit_on_error=False)
     def _act(self, done: str, fn, *args) -> None:
@@ -159,7 +164,13 @@ class SiteSection(Page):
     def _local_root(self, repo: str | None = None):
         """A root on this machine (the repository's, or any): local packages
         and keys need its files; an ssh root has none here."""
-        roots = [self.app.root_of(repo)] if repo is not None else list(self.app.mset.roots)
+        if repo is not None:
+            shown = self._shown_root(repo)
+            if shown is None:
+                return None
+            roots = [shown]
+        else:
+            roots = list(self.app.mset.roots)
         root = next((r for r in roots if hasattr(r, "packages_target")), None)
         if root is None:
             self.set_status("That is on a root reached over ssh — run mmw site there for this.", "warning")

@@ -86,7 +86,9 @@ def test_status_says_it_too(narrowed_site, interface):
                         and app.screen.query("#site-detail")
                         and "05 Nov" in str(app.screen.query_one("#site-detail").render()))
             await until(pilot, loaded)
-            assert WARNING in str(app.screen.query_one("#site-detail").render())
+            said = str(app.screen.query_one("#site-detail").render())
+            assert WARNING.split(": mmw site")[0] in said
+            assert "Combine (Repositories › More…) serves both" in said and "mmw site" not in said     # its keys, no command
 
     asyncio.run(go())
 

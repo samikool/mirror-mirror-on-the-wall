@@ -4,7 +4,7 @@ sections while one runs; Activity's sidebar link shows how far it has got."""
 import time
 
 from textual.app import ComposeResult
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Static
 
 from mmw.tui.site.section import SiteSection

@@ -428,6 +428,11 @@ def _package_history(root, args, stdin):
     return events_to_json(root.package_history(args[0], args[1]))
 
 
+def _clean(root, args, stdin):
+    freed = root.clean(_json_in(stdin).get("points"))
+    return {"freed": int(freed), "points": freed.points}
+
+
 def _break_lock(root, args, stdin):
     return {"removed": root.break_lock()}
 
@@ -475,7 +480,7 @@ _VERBS = {
     "forget-export": _simple(lambda r, a, i: r.forget_export(**_json_in(i)) or {"ok": True}),
     # Retention, per-suite keep, slice notes and combining — as on a local root.
     "clean-plan": _simple(lambda r, a, i: [dataclasses.asdict(x) for x in r.clean_plan()]),
-    "clean": _simple(lambda r, a, i: {"freed": r.clean(_json_in(i).get("points"))}),
+    "clean": _simple(_clean),
     "keep-costs": _simple(lambda r, a, i: {str(k): v for k, v in r.keep_costs().items()}),
     "set-track-keep": _simple(lambda r, a, i: r.set_track_keep(a[0], a[1], a[2] or None) or {"ok": True}),
     "set-track-lag": _simple(lambda r, a, i: r.set_track_lag(a[0], a[1], a[2] or None) or {"ok": True}),
@@ -496,6 +501,7 @@ _VERBS = {
     "keep": _simple(lambda r, a, i: r.keep(a[0]) or {"ok": True}),
     "keep-policy": _simple(lambda r, a, i: r.keep(a[0]) or {"ok": True}),
     "break-lock": _simple(_break_lock),
+    "lock-holder": _simple(lambda r, a, i: {"held": r.lock_holder()}),
     "tidy": _simple(lambda r, a, i: r.tidy()),
     "converted-notice": _simple(lambda r, a, i: r.converted_notice()),
     "conversion-backups": _simple(lambda r, a, i: r.conversion_backups()),

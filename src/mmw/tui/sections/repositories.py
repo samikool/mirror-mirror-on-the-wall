@@ -9,11 +9,12 @@ from urllib.parse import urlparse
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Input, Label, ListItem, ListView, Static
 
 from mmw.core import config, pool as pool_mod
 from mmw.core.format import fmt_size
+from mmw.core.words import words
 from mmw.providers import get_provider
 from mmw.tui import provider_ui, repositories
 from mmw.tui.modals import DeleteProgressModal
@@ -162,6 +163,7 @@ class RepositoriesPage(Page):
         self.model: RepositoryList | None = None
         self._rows: list[Row] = []
         self._history_lines: dict[str, str] = {}     # repository → its History line, once read
+        self._history_timer = None
         # Rebuilds come from handlers and workers alike (a keypress during the
         # 3 s pool read); interleaved clear/extend pairs collide on row ids.
         self._rebuild_lock = asyncio.Lock()
@@ -255,8 +257,12 @@ class RepositoriesPage(Page):
         history = self._history_lines.get(repo)
         detail.update(text + "\n\n" + _meta("History")
                       + (escape(history) if history is not None else "[dim]…[/]"))
+        if self._history_timer is not None:
+            self._history_timer.stop()
+            self._history_timer = None
         if history is None and repo is not None:
-            self._load_history_line(repo)
+            # Read once the cursor rests: one read per row passed would pile up.
+            self._history_timer = self.set_timer(0.15, lambda: self._load_history_line(repo))
 
     @work(thread=True, exit_on_error=False, group="repo-history-line")
     def _load_history_line(self, repo: str) -> None:
@@ -427,7 +433,7 @@ class RepositoriesPage(Page):
                 await self.app.save_config(lambda c: replace_source(
                     config.as_seen(c, "sources", src), src.identity, edited))
         except Exception as e:  # noqa: BLE001 — shown on the page
-            self.set_status(f"Not saved: {e}", "error")
+            self.set_status(f"Not saved: {words(e)}", "error")
             return
         await self._after_write()
         self.notify(f"Updated {edited.name}.")
@@ -463,7 +469,7 @@ class RepositoriesPage(Page):
         try:
             await self.app.save_config(lambda c: without_sources(c, targets))
         except Exception as e:  # noqa: BLE001
-            self.set_status(f"Not removed: {e}", "error")
+            self.set_status(f"Not removed: {words(e)}", "error")
             return
         self.model.forget(targets)
         await self._after_write()
@@ -485,7 +491,7 @@ class RepositoriesPage(Page):
         try:
             await self.app.save_config(merge)
         except Exception as e:  # noqa: BLE001
-            self.set_status(f"Not added: {e}", "error")
+            self.set_status(f"Not added: {words(e)}", "error")
             return
         if not (counts["added"] or counts["updated"]):
             self.notify("Nothing new — everything selected is already configured.")
@@ -657,7 +663,7 @@ class RepositoriesPage(Page):
             result = await asyncio.to_thread(merge_into, self.app.cfg, None, older, newer, confirmed=True)
             await self.app.save_config(lambda c: _merged_config(c, older, newer))
         except Exception as e:  # noqa: BLE001 — said on the page
-            self.set_status(f"Not merged: {e}", "error")
+            self.set_status(f"Not merged: {words(e)}", "error")
             return
         await self._after_write()
         self.notify(" ".join(result.lines))

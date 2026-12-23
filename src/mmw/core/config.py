@@ -1,3 +1,4 @@
+import functools
 import os
 import re
 try:
@@ -47,6 +48,7 @@ KNOWN_ARCHES = frozenset({
 _DEFAULT_PORTS = {"http": 80, "https": 443, "ftp": 21}
 
 
+@functools.lru_cache(maxsize=8192)          # asked for every source, of every unit, on every look
 def normalize_url(url: str) -> str:
     """Canonical form of a repository URI — the identity of a source.
 
@@ -864,6 +866,16 @@ AnySource = Annotated[Union[SourceConfig, VscodeSource, PypiSource, LocalAptSour
 # `save()` needs it to decide whether `theme` is worth writing.
 DEFAULT_THEME = "mmw"
 
+# The most a setting takes when it is typed (`mmw init`, Setup, Settings): more
+# threads or connections than any machine opens is a slip, not a wish.
+MAX_THREADS, MAX_READAHEAD = 1000, 100_000
+
+
+def _own_home(path: "Path | None") -> "Path | None":
+    """`~/pool` is the user's home, as in a shell — not a folder named `~`
+    beside mmw.toml."""
+    return path if path is None else path.expanduser()
+
 
 class Settings(_StrictModel):
     mirror_dir: Path
@@ -892,6 +904,11 @@ class Settings(_StrictModel):
     # and `.pool/packages` stay with the pool. Hand-edited: move the file
     # (and its -wal/-shm) yourself — mmw only opens it here.
     database: Path | None = None
+
+    @field_validator("mirror_dir", "database")
+    @classmethod
+    def _home(cls, value):
+        return _own_home(value)
 
     @model_validator(mode="after")
     def _database_defaults_to_the_pool(self):
@@ -1108,6 +1125,11 @@ class NetworkConfig(_StrictModel):
     # What a bundle carries for an mmw network: every point since the last
     # bundle (true), or each suite's newest (false). `--history`/`--newest`.
     history: bool = False
+
+    @field_validator("root", "bundle_dir")
+    @classmethod
+    def _home(cls, value):
+        return _own_home(value)
 
     @field_validator("runtime_python")
     @classmethod
@@ -1720,9 +1742,8 @@ def _config_data(cfg: Config) -> dict:
     try:
         Config.model_validate(data)
     except ValidationError as e:
-        raise ValueError(
-            f"refusing to write an unloadable {CONFIG_FILENAME}: {e}"
-        ) from e
+        from mmw.core.words import words
+        raise ValueError(f"{words(e)} — {CONFIG_FILENAME} is unchanged") from e
 
     return data
 

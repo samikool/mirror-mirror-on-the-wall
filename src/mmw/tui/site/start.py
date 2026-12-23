@@ -4,8 +4,10 @@ them in place of its list. Adopt the mirror folder you have, apply a bundle
 from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Vertical
+from mmw.tui.ui.markup import escape
 from textual.widgets import Static
 
+from mmw.site.db import error_words
 from mmw.tui.ui.widgets import Button
 
 
@@ -40,7 +42,7 @@ class WaysIn(Vertical):
         yield Static("[dim]  a wheelhouse — wheels and sdists you brought — served as pypi.org; no bundle needed[/]")
         yield Button("Open a mirror…", id="start-open")
         yield Static("[dim]  a folder that already holds a mirror[/]")
-        yield Static("", id="start-note")
+        yield Static("", id="start-note", markup=False)
         recent = recents.known()
         yield Static("Recent: " + (", ".join(recent) if recent else "none"), id="start-recent", markup=False)
 
@@ -91,7 +93,6 @@ class WaysIn(Vertical):
 
         from mmw.commands.site_packages import make_pypi_mirror
         from mmw.site.apply import MaybeUnmounted
-        from mmw.site.db import error_words
         try:
             lines = make_pypi_mirror(Path(at), [Path(wheels)], anyway=anyway)
         except MaybeUnmounted as e:
@@ -106,7 +107,7 @@ class WaysIn(Vertical):
         from mmw.tui.ui.dialog import ConfirmDialog
         self._busy(False)
         self._note("")
-        self.app.push_screen(ConfirmDialog("Make a new mirror there?", why, confirm_label="Make it anyway",
+        self.app.push_screen(ConfirmDialog("Make a new mirror there?", escape(why), confirm_label="Make it anyway",
                                            confirm_variant="warning", cancel_variant="default"),
                              lambda ok: ok and self.make_pypi(wheels, at, anyway=True))
 
@@ -135,14 +136,14 @@ class WaysIn(Vertical):
             found = _mset.root_at(path)              # a folder, or host:/path over ssh: off the screen
         except RemoteMmw as e:
             if not e.installable:
-                self.app.call_from_thread(self._note, str(e))
+                self.app.call_from_thread(self._note, error_words(e))
                 return
             from mmw.tui.site.install_flow import offer_install
             self.app.call_from_thread(offer_install, self, path, e, lambda: self.open_path(path),
                                       lambda text, _kind: self._note(text))
             return
         except (SshError, ValueError, LookupError) as e:
-            self.app.call_from_thread(self._note, str(e))   # key auth, host key, mmw missing there: said plainly
+            self.app.call_from_thread(self._note, error_words(e))   # key auth, host key, mmw missing there: said plainly
             return
         self.app.call_from_thread(self._opened_root, path, found)
 
@@ -189,7 +190,7 @@ class WaysIn(Vertical):
         try:
             plan = A.plan_set_apply(None, path)
         except Exception as e:  # noqa: BLE001 — not a bundle, and the like
-            self.app.call_from_thread(self._failed, str(e))
+            self.app.call_from_thread(self._failed, error_words(e))
             return
         self.app.call_from_thread(self._place, plan, path)
 

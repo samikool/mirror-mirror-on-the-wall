@@ -9,10 +9,12 @@ import asyncio
 from pathlib import Path
 
 from textual import on
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.app import ComposeResult
-from textual.widgets import Input, Label, Select
+from textual.widgets import Checkbox, Input, Label, Select
 
+from mmw.core.config import MAX_READAHEAD, MAX_THREADS
+from mmw.core.words import words
 from mmw.tui.theme import ordered_theme_names
 from mmw.tui.ui.dialog import ConfirmDialog
 from mmw.tui.ui.form import ActionField, ChoiceField, Form, PathField, TextField, ToggleField
@@ -42,24 +44,24 @@ class SettingsPage(Page):
             ),
             TextField(
                 "Parallel downloads", str(s.max_connections),
-                id="settings-max-connections", integer_min=1,
+                id="settings-max-connections", integer_min=1, integer_max=MAX_THREADS,
                 hint="Simultaneous downloads across all mirrors.",
             ),
             TextField(
                 "Disk link threads", str(s.disk_write_threads),
-                id="settings-disk-write-threads", integer_min=1,
+                id="settings-disk-write-threads", integer_min=1, integer_max=MAX_THREADS,
                 hint="Hardlinks and deletes in flight per job. 8 measured best on one HDD; "
                      "1 is one at a time.",
             ),
             TextField(
                 "Disk read threads", str(s.disk_read_threads),
-                id="settings-disk-read-threads", integer_min=1,
+                id="settings-disk-read-threads", integer_min=1, integer_max=MAX_THREADS,
                 hint="Stats and small reads in flight per job. 16 measured best on one HDD; "
                      "1 is one at a time.",
             ),
             TextField(
                 "Disk read-ahead (files)", str(s.disk_readahead),
-                id="settings-disk-readahead", integer_min=0,
+                id="settings-disk-readahead", integer_min=0, integer_max=MAX_READAHEAD,
                 hint="Files opened ahead of a bundle or hash stream. 0 turns it off.",
             ),
             TextField(
@@ -86,6 +88,7 @@ class SettingsPage(Page):
 
     def compose_actions(self) -> ComposeResult:
         yield Button("Re-initialize…", id="btn-settings-reinit", variant="warning", compact=True)
+        yield Button("Update mmw…", id="btn-settings-update", compact=True)
         yield Button("Revert", id="btn-settings-revert", compact=True)
         yield Button("Save", id="btn-settings-save", variant="primary", compact=True)
 
@@ -100,6 +103,10 @@ class SettingsPage(Page):
         if event.value != Select.BLANK and event.value != self.app.theme:
             self.app.theme = event.value
 
+    @on(Button.Pressed, "#btn-settings-update")
+    async def _update_pressed(self) -> None:
+        await self.app.run_action("update")
+
     @on(Button.Pressed, "#btn-settings-revert")
     def _revert(self) -> None:
         self._show_saved()
@@ -112,6 +119,7 @@ class SettingsPage(Page):
         for key in ("disk_write_threads", "disk_read_threads", "disk_readahead"):
             self.query_one(f"#settings-{key.replace('_', '-')}", Input).value = str(getattr(s, key))
         self.query_one("#settings-keep-points", Input).value = str(s.keep_points)
+        self.query_one("#settings-update-check", Checkbox).value = s.update_check
 
     @on(Button.Pressed, "#btn-settings-save")
     async def _save(self) -> None:
@@ -120,7 +128,7 @@ class SettingsPage(Page):
             self.set_status(errors[0], "error")
             return
         v = form.values()
-        mirror_dir = Path(v["settings-mirror-dir"])
+        mirror_dir = Path(v["settings-mirror-dir"]).expanduser()
         moved = mirror_dir != self.app.cfg.settings.mirror_dir
         try:
             # The theme shown is saved too: after a fallback from a missing
@@ -136,7 +144,7 @@ class SettingsPage(Page):
                 theme=self.app.theme,
             )
         except Exception as e:  # noqa: BLE001 — reported on the page
-            self.set_status(f"Not saved: {e}", "error")
+            self.set_status(f"Not saved: {words(e)}", "error")
             return
         self._show_saved()                # with what another program changed meanwhile
         self.query_one("#settings-database-path", Label).update(

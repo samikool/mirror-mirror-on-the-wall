@@ -3,11 +3,13 @@
 same `commands.site.local_*` function as `mmw site local …`."""
 from __future__ import annotations
 
+from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.widgets import DataTable, Static
 
+from mmw.site.db import error_words
 from mmw.tui.ui.page import Page
 from mmw.tui.ui.widgets import Button
 
@@ -141,7 +143,7 @@ class LocalInstancesPage(Page):
         try:
             found, why = local_instances(self._at, mset=self.app.mset), ""
         except Exception as e:  # noqa: BLE001 — no root here, a database it can't read: said
-            found, why = [], str(e)
+            found, why = [], error_words(e)
         self.app.call_from_thread(self._show, found, why)
 
     def _show(self, found: list[tuple[str, str]], why: str) -> None:
@@ -152,7 +154,7 @@ class LocalInstancesPage(Page):
         table = self.query_one("#local-table", DataTable)
         table.clear()
         for network, path in found:
-            table.add_row(network, path, key=network)
+            table.add_row(network, Text(path), key=network)
         table.display = bool(found)
         self.query_one("#local-none", Static).update(
             why or ("" if found else f"{NO_LOCAL} Add one: an mmw instance's directory, holding its mmw.toml."))

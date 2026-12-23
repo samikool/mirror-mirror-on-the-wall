@@ -6,6 +6,7 @@ import typer
 
 from mmw.commands.common import eprint, load_config_or_none
 from mmw.core import disk_io
+from mmw.core.words import words
 
 
 def _keyring(cfg_dir: Path):
@@ -25,8 +26,11 @@ def _run(cfg_dir: Path, action, keyring=None) -> int:
         return 1
     try:
         return action(cfg, keyring) or 0
-    except SigningError as e:
-        eprint(str(e))
+    except UnicodeDecodeError:
+        eprint("that isn't an armoured private key (it is no text file)")
+        return 1
+    except (SigningError, OSError) as e:
+        eprint(words(e))
         return 1
     finally:
         keyring.stop_agent()

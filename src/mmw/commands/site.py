@@ -628,10 +628,11 @@ def clean(root: Path | None = None, dry_run: bool = False, yes: bool = False) ->
         if input("Delete these points? Their records stay. [y/N] ").strip().lower() not in ("y", "yes"):
             return 1
     try:
-        freed = sum(r.clean({i.point for i in plan}) for r, plan in plans if plan)
+        freed = [r.clean({i.point for i in plan}) for r, plan in plans if plan]
     except (LockHeld, *_ERRORS) as e:
         return _fail(e)
-    print(f"cleaned up — freed {fmt_size(freed)}")
+    from mmw.site.ops import cleaned_words
+    print(f"cleaned up {cleaned_words(freed, sum(len(p) for _r, p in plans), fmt_size)}")
     return 0
 
 
@@ -952,10 +953,11 @@ def verify(root: Path | None = None, repair: bool = False, break_lock: bool = Fa
 
 def manage(root: Path | None = None) -> int:
     from mmw.site.mset import MirrorGone
-    problem = ""
+    problem, gone = "", False
     try:
         mset = _set(root)
     except MirrorGone as e:
+        gone = True
         problem, mset = str(e), e.rootless()        # on a host that is down: open it as that, never as none
     except LookupError as e:
         problem = str(e)
@@ -964,7 +966,7 @@ def manage(root: Path | None = None) -> int:
         return _fail(e)
     from mmw.cli import _run_tui
     from mmw.tui.site.app import SiteApp
-    _run_tui(SiteApp(mset, problem))                # restores the terminal, then restarts after an update
+    _run_tui(SiteApp(mset, problem, gone=gone))                # restores the terminal, then restarts after an update
     return 0
 
 
@@ -1003,9 +1005,20 @@ def move(repo: str, to_root: str, root: Path | None = None, yes: bool = False, b
     return 0
 
 
-def tidy(root: Path | None = None, break_lock: bool = False) -> int:
+# What clearing the old copies rests on: mmw can't see whether it was done.
+TIDY_ASKS = ("The old root's nginx goes on serving a moved repository's old copy until it is recreated. Recreate nginx in "
+             "both roots first: clients still sent to the old copy find its files gone.")
+
+
+def tidy(root: Path | None = None, break_lock: bool = False, yes: bool = False) -> int:
+    import sys
+
     from mmw.site import ops
     from mmw.site.lock import LockHeld
+    if not yes and sys.stdin.isatty():                 # a script, as before, isn't asked
+        print(TIDY_ASKS)
+        if input("Clear the old copies? [y/N] ").strip().lower() not in ("y", "yes"):
+            return 1
     try:
         mset = _all_of(_set(root, break_lock))
         done = ops.tidy_set(mset)
@@ -1130,14 +1143,22 @@ def certs(root: Path | None = None, days: int = 730, force: bool = False, out: P
 
 
 def bundle(to: str, out: str, repos: list[str] | None, since: str | None, all_: bool, dry_run: bool,
-           root: Path | None = None, break_lock: bool = False) -> int:
+           root: Path | None = None, break_lock: bool = False, yes: bool = False) -> int:
     """`mmw site bundle`: this mirror's points for another network."""
+    import sys
     from mmw.core.format import fmt_size
-    from mmw.site.export import export_bundle
+    from mmw.site.export import export_bundle, is_bundle, replaces
     from mmw.site.lock import LockHeld
     if since and all_:
         eprint("choose one: --since or --all")
         return 2
+    if not dry_run and not yes and (there := replaces(out)):
+        if sys.stdin.isatty():
+            if input(f"{there}. Replace it? [y/N] ").strip().lower() not in ("y", "yes"):
+                return 1
+        elif not is_bundle(Path(out).expanduser()):    # a script's last bundle is replaced, as ever; nothing else
+            eprint(f"{there} — name another file, or pass --yes to replace it")
+            return 1
     mode = "all" if all_ else "since" if since else "new"
     say = eprint if out == "-" else print            # stdout carries the tar itself
     try:
@@ -1147,7 +1168,7 @@ def bundle(to: str, out: str, repos: list[str] | None, since: str | None, all_: 
                 known = f" (known targets: {', '.join(plan.known_targets)})" if plan.known_targets else ""
                 say(f"first export to '{plan.target}': nothing recorded as sent there, so everything goes{known}")
             n = len(plan.per_repo)
-            say(f"{mset.network} → {plan.target}: {plan.points} point(s) of {n} "
+            say(f"{mset.network or 'this mirror'} → {plan.target}: {plan.points} point(s) of {n} "
                 f"repositor{'y' if n == 1 else 'ies'}, {plan.files} file(s), {fmt_size(plan.bytes)}")
             for label, points in sorted(plan.per_repo.items()):
                 say(f"  {label}  {', '.join(points)}")
@@ -1433,6 +1454,20 @@ def _open_adopted(host: str, there: str) -> None:
 def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base: str | None = None,
           key: Path | None = None, unverified: bool = False, dry_run: bool = False, yes: bool = False,
           break_lock: bool = False, say=print, err=eprint, hashing=_hash_progress, said=None) -> int:
+    """`mmw site adopt` (`_adopt`), any failure said in words: a file that
+    changes or goes while the tree is read, a folder that can't be."""
+    try:
+        return _adopt(path, root, repo, as_base, key, unverified, dry_run, yes, break_lock, say, err, hashing, said)
+    except _ERRORS as e:
+        from mmw.site.db import error_words
+        gone = isinstance(e, FileNotFoundError) and str(getattr(e, "filename", "") or "").startswith(str(path))
+        err(error_words(e) + (" — it went while the folder was being read: stop what writes there, then adopt again"
+                              if gone else ""))
+        return 5 if isinstance(e, _lock_held()) else 1
+
+
+def _adopt(path: Path, root: Path | None, repo: str | None, as_base: str | None, key: Path | None, unverified: bool,
+           dry_run: bool, yes: bool, break_lock: bool, say, err, hashing, said) -> int:
     """Take over the APT trees under `path` and the PyPI and VS Code trees
     other tools laid out there (bandersnatch, vscodeoffline): report them —
     APT trees by suite — check each, and adopt them; the trees themselves are

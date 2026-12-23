@@ -5,7 +5,7 @@ import asyncio
 
 from textual import on
 from textual.app import ComposeResult
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Input, Static
 
 from mmw.tui.ui.form import Form, TextField

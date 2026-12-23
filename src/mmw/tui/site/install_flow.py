@@ -9,6 +9,7 @@ from typing import Callable
 from textual.widgets import Static
 
 from mmw.tui.site.run_view import RunView, escape_markup
+from mmw.tui.ui.markup import escape
 
 
 def offer_install(page, location: str, problem, then: Callable[[], None],
@@ -43,7 +44,7 @@ def offer_install(page, location: str, problem, then: Callable[[], None],
             return
         from mmw.tui.ui.dialog import ConfirmDialog
         page.app.push_screen(
-            ConfirmDialog(f"Install mmw on {host}?", f"{problem.reason}.",
+            ConfirmDialog(f"Install mmw on {host}?", escape(f"{problem.reason}."),
                           confirm_label="Install", confirm_variant="primary", cancel_variant="default",
                           details=(f"pushes {tar.name} (from {tar.parent}) over this same ssh and runs its "
                                    f"install.sh there, in Activity; once it's in, what needed it carries on "

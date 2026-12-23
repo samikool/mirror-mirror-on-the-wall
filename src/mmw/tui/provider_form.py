@@ -8,6 +8,7 @@ from textual.containers import Vertical
 from textual.widgets import Checkbox, Input, Label, Select, TextArea
 
 from mmw.core import config
+from mmw.core.words import words
 from mmw.providers import get_provider
 from mmw.tui.pick import PickPage
 from mmw.tui.ui.form import (
@@ -234,7 +235,7 @@ class ProviderStep(WizardStep):
         try:
             return [self.editor.form.get_source_for_save()]
         except ValueError as exc:
-            self.query_one("#" + self._error_id, Label).update(str(exc))
+            self.query_one("#" + self._error_id, Label).update(words(exc))
             return []
 
 
@@ -264,12 +265,12 @@ class ProviderEditPage(Page):
         try:
             source = self.editor.form.get_source_for_save()
         except ValueError as exc:
-            self.set_status(str(exc), "error")
+            self.set_status(words(exc), "error")
             return
         if self.save_source is not None:
             try:
                 await self.save_source(source)
             except Exception as exc:
-                self.set_status(f"Not saved: {exc}", "error")
+                self.set_status(f"Not saved: {words(exc)}", "error")
                 return
         self.dismiss(source)

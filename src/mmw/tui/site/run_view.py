@@ -11,11 +11,17 @@ import time
 from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.markup import escape as escape_markup
+from mmw.tui.ui.markup import escape as escape_markup
 from textual.widgets import ProgressBar, Static
 
 from mmw.core.format import fmt_size
 from mmw.tui.ui.widgets import Button
+
+
+def as_here(app, text: str) -> str:
+    """Words the CLI and the TUI share, as this app says them (its keys, not commands)."""
+    words = getattr(app, "status_words", None)
+    return words(text) if words is not None else text
 
 
 class RunView(Vertical):
@@ -247,12 +253,12 @@ class RunView(Vertical):
                 text += f" · about {int(left // 60)} min {int(left % 60)} s left"
             else:
                 text += f" · {self._fmt(self._read)} so far"
-            self.query_one("#run-rate", Static).update(text)
+            self.query_one("#run-rate", Static).update(escape_markup(text))
         elif event == "check":
             self.query_one("#run-rate", Static).update("checking everything against the manifest…")
         elif event == "phase":
             self._phase = data.get("text", "")
-            self.query_one("#run-rate", Static).update(f"{self._phase}…")
+            self.query_one("#run-rate", Static).update(escape_markup(f"{self._phase}…"))
         elif event == "switch":
             for repo in list(self._state):
                 if self._state[repo] == "switching":
@@ -320,7 +326,9 @@ class RunView(Vertical):
         # A stop says what it left itself; any other failure happened before
         # anything changed.
         self._failed_once = True
-        words = getattr(self.app, "status_words", None)
+        words, refused = getattr(self.app, "status_words", None), getattr(self.app, "refused", None)
+        if refused is not None:
+            self.app.call_later(refused, message)       # once this page has said it
         message = words(message) if words is not None else message
         text = f"[b $error]✗ {escape_markup(message)}[/]"
         if "stopped" not in message and self.UNCHANGED:

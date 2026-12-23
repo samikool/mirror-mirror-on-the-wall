@@ -5,6 +5,7 @@ a suite's own keep and lag, checking
 adopted points' signatures, and the trees adopted from."""
 from __future__ import annotations
 
+from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.widgets import DataTable, Static
@@ -116,7 +117,7 @@ class AdoptedPage(Page):
         t.add_columns("Tree", "Adopted", "Removing it frees")
         from mmw.commands.site import where_adopted
         for root, o in self._rows:
-            t.add_row(where_adopted(root, o), f"{o.stamp[:4]}-{o.stamp[4:6]}-{o.stamp[6:8]}",
+            t.add_row(Text(where_adopted(root, o)), f"{o.stamp[:4]}-{o.stamp[4:6]}-{o.stamp[6:8]}",
                       f"{o.files:,} files · {fmt_size(o.frees)}" if o.present else "gone already")
         yield t
         yield Static("Nothing adopted from elsewhere." if not self._rows else

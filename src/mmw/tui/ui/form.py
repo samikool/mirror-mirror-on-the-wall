@@ -54,14 +54,25 @@ class Field(Vertical):
         return None
 
 
+def whole_number_problem(label: str, raw: str, low: int, high: int | None = None) -> str | None:
+    """What is wrong with a typed number, or None."""
+    try:
+        ok = int(raw) >= low and (high is None or int(raw) <= high)
+    except ValueError:
+        ok = False
+    if ok:
+        return None
+    return f"{label} must be a whole number, " + f"{low} or more" + (f", at most {high:,}" if high is not None else "")
+
+
 class TextField(Field):
     def __init__(self, label: str, value: str = "", *, id: str, hint: str = "",
-                 required: bool = False, integer_min: int | None = None,
+                 required: bool = False, integer_min: int | None = None, integer_max: int | None = None,
                  placeholder: str = "", field_id: str | None = None):
         super().__init__(label, id=id, hint=hint, field_id=field_id)
         self._initial = value
         self._required = required
-        self._integer_min = integer_min
+        self._integer_min, self._integer_max = integer_min, integer_max
         self._placeholder = placeholder
 
     def control(self) -> Widget:
@@ -82,12 +93,7 @@ class TextField(Field):
     def validate(self) -> str | None:
         raw = self.raw
         if self._integer_min is not None:
-            try:
-                ok = int(raw) >= self._integer_min
-            except ValueError:
-                ok = False
-            if not ok:
-                return f"{self.label} must be a whole number, {self._integer_min} or more"
+            return whole_number_problem(self.label, raw, self._integer_min, self._integer_max)
         elif self._required and not raw:
             return f"{self.label} cannot be empty"
         return None

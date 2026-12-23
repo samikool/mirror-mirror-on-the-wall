@@ -11,8 +11,36 @@ from typer.core import TyperGroup
 from mmw.core import config
 
 
+# What to run instead where the TUI can't be drawn, by command.
+_WITHOUT_TUI = {
+    "mmw init": "mmw init --from-bundle BUNDLE recovers mmw.toml without one, or write it by hand and "
+                "add sources with `mmw add`",
+    "mmw manage": "mmw manage --quiet lists the mirrors",
+    "mmw sync": "for cron and pipes: mmw sync --quiet (with the same options)",
+    "mmw publish": "for cron and pipes: mmw publish --quiet (with the same options)",
+    "mmw site manage": "mmw site status shows the mirror, and mmw site --help every command",
+}
+
+
+def _can_draw() -> bool:
+    """The TUI reads keys from stdin and draws on stderr: both a terminal."""
+    return all(f is not None and f.isatty() for f in (sys.stdin, sys.__stderr__))
+
+
 def _run_tui(app):
-    """Run a Textual app, restoring terminal state even if driver cleanup fails."""
+    """Run a Textual app, restoring terminal state even if driver cleanup fails.
+    Without a terminal (cron, a pipe) it would wait for keys for good: said instead, exit 2."""
+    if not _can_draw():
+        import click
+        ctx = click.get_current_context(silent=True)
+        names = []
+        while ctx is not None and ctx.parent is not None:
+            names.insert(0, ctx.info_name)
+            ctx = ctx.parent
+        command = " ".join(["mmw", *names])
+        typer.echo(f"{command} opens the TUI, and there is no terminal here — "
+                   f"{_WITHOUT_TUI.get(command, 'run it in one')}", err=True)
+        raise typer.Exit(2)
     fd = sys.stdin.fileno()
     try:
         saved_tc = termios.tcgetattr(fd)
@@ -212,7 +240,7 @@ def _open_app(cfg, cfg_dir, section: str = "repositories", **kwargs):
 @app.command("init")
 def cmd_init(
     mirror_dir: Path = typer.Option(Path("./mirror"), help="Mirror storage directory"),
-    max_connections: int = typer.Option(10, min=1, help="Concurrent download connections"),
+    max_connections: int = typer.Option(10, min=1, max=config.MAX_THREADS, help="Concurrent download connections"),
     from_bundle: list[Path] = typer.Option(None, "--from-bundle", help="Recover mmw.toml from a kept bundle (repeatable)"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Print recovered TOML without writing (--from-bundle)"),
     force: bool = typer.Option(False, "--force", help="Re-initialize even if config exists"),
@@ -394,18 +422,21 @@ def cmd_publish(
         help="Publish the network as it was recorded on this date (2026-11-03, 3nov, or a "
              "stamp): each repository as its last sync then had it. Needs -n."),
 ):
-    """Publish mirrors to network targets. Without --quiet opens the TUI
-    (--as-of / --root / --recheck always run headless)."""
+    """Publish mirrors to network targets. Without --quiet opens the TUI, at -n's network
+    (--as-of / --root / --recheck / --allow-incomplete always run headless)."""
     cfg_dir = _cfg_dir()
     cfg = _load_config_or_exit(cfg_dir)
 
-    if quiet or dry_run or root or recheck or as_of is not None:
+    if quiet or dry_run or root or recheck or allow_incomplete or as_of is not None:
         from mmw.commands.publish import run
         raise typer.Exit(run(cfg_dir, network=network, dry_run=dry_run,
                              allow_incomplete=allow_incomplete,
                              root=root, recheck=recheck, as_of=as_of))
 
-    _run_tui(_open_app(cfg, cfg_dir, "networks"))
+    if network is not None and network not in (known := [n.name for n in cfg.networks]):
+        typer.echo(f"Network '{network}' not found. Available: {', '.join(known) or 'none'}", err=True)
+        raise typer.Exit(1)
+    _run_tui(_open_app(cfg, cfg_dir, "networks", start_network=network))
 
 
 # Which `mmw add` options each kind takes; any other given option is refused,
@@ -1128,12 +1159,13 @@ def cmd_site_bundle(to: str = typer.Option(..., "--to", help="The network it is 
                     all_: bool = typer.Option(False, "--all", help="Every point again (the other side's store "
                                                                   "keeps one copy)"),
                     dry_run: bool = typer.Option(False, "--dry-run", help="Say what it would send; write nothing"),
-                    root: Path = _ROOT, break_lock: bool = _BREAK_LOCK):
+                    root: Path = _ROOT, break_lock: bool = _BREAK_LOCK,
+                    yes: bool = _YES):
     """Send this mirror's repository history to another network: the points it
     hasn't sent there before (or --since a day, or --all). The other side
     applies it with `mmw site apply`; its own network files never change."""
     from mmw.commands.site import bundle
-    raise typer.Exit(bundle(to, out, repo, since, all_, dry_run, root, break_lock))
+    raise typer.Exit(bundle(to, out, repo, since, all_, dry_run, root, break_lock, yes))
 
 
 @site_app.command("serve-bundle")
@@ -1322,10 +1354,10 @@ def cmd_site_move(repo: str = _REPO, to_root: str = typer.Argument(..., help="Th
 
 
 @site_app.command("tidy")
-def cmd_site_tidy(root: Path = _ROOT, break_lock: bool = _BREAK_LOCK):
+def cmd_site_tidy(root: Path = _ROOT, yes: bool = _YES, break_lock: bool = _BREAK_LOCK):
     """Clear moved repositories' old copies — once nginx has been recreated."""
     from mmw.commands.site import tidy
-    raise typer.Exit(tidy(root, break_lock))
+    raise typer.Exit(tidy(root, break_lock, yes))
 
 
 @site_app.command("_root", hidden=True,

@@ -395,6 +395,7 @@ class RootApply:
         # version is complete (or refused alone), and so are the network files.
         planned: dict[str, dict] = {}
         signatures = self._signatures = {}      # (repository, track, ident) → what the sending side found wrong
+        self._problems = {}                     # …and in its own words: all it says of an older mmw's bundle
         for repo, pmeta in sorted((header.points or {}).items() if header.format == 3 else ()):
             mine = by_repo.get(repo, [])
             point_files: list[dict] = [{} for _ in pmeta["points"]]
@@ -408,6 +409,7 @@ class RootApply:
                                           point_files[i]),
                                pt["stamp"], pt.get("snap_label")))
                 signatures[repo, pt["track"], pt["ident"]] = pt.get("signature")
+                self._problems[repo, pt["track"], pt["ident"]] = pt.get("problems") or []
             # Its rows no point holds (a deployed repository's keys/LABEL/):
             # files no Release claims, as their own content point.
             loose = {p: c for p, c in mine if not held_by.get((p, c))}
@@ -530,6 +532,11 @@ class RootApply:
                 said = _mark_signature(db, o, self._signatures.get((repo, d.track, d.ident)))
                 if said:
                     result.lines.append(f"  ! {label}  {o.suite or 'files'} {_day(o.date)}: {said}")
+                from mmw.core.signatures import problem
+                verdict = self._signatures.get((repo, d.track, d.ident))
+                for other in self._problems.get((repo, d.track, d.ident), ()):
+                    if not verdict or other != problem(verdict):
+                        result.lines.append(f"  ! {label}  {o.suite or 'files'} {_day(o.date)}: {other}")
             if self.selection and not self.stale:
                 _own_keys(db, repo, header)
             newest_before[repo] = {t.id: db.newest_brought(t.id) for t in db.tracks(repo) if not t.name}
@@ -1079,6 +1086,15 @@ def plan_apply(target, src: str) -> ApplyPlan:
     if (header.format or 1) < 2:
         raise ApplyError(5, 'this bundle was made for apply.py by an older mmw — bundle again with this one '
                             '(a tree apply.py already manages converts with `mmw site adopt PATH`)')
+    if roots_here is not None:
+        # As the apply does: a repository here under another name (an adopted one) is that one.
+        from mmw.site import identity
+        foreign = bool(target.network) and header.network != target.network
+        same = identity.match(identity.known_from_set(target), header, foreign=foreign)
+        if header.format == 3:
+            header, rows = identity.rekey(header, rows, same.mapping, same.rebase)
+        elif same.mapping:                              # format 2's sizes go by the bundle's own paths: keys only
+            header, rows = identity.rekey(header, rows, same.mapping)
     repos = _repo_meta(header)
     bases = {r: m["bases"] for r, m in repos.items()}
     if header.format == 3:
@@ -1982,6 +1998,8 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
                 result.lines.append(f"  {h}  ({n} repo{'s' if n != 1 else ''}, {fmt_size(plan.sizes[h])}) → {where}")
             for h, why in result.held_back.items():
                 result.lines.append(f"  {h}: held back — {why}")
+            result.lines += [f"  ! {m['label']}  {said}" for repo, m in sorted(_repo_meta(header).items())
+                             if repo in host_of for said in m.get("problems", ())]
             for key, (need, free) in needs.items():
                 result.lines.append(f"  root {key}: needs {fmt_size(need)} of {fmt_size(free)} free "
                                     f"{'✓' if need <= free else '✗'}")

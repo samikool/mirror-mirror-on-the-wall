@@ -14,21 +14,18 @@ from textual.widgets import DataTable, Input, Static
 from mmw.core.format import fmt_size
 from mmw.site import ops
 from mmw.tui.ui.list_detail import ListDetail
-from mmw.tui.site.run_view import RunView
+from mmw.tui.site.run_view import RunView, as_here
+from mmw.tui.ui.markup import escape as _esc
 from mmw.tui.site.section import SiteSection
 from mmw.tui.ui.page import Page
 from mmw.tui.ui.widgets import Button
 
 
-def _esc(text: str) -> str:
-    """Text shown as it is inside markup — a `[` in a label or path is not a
-    tag. (rich's escape leaves Textual markup's `[$var]` and a trailing `\\`.)"""
-    return str(text).replace("[", "\\[")
-
-
 def and_list(items: list[str]) -> str:
-    """a · a and b · a, b and c"""
+    """a · a and b · a, b and c (none: "")"""
     items = list(items)
+    if not items:
+        return ""
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
 
 
@@ -72,10 +69,9 @@ class SiteHomePage(SiteSection):
             "k: local .debs this site adds to the repository, and how it is then signed —\n"
             "for PyPI, its wheels and sdists; P: a PyPI mirror made from a folder of wheels\n"
             "and sdists, when there is none (mmw site packages add);\n"
-            "K: this site's signing keys (carried ones from the connected side included);\n"
-            "u: bring in the mmw instances this site serves locally (mmw site local);\n"
-            "s: what the mirror keeps (and what each choice frees) and its lag; e: a suite's own keep and lag;\n"
-            "g: check adopted points' signatures; o: trees adopted from; v: verify (and repair).\n"
+            "s: Settings — what the mirror keeps (and what each choice frees) and its lag;\n"
+            "e: a suite's own keep and lag. Signing keys and local instances are in Serving;\n"
+            "adopted trees, their signatures and verify (and repair) are in Mirror.\n"
             "w (Changes): the packages a point changed since the one before it (mmw site diff).\n"
             "l (Label…): name a point — Clean up keeps it, and serve can name it (mmw site label);\n"
             "names given on the connected side arrive with bundles and win.\n"
@@ -245,6 +241,10 @@ class SiteHomePage(SiteSection):
         back each start one); only the newest begun is shown (`_landed`)."""
         said = self._said                        # a message after this one outranks the load's summary
         if self.app.mset is None:
+            self.app.reopen()                    # one another terminal made since
+            if self.app.mset is not None:
+                self.app.call_from_thread(self.app.mirror_changed)
+                return
             self.app.call_from_thread(self._loaded, gen, [], {}, self.app.open_problem or "no mirror opened yet")
             return
         try:
@@ -277,6 +277,10 @@ class SiteHomePage(SiteSection):
             notices = [f"{name}: {text}" for name, found in merge_notes(self.app.mset, locks).items()
                        for _repo, text in found]
             notices += conversion_notices(self.app.mset)
+            for r in self.app.mset.roots:         # one over ssh is asked once something is refused
+                held = r.lock_holder() if r.is_local and r.info.name not in locks else None
+                if held is not None and held[1] == "gone":
+                    locks[r.info.name] = f"locked by a run that is gone ({held[0]}) — nothing can change until it is cleared"
         except Exception as e:  # noqa: BLE001 — shown on the page
             from mmw.site.db import error_words
             self.app.call_from_thread(self._failed, gen, error_words(e))
@@ -287,8 +291,8 @@ class SiteHomePage(SiteSection):
             self.app.call_from_thread(self._converted, notices)
 
     def _show_locks(self, locks: dict[str, str]) -> None:
-        """A lock whose run looks gone (or can't be told) over an unfinished
-        merge: its line beside Break lock — on the page, not a dialog every
+        """A lock whose run is gone, or (over an unfinished merge) can't be
+        told: its line beside Break lock — on the page, not a dialog every
         load."""
         if not self.is_attached:
             return
@@ -313,7 +317,9 @@ class SiteHomePage(SiteSection):
             ConfirmDialog("Break the site lock?", "Only if the run that holds it is gone — one still working "
                           f"would be cut under.\n\n{_esc(chr(10).join(self._locks.values()))}",
                           confirm_label="Break lock", confirm_variant="error", cancel_variant="default"),
-            lambda ok: ok and self._act("lock removed — the unfinished merge can finish", self._break_locks, names))
+            lambda ok: ok and self._act("lock removed — do what it stopped again"
+                                        + (", an unfinished merge with M" if any(s.merge_from for s in self._states) else ""),
+                                        self._break_locks, names))
 
     def _break_locks(self, names: set[str]) -> None:
         from mmw.commands.site import break_locks
@@ -495,8 +501,8 @@ class SiteHomePage(SiteSection):
             *([f"[$mmw-warn]held by its local packages: {_esc(details['layer_hold'])}[/]"]
               if details.get("layer_hold") else []),
             "[dim]state[/]      " + held,
-            *(f"[$mmw-warn]{_esc(line)}[/]" for line in details.get("narrowing", [])),
-            *(f"[$mmw-warn]{_esc(line)}[/]" for line in details.get("marks", [])),
+            *(f"[$mmw-warn]{_esc(as_here(self.app, line))}[/]"
+              for line in [*details.get("narrowing", []), *details.get("marks", [])]),
             f"[dim]kept[/]       {len(kept)} point{'s' if len(kept) != 1 else ''} · {fmt_size(total)}"
             + (f" · old ones free {fmt_size(frees)}" if frees else ""),
             f"[dim]https[/]      {_esc(details.get('https', '—'))}",
@@ -660,25 +666,44 @@ class SiteHomePage(SiteSection):
         from mmw.tui.ui.dialog import ConfirmDialog
         self.set_status("")
         suite, when = ops.suite_of(track), _date(point.date)
-        details = (f"now serving {', '.join(p.current) or 'nothing'}\n"
-                   f"relinks {p.relinks:,} file(s) · nothing to copy · indexes switch last\n"
-                   f"{p.label} {suite} stays pinned at {when} until you forward it")
+        details = _esc(f"now serving {', '.join(p.current) or 'nothing'}\n"
+                       f"relinks {p.relinks:,} file(s) · nothing to copy · indexes switch last\n"
+                       f"{p.label} {suite} stays pinned at {when} until you forward it")
         current = {}
         for t, rows in _rows_of(self._history):
             for q, _total, _frees, mark in rows:
                 if mark == "serving":
                     current[ops.suite_of(t)] = (q.date, q.ident)
-        step = self._step(repo, current, {suite: (point.date, point.ident)})
+        step = self._step(repo, current, {suite: (point.date, point.ident)}, pin=True)
+        if step is None:
+            return
         self.app.push_screen(
             ConfirmDialog(f"Serve {p.label} {suite} as of {when}?", "",
                           confirm_label="Serve", confirm_variant="primary",
                           cancel_variant="default", details=details),
             lambda ok: ok and self._switch([step], "Serving", p.relinks))
 
-    def _step(self, repo: str, current: dict, target: dict, *, forward: bool = False):
-        """One repository to switch, for the progress page."""
-        state = next(s for s in self._states if s.repo == repo)
-        return ops.BundleStep(self.app.root_of(repo), repo, state.label, current, target, forward=forward)
+    def _step(self, repo: str, current: dict, target: dict, *, forward: bool = False, pin: bool = False):
+        """One repository to switch, for the progress page (None: gone, said)."""
+        root = self._shown_root(repo)
+        if root is None:
+            return None
+        return ops.BundleStep(root, repo, self._label_of(repo), current, target, forward=forward, pin=pin)
+
+    def _label_of(self, repo: str) -> str:
+        return next((s.label for s in self._states if s.repo == repo), repo)
+
+    def _shown_root(self, repo: str):
+        """The root the list shows `repo` in — by its name, nothing asked:
+        over ssh that is a round trip, and a repository another run merged
+        away, or a host gone since, answers with an error. What is then done
+        with the root says so itself. None: the root isn't here any more, said."""
+        name = self._root_of.get(repo)
+        root = next((r for r in (self.app.mset.roots if self.app.mset else []) if r.info.name == name), None)
+        if root is None:
+            self.set_status(f"{self._label_of(repo)}'s root isn't here any more — ctrl+r reads the mirror again",
+                            "error")
+        return root
 
     @on(Button.Pressed, "#btn-site-changes")
     def _changes_pressed(self, event) -> None:
@@ -704,7 +729,9 @@ class SiteHomePage(SiteSection):
         if before is None:
             self.set_status(f"The oldest point of {suite} kept here — nothing before it to compare with.", "error")
             return
-        root = self.app.root_of(repo)
+        root = self._shown_root(repo)
+        if root is None:
+            return
         self.app.push_screen(ChangesPage(lambda: root.diff(repo, name_of(before), name_of(point), suite),
                                          f"{suite}: {day_time(before.date)} → {day_time(point.date)}"))
 
@@ -731,11 +758,14 @@ class SiteHomePage(SiteSection):
         if not (state.held or info["pinned"] or info["newer"]):
             self.set_status(f"{state.label} already serves each suite's newest")
             return
+        step = self._step(repo, {}, {}, forward=True)
+        if step is None:
+            return
         if not info["newer"]:                    # nothing to switch: only the hold or pins to clear
             self._act(f"{state.label}: {'hold' if state.held else 'pins'} cleared — already at its newest",
-                      self.app.root_of(repo).forward, repo)
+                      step.root.forward, repo)
             return
-        self._switch([self._step(repo, {}, {}, forward=True)], "Forwarding")
+        self._switch([step], "Forwarding")
 
     def action_label(self) -> None:
         """Name the selected point (mmw site label REPO POINT NAME --track S)."""
@@ -749,9 +779,11 @@ class SiteHomePage(SiteSection):
         if mark == "stub":
             self.set_status("That point was deleted here — only its record is kept.", "error")
             return
-        label = next(s.label for s in self._states if s.repo == repo)
+        label = self._label_of(repo)
         suite, when = ops.suite_of(track), _date(point.date)
-        root = self.app.root_of(repo)
+        root = self._shown_root(repo)
+        if root is None:
+            return
 
         def chosen(name) -> None:
             if name is None:
@@ -762,9 +794,9 @@ class SiteHomePage(SiteSection):
 
     def action_hold(self) -> None:
         repo = self.selected_repo()
-        if repo is not None:
-            self._act("held — bundles store its new points without serving them",
-                      self.app.root_of(repo).hold, repo)
+        root = self._shown_root(repo) if repo is not None else None
+        if root is not None:
+            self._act("held — bundles store its new points without serving them", root.hold, repo)
 
     def action_delete(self) -> None:
         repo, picked = self.selected_repo(), self.selected_point()
@@ -777,9 +809,11 @@ class SiteHomePage(SiteSection):
             return
         from mmw.site.versionref import name_of
         from mmw.tui.ui.dialog import ConfirmDialog
-        label = next(s.label for s in self._states if s.repo == repo)
+        label = self._label_of(repo)
         suite, when = ops.suite_of(track), _date(point.date)
-        root = self.app.root_of(repo)
+        root = self._shown_root(repo)
+        if root is None:
+            return
         args = (repo, name_of(point), suite)
         if mark == "serving":
             warn = (f"It is being served: {suite} then serves the next newest point kept here. "
@@ -794,7 +828,7 @@ class SiteHomePage(SiteSection):
             return
         warn = []                                 # what the CLI asks --yes for
         if point.snap_label:
-            warn.append(f"It is labelled {point.snap_label}; its name goes with it. ")
+            warn.append(f"It is labelled {_esc(point.snap_label)}; its name goes with it. ")
         if mark == "newest":
             warn.append("It is the newest point one of this mirror's networks sent, and that network's next bundle "
                         "builds on it: it then has to send a full bundle. ")
@@ -830,6 +864,9 @@ class SiteHomePage(SiteSection):
         return [e for e in entries if e[0] != "pypi_from_folder"] if self._has_pypi() else entries
 
     def action_pypi_from_folder(self) -> None:
+        if self.app.mset is None or self.no_roots():     # none yet: the wheels, then where the mirror goes
+            self.query_one("#ways-in").pick_wheelhouse()
+            return
         self.start_flow(self._pypi_from_folder)
 
     async def _pypi_from_folder(self) -> None:
@@ -851,8 +888,9 @@ class SiteHomePage(SiteSection):
         home, _store = root.packages_target()
         try:
             lines = await asyncio.to_thread(add_pypi_packages, home, paths)
-        except (ValueError, OSError) as e:
-            self.set_status(str(e), "error")
+        except Exception as e:  # noqa: BLE001 — the lock, a refusal: said on the page
+            from mmw.site.db import error_words
+            self.set_status(error_words(e), "error")
             return
         from mmw.tui.site.packages import tell_lines
         added = sum(line.startswith("added ") for line in lines)
@@ -870,16 +908,21 @@ class SiteHomePage(SiteSection):
         from mmw.site.versionref import day
         days = sorted({day(p.date) for p in (point, newest) if p is not None})
         keys = []
-        root = self.app.root_of(repo)
+        root = self._shown_root(repo)
+        if root is None:
+            return
         if hasattr(root, "keyring_root"):              # an ssh root's keys are there: typed by name
-            from mmw.core.signing import Keyring
-            keys = [k.name for k in Keyring(root.keyring_root()).list()]
-        label = next(s.label for s in self._states if s.repo == repo)
+            from mmw.core.signing import Keyring, SigningError
+            try:
+                keys = [k.name for k in Keyring(root.keyring_root()).list()]
+            except (SigningError, OSError):
+                pass                                   # typed by name; combining says what is wrong
+        label = self._label_of(repo)
         self.app.push_screen(
             CombinePage(label, ops.suite_of(track), days, keys),
             lambda c: c and self._run_action(
                 f"Combining {label} {c[0]}", [(repo, label)],
-                lambda progress: self.app.root_of(repo).combine(repo, c[0], c[1], c[2], progress=progress),
+                lambda progress: root.combine(repo, c[0], c[1], c[2], progress=progress),
                 lambda r: f"combined {label} {c[0]} from {', '.join(r.sources)} — re-signed with {c[2]}; "
                           f"clients get its key at {r.key_url}"))
 
@@ -938,16 +981,16 @@ class SiteHomePage(SiteSection):
         first = f"{self.app.status_words(apart)}.\n\n" if apart else ""
         if not state.merge_gating:            # older is part of it already: only the last steps are left
             self.app.push_screen(
-                ConfirmDialog("Unfinished merge", f"{first}{state.merge_label or older} is already part of "
+                ConfirmDialog("Unfinished merge", _esc(f"{first}{state.merge_label or older} is already part of "
                               f"{state.label}; only the merge's last steps (nginx, the pages) are left. Finish "
-                              "does them.", confirm_label="Finish", confirm_variant="primary",
+                              "does them."), confirm_label="Finish", confirm_variant="primary",
                               cancel_variant="default"),
                 lambda choice: self._resumed(state, older, root, choice))
             return
         self.app.push_screen(
-            ConfirmDialog("Unfinished merge", f"{first}{describe(plan)}\n\nResume finishes it. Abandon gives it up: "
+            ConfirmDialog("Unfinished merge", _esc(f"{first}{describe(plan)}\n\nResume finishes it. Abandon gives it up: "
                           f"{state.label} keeps the points already carried, the other keeps its own, and you can "
-                          "merge again later.", confirm_label="Resume", other_label="Abandon",
+                          "merge again later."), confirm_label="Resume", other_label="Abandon",
                           confirm_variant="primary", cancel_variant="default"),
             lambda choice: self._resumed(state, older, root, choice))
 
@@ -993,7 +1036,7 @@ class SiteHomePage(SiteSection):
         from mmw.site.merge import describe
         from mmw.tui.ui.dialog import ConfirmDialog
         self.app.push_screen(
-            ConfirmDialog("Merge repositories?", describe(plan), confirm_label="Merge"),
+            ConfirmDialog("Merge repositories?", _esc(describe(plan)), confirm_label="Merge"),
             lambda ok: ok and self._run_action(
                 f"Merging {old_label} into {target.label}", [(target.repo, target.label)],
                 lambda progress: root.merge(older, target.repo, confirmed=True),
@@ -1018,13 +1061,14 @@ class SiteHomePage(SiteSection):
         """The mirror's keep and lag, from the root (over ssh, round trips: never on the screen's thread)."""
         from mmw.site.home import keep_words, lag_words
         from mmw.tui.site.settings_flow import SuiteSettingsPage
-        root = self.app.root_of(repo)
+        from mmw.site.db import error_words
         try:
+            root = self.app.root_of(repo)
             site_keep, site_lag = root.keep_setting(), root.lag_setting()
-        except Exception as e:  # noqa: BLE001 — an ssh host out of reach: said
-            self.app.call_from_thread(self.set_status, str(e), "error")
+        except Exception as e:  # noqa: BLE001 — merged away meanwhile, an ssh host out of reach: said
+            self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
-        label = next(s.label for s in self._states if s.repo == repo)
+        label = self._label_of(repo)
         suite = ops.suite_of(track)
 
         def save(c: dict):
@@ -1053,6 +1097,8 @@ class SiteHomePage(SiteSection):
 
     def action_clean_up(self) -> None:
         """Clean up: the points past each suite's history setting."""
+        if self._rootless():
+            return
         roots = [r for r in (self.app.mset.roots if self.app.mset else []) if hasattr(r, "clean_plan")]
         if not roots:
             self.set_status("Nothing to clean up here.", "error")
@@ -1061,15 +1107,16 @@ class SiteHomePage(SiteSection):
 
     @work(thread=True, exclusive=True, group="site-clean", exit_on_error=False)
     def _clean_plan(self, roots) -> None:
+        from mmw.site.db import error_words
         try:
             plans = [(r, r.clean_plan()) for r in roots]
         except Exception as e:  # noqa: BLE001 — said on the page
-            self.app.call_from_thread(self.set_status, str(e), "error")
+            self.app.call_from_thread(self.set_status, error_words(e), "error")
             return
         self.app.call_from_thread(self._confirm_clean, [(r, p) for r, p in plans if p])
 
     def _confirm_clean(self, plans) -> None:
-        from textual.markup import escape
+        from mmw.tui.ui.markup import escape
 
         from mmw.core.format import fmt_size
         from mmw.tui.ui.dialog import ConfirmDialog
@@ -1088,8 +1135,9 @@ class SiteHomePage(SiteSection):
                           confirm_label="Clean up"),
             lambda ok: ok and self._run_action(
                 "Cleaning up", sorted({(i.repo, i.label) for i in items}),
-                lambda progress: sum(r.clean({i.point for i in p}, progress=progress) for r, p in plans),
-                lambda freed: f"cleaned up {len(items)} point(s) — {fmt_size(freed)} freed"))
+                lambda progress: [r.clean({i.point for i in p}, progress=progress) for r, p in plans],
+                lambda freed: f"cleaned up {ops.cleaned_words(freed, len(items), fmt_size)}"))
+
 
 def _apply_run(choice):
     from mmw.tui.site.apply_flow import ApplyRun
@@ -1288,8 +1336,11 @@ class ActionRun(RunView):
     UNIT = "files"
     RATE = "handling"
 
-    def __init__(self, title: str, rows: list[tuple[str, str]], job, said):
+    def __init__(self, title: str, rows: list[tuple[str, str]], job, said, wrong=None):
+        """`said(result)`: what it did. `wrong(result)`: whether that is bad
+        news (problems found) — then never said, or logged, as a success."""
         super().__init__(None, rows)
+        self._wrong = wrong or (lambda _result: False)
         self.TITLE = title
         self.subtitle = and_list([label for _repo, label in rows])
         self._job, self._said = job, said
@@ -1304,10 +1355,13 @@ class ActionRun(RunView):
         return self._job(progress)
 
     def _done(self, result) -> None:
+        wrong, said = self._wrong(result), _esc(as_here(self.app, self._said(result)))
+        self._failed_once = self._failed_once or wrong
         for repo in list(self._state):
-            self._state[repo] = "updated"
+            self._state[repo] = "done" if wrong else "updated"
         self.query_one("#run-repos", Static).update(self._repo_lines())
-        self.query_one("#run-done", Static).update(f"[b $success]✓ {_esc(self._said(result))}[/]")
+        self.query_one("#run-done", Static).update(
+            f"[b $error]✗ {said}[/]" if wrong else f"[b $success]✓ {said}[/]")
         self.set_status("")
         self._finish()
 
@@ -1322,7 +1376,7 @@ class SwitchRun(RunView):
     STOP_NOTE = "stopping finishes the repository switching now; the rest stay as they are"
 
     def __init__(self, steps, title: str, total: int | None = None):
-        steps = [s for s in steps if s.changes]
+        steps = [s for s in steps if s.changes] or list(steps)      # never an empty page
         super().__init__(total, [(s.key, s.label) for s in steps])
         self.TITLE = title
         self._steps = steps

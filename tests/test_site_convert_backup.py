@@ -201,6 +201,8 @@ def test_tui_tidy_names_the_removable_backup(legacy):
             await settle(pilot)                 # a cancelled page worker is no error here
             await to_section(pilot, app, "mirror")
             await pilot.press("t")
+            await until(pilot, lambda: type(app.screen).__name__ == "ConfirmDialog" and app.screen.query("#confirm"))
+            app.screen.query_one("#confirm").press()
             await until(pilot, lambda: job_named(app, "TidyRun") and job_view(app).query("#run-done")
                         and "removable" in str(job_view(app).query_one("#run-done").render()))
             assert str(backup(home)) in str(job_view(app).query_one("#run-done").render())

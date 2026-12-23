@@ -571,12 +571,34 @@ def _clean(db: SiteDB, roots: Roots, settings, only: set[int] | None = None,
     return items, (_gc(db, roots, progress) if items else 0)
 
 
-def clean(home: Path, points: "set[int] | None" = None, progress=None) -> int:
+class Cleaned(int):
+    """The bytes a Clean up freed; `points`: how many it deleted (None: an
+    older mmw over ssh didn't say) — fewer than were asked for when some
+    were served, pinned or labelled meanwhile."""
+    points: int | None = None
+
+    def __new__(cls, freed: int, points: int | None = None):
+        self = super().__new__(cls, freed)
+        self.points = points
+        return self
+
+
+def cleaned_words(results: list[int], asked: int, size) -> str:
+    """"8 of 10 point(s) — 3 KB freed; …" for a Clean up of several roots (`size`: bytes in words)."""
+    freed, counts = sum(results), [getattr(r, "points", None) for r in results]
+    done = asked if None in counts else sum(counts)
+    if done >= asked:
+        return f"{asked} point(s) — {size(freed)} freed"
+    return f"{done} of {asked} point(s) — {size(freed)} freed; the others are kept now (served, pinned or labelled since)"
+
+
+def clean(home: Path, points: "set[int] | None" = None, progress=None) -> Cleaned:
     """Clean up: delete what `clean_plan` names — only `points` (what was
     shown and confirmed) when given, and only those it still names. Bytes
     freed. `progress(event, **data)`: a run page's."""
     with _session(home) as (db, roots):
-        return _clean(db, roots, load_site(home), points, progress)[1]
+        items, freed = _clean(db, roots, load_site(home), points, progress)
+        return Cleaned(freed, len(items))
 
 
 def apply_retention(db: SiteDB, roots: Roots, settings) -> list[tuple[str, str, str]]:
@@ -1912,10 +1934,11 @@ class BundleStep:
     target: dict = field(default_factory=dict)      # suite → (date, ident) then; empty: left as it is
     note: str | None = None
     forward: bool = False                           # clear its pins and hold: each suite's newest
+    pin: bool = False                               # asked for by itself: pinned, also where it is served already
 
     @property
     def changes(self) -> bool:
-        return self.forward or any(self.current.get(s) != t for s, t in self.target.items())
+        return self.forward or self.pin or any(self.current.get(s) != t for s, t in self.target.items())
 
     def line(self) -> str:
         from mmw.site.versionref import day
@@ -2044,7 +2067,7 @@ def serve_bundle(steps: list[BundleStep], progress=None, stop_event=None) -> lis
             if s.forward:
                 s.root.forward(s.key)
             for suite, (_date, ident) in ([] if s.forward else sorted(s.target.items())):
-                if s.current.get(suite) == (_date, ident):
+                if s.current.get(suite) == (_date, ident) and not s.pin:
                     continue
                 r = s.root.serve(s.key, name_of(_Ident(ident)), suite,
                                  progress=lambda rel: say("receive", bytes=1, name=rel))

@@ -4,7 +4,7 @@ same functions as `mmw site update` and the offer an apply makes — as a job
 in Activity. It finishes whole (no Stop); then mmw starts again."""
 from __future__ import annotations
 
-from textual.markup import escape
+from mmw.tui.ui.markup import escape
 from textual.widgets import Static
 
 from mmw.tui.site.run_view import RunView
@@ -59,6 +59,6 @@ def warn_left_behind(app, then, otherwise=None) -> None:
             then()
         elif otherwise is not None:
             otherwise()
-    app.push_screen(ConfirmDialog("Update without every root?", behind, confirm_label="Update anyway",
+    app.push_screen(ConfirmDialog("Update without every root?", escape(behind), confirm_label="Update anyway",
                                   cancel_label="Not now", confirm_variant="warning", cancel_variant="primary"),
                     answered)

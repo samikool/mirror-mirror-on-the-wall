@@ -11,12 +11,29 @@ from mmw.core import disk_io
 
 LOCK = "lock"
 
+# What `lock_holder` can say of the run that holds the lock.
+ALIVE, GONE, ELSEWHERE, UNKNOWN = "alive", "gone", "elsewhere", "unknown"
+
 
 class LockHeld(Exception):
-    def __init__(self, holder: str):
-        super().__init__(f"the site is in use by {holder} — wait for it, or if that run is "
-                         "gone: mmw site verify --break-lock")
+    def __init__(self, holder: str, kind: str = "unknown"):
+        """`kind`: what `lock_holder` could tell of that run."""
+        super().__init__({
+            ALIVE: f"the site is in use by {holder}, which is still running — wait for it, or if it hangs: "
+                   "mmw site verify --break-lock",
+            GONE: f"the site is in use by {holder}, but that run is gone — clear its lock: "
+                  "mmw site verify --break-lock",
+        }.get(kind, f"the site is in use by {holder} — wait for it, or if that run is gone: "
+                    "mmw site verify --break-lock"))
         self.holder = holder
+
+
+class RelayedLockHeld(LockHeld):
+    """An ssh root's own refusal, in its words."""
+
+    def __init__(self, message: str, holder: str = ""):
+        Exception.__init__(self, message)
+        self.holder = holder or message
 
 
 def merge_pending_words(older: str, newer: str) -> str:
@@ -57,16 +74,18 @@ class SiteLock:
         self.path = Path(home) / LOCK
 
     def __enter__(self) -> "SiteLock":
+        line = f"{socket.gethostname()} {os.getpid()} {time.strftime('%Y-%m-%dT%H:%M:%S')}"
         try:
             with disk_io.ops.open_file(self.path, "x") as fh:
-                fh.write(f"{socket.gethostname()} {os.getpid()} "
-                         f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
+                try:
+                    fh.write(line + "\n")
+                    fh.flush()
+                except OSError:                        # a full disk: no lock is left behind
+                    disk_io.ops.unlink(self.path, missing_ok=True)
+                    raise
         except FileExistsError:
-            try:
-                holder = disk_io.ops.read_text(self.path).strip()
-            except OSError:
-                holder = "another run"
-            raise LockHeld(holder) from None
+            raise LockHeld(*(lock_holder(self.path.parent) or ("another run", UNKNOWN))) from None
+        self._line = line
         try:
             self._check_merge()
         except BaseException:
@@ -92,14 +111,22 @@ class SiteLock:
                 raise                          # named already, or not damage: `error_words` says it
             raise unreadable(self.path.parent, e) from e
 
+    def ours(self) -> bool:
+        """Whether this run still holds the lock: someone may have broken it
+        (this run looked dead), and another run taken it since."""
+        try:
+            return disk_io.ops.read_text(self.path).strip() == self._line
+        except FileNotFoundError:
+            return False
+        except OSError:                                # a share that doesn't answer now: nothing says otherwise
+            return True
+
     def __exit__(self, *exc) -> None:
-        disk_io.ops.unlink(self.path, missing_ok=True)
+        if self.ours():                                # never another run's
+            disk_io.ops.unlink(self.path, missing_ok=True)
 
 
 LIVE_AGE = 120      # seconds: a lock of unreadable owner younger than this may be a run still working
-
-# What `lock_holder` can say of the run that holds the lock.
-ALIVE, GONE, ELSEWHERE, UNKNOWN = "alive", "gone", "elsewhere", "unknown"
 
 
 def lock_holder(home: Path) -> tuple[str, str] | None:
@@ -118,6 +145,7 @@ def lock_holder(home: Path) -> tuple[str, str] | None:
         return "another run", UNKNOWN
     host, _, rest = text.partition(" ")
     pid = rest.split(" ", 1)[0]
+    text = text or "another run"                       # taken this moment, not written yet
     if host and pid.isdigit():
         if host != socket.gethostname():
             return text, ELSEWHERE

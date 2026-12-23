@@ -35,7 +35,7 @@ def _at(n):
 
 def _repo(key, n, suites):
     """Day `n` of a repository: each suite with one package of that day."""
-    r = Repo(key.split("//")[1])
+    r = Repo(key.split("//")[1].replace(":", "_"))      # on disk a port is HOST_PORT
     for s in suites:
         r.suite(s, f"{n:02d} Nov 2026 00:00:00 UTC", [r.deb(f"pool/{s}_{n}.deb")])
     return r

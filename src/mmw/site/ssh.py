@@ -15,6 +15,8 @@ KEY_AUTH = "{host} needs key-based ssh access for mmw (a security requirement) �
 HOST_KEY = ("{host}'s host key isn't known (or changed) — connect once with plain ssh to check it; "
             "mmw never accepts one for you")
 UNREACHABLE = "can't reach {host}"
+DROPPED = ("the connection to {host} dropped before it answered — what was asked may be done there all the same: "
+           "check mmw site status")
 OPTIONS = ("-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15",
            # A connection that dies silently is noticed within a minute, never a hang.
            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4")
@@ -22,6 +24,34 @@ OPTIONS = ("-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "Conn
 
 class SshError(Exception):
     """An ssh root mmw can't use; the message is always one of the fixed ones."""
+
+
+class Dropped(SshError):
+    """The connection went after the command there had begun."""
+
+
+# Said before every command's own output: a login shell there may print a
+# greeting first (an `echo` in .bashrc), and what comes before this is not ours.
+MARK = b"--mmw-begins--"
+_MARKED = f'echo {MARK.decode()}; exec "$@"'
+
+
+def answers(lines):
+    """A remote's output, line by line, without what its login shell printed."""
+    ours = False
+    for line in lines:
+        if ours:
+            yield line
+        elif line.rstrip(b"\r\n").endswith(MARK):
+            ours = True
+
+
+def skip_greeting(fh) -> bool:
+    """`fh` read up to the command's own output; False: it never began."""
+    while line := fh.readline():
+        if line.rstrip(b"\r\n").endswith(MARK):
+            return True
+    return False
 
 
 def parse_location(loc: str) -> tuple[str, str | None, str]:
@@ -32,10 +62,12 @@ def parse_location(loc: str) -> tuple[str, str | None, str]:
     return "local", None, loc
 
 
-def ssh_argv(host: str, remote: list[str]) -> list[str]:
+def ssh_argv(host: str, remote: list[str], *, quiet: bool = False) -> list[str]:
+    """`quiet`: ssh keeps its own messages to itself (its exit code still says)."""
     if host.startswith("-"):
         raise SshError(f"{host!r} isn't a host")      # never an ssh option in disguise
-    return ["ssh", *OPTIONS, "--", host, " ".join(shlex.quote(a) for a in remote)]
+    return ["ssh", *OPTIONS, *(["-o", "LogLevel=QUIET"] if quiet else []), "--", host,
+            " ".join(shlex.quote(a) for a in ["sh", "-c", _MARKED, "sh", *remote])]
 
 
 def _failure(host: str, returncode: int, stderr: bytes) -> SshError:
@@ -67,20 +99,21 @@ def run(host: str, remote: list[str], *, input: bytes | None = None, timeout: fl
     in fixed words; the remote command failing is `RemoteFailed`."""
     r = subprocess.run(ssh_argv(host, remote), input=input, capture_output=True, timeout=timeout,
                        stdin=None if input is not None else subprocess.DEVNULL)
+    _greeting, begun, out = r.stdout.partition(MARK + b"\n")
     if r.returncode == 255:
-        raise _failure(host, r.returncode, r.stderr)
+        raise Dropped(DROPPED.format(host=host)) if begun else _failure(host, r.returncode, r.stderr)
     if r.returncode != 0:
-        raise RemoteFailed(r.returncode, r.stdout)
-    return r.stdout
+        raise RemoteFailed(r.returncode, out)
+    return out
 
 
 def stream(host: str, remote: list[str], *, out, err, input: bytes | None = None) -> int:
     """Run `remote` on `host`, each line of its stdout to `out(line)` and of
     its stderr to `err(line)` as they come (from two threads); its exit code.
     ssh failing (255) is an `SshError` in fixed words. Check the host first
-    (`check_remote_mmw`): ssh's own complaints would show as stderr lines."""
+    (`check_remote_mmw`): it says what is wrong, ssh itself is kept quiet."""
     import threading
-    proc = subprocess.Popen(ssh_argv(host, remote), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    proc = subprocess.Popen(ssh_argv(host, remote, quiet=True), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL)
 
     def pump_err() -> None:
@@ -94,18 +127,21 @@ def stream(host: str, remote: list[str], *, out, err, input: bytes | None = None
             proc.stdin.close()
         except BrokenPipeError:
             pass
-    for raw in proc.stdout:
+    begun = False
+    for raw in answers(proc.stdout):
+        begun = True
         out(raw.decode("utf-8", "replace").rstrip("\n"))
     proc.wait()
     t.join()
     if proc.returncode == 255:
-        raise SshError(UNREACHABLE.format(host=host))
+        raise Dropped(DROPPED.format(host=host)) if begun else SshError(UNREACHABLE.format(host=host))
     return proc.returncode
 
 
 def popen(host: str, remote: list[str]) -> subprocess.Popen:
     """`remote` on `host` with stdin and stdout as pipes (a stream); stderr is
-    kept from the terminal and never shown."""
+    kept from the terminal and never shown. Its output begins after
+    `skip_greeting` (or through `answers`)."""
     return subprocess.Popen(ssh_argv(host, remote), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL)   # never read, so never a pipe that fills
 
@@ -115,7 +151,9 @@ def popen(host: str, remote: list[str]) -> subprocess.Popen:
 # A non-interactive ssh session rarely has ~/.local/bin on its PATH: the
 # installer's default home for mmw is put first.
 REMOTE_MMW = 'PATH="$HOME/.local/bin:$PATH"; exec mmw "$@"'
-INSTALL = 'd=$(mktemp -d) && tar -xf - -C "$d" && sh "$d"/mmw-*/install.sh && rm -rf "$d"'
+# What was unpacked goes however it ends: a cut connection, a failed install.
+INSTALL = ('d=$(mktemp -d) || exit 1; trap \'rm -rf "$d"\' EXIT; trap "exit 1" HUP INT TERM PIPE; '
+           'tar -xf - -C "$d" && sh "$d"/mmw-*/install.sh')
 
 
 class RemoteMmw(ValueError):

@@ -77,7 +77,7 @@ def test_an_older_far_side_still_plans(site, fake_ssh, monkeypatch, tmp_path):  
 
 class _Out:
     def __init__(self, lines):
-        self._it = iter(lines)
+        self._it = iter([ssh.MARK + b"\n", *lines])
 
     def __iter__(self):
         return self._it

@@ -220,8 +220,10 @@ def test_remote_export_error_is_said(hosts, tmp_path, monkeypatch):  # noqa: F81
                  say=quiet)
     root = open_set().roots[0]
     with pytest.raises(ValueError, match="no blob"):
-        with root.export_blob("ab" * 32) as fh:
-            fh.read()
+        with root.blob_reader() as reader:
+            reader.ask(["ab" * 32])
+            with reader.open("ab" * 32) as (fh, _size):
+                fh.read()
 
 
 # 23 — progress from a reader thread lands on the screen

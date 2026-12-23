@@ -520,6 +520,7 @@ def export_bundle(mset, target: str, out: str, *, repos: set[str] | None = None,
         known += [t for t in root.export_targets() if t not in known]
     final = None if out == "-" else Path(out).expanduser()        # one path for the spool and the tar
     spool, notes = _open_spool(final, dry_run)
+    notes += getattr(mset, "left_out", list)()                    # what a root out of reach has isn't sent
     try:
         return _export(mset, spool, target, out, final, known, notes, repos=repos, mode=mode, since=since,
                        dry_run=dry_run, progress=progress, stop_event=stop_event, on_plan=on_plan)
@@ -531,9 +532,10 @@ def _export(mset, spool: _Spool, target: str, out: str, final: Path | None, know
             *, repos, mode, since, dry_run, progress, stop_event, on_plan) -> ExportResult:
     import json
     import sys
-    from contextlib import closing
+    from contextlib import ExitStack, closing
 
     from mmw.core import disk_io
+    from mmw.site.blobs import batches
     from mmw.core.publisher.manifest import ManifestHeader, blob_member, now_stamp
     from mmw.core.publisher.members import TarMembers
     from mmw.site.versionref import day
@@ -589,17 +591,25 @@ def _export(mset, spool: _Spool, target: str, out: str, final: Path | None, know
     else:
         tmp = final.with_name(final.name + ".tmp")
         writer = TarMembers(disk_io.ops.open_file(tmp, "wb"), final_path=final, tmp_path=tmp)
-    roots = list(mset.roots)
     try:
         writer.add_blob(".mmw/manifest.jsonl", _Joined(head, spool.lines()), len(head) + spool.rows_bytes)
-        for c, size, owner in spool.carried():
-            if stop_event is not None and stop_event.is_set():
-                raise ValueError("stopped — nothing written, nothing recorded as sent")
-            spool.keep_fresh()                       # a long tar: the spool still looks live
-            with roots[owner].export_blob(c) as fh:
-                writer.add_blob(blob_member(c), fh, size)
-            if progress:
-                progress("file", name=blob_member(c), bytes=size)
+        with ExitStack() as open_:                   # each root's files over one connection
+            readers = [open_.enter_context(r.blob_reader()) for r in mset.roots]
+            for batch in batches(spool.carried()):
+                for i, reader in enumerate(readers):
+                    if asked := [c for c, _size, owner in batch if owner == i]:
+                        reader.ask(asked)
+                for c, size, owner in batch:
+                    if stop_event is not None and stop_event.is_set():
+                        raise ValueError("stopped — nothing written, nothing recorded as sent")
+                    spool.keep_fresh()               # a long tar: the spool still looks live
+                    with readers[owner].open(c) as (fh, there):
+                        if there is not None and there < size:
+                            raise ValueError(f"{c[:12]}… in {mset.roots[owner].info.name} is shorter than it should "
+                                             "be — mmw site verify --repair there")
+                        writer.add_blob(blob_member(c), fh, size)
+                    if progress:
+                        progress("file", name=blob_member(c), bytes=size)
         writer.commit()
     except BaseException:
         writer.abort()

@@ -590,6 +590,22 @@ mmw site apply oak.tar --root pypi.org=lnxp005:/data/mirror
   mirror opened, the hostname placed) — no need to Close the job first.
   A host that can't be reached shows as
   MISSING (*can't reach lnxp005*) and its hostnames are held back.
+  Commands over the whole mirror (`verify`, `forward --all`, `clean`,
+  `settings`, `tidy`, `space`, `bundle`, …) go on with the other roots and
+  name the one they left out; `verify` then exits 1. When it is the
+  mirror's only root, `mmw site apply` stops and says so. It starts a new
+  mirror only when you name a folder with `--root`.
+- `HOST:~/mirror` is the home folder of the user you log in as; a relative
+  path starts there too.
+- **Moves and bundles** send all their files over one connection each way,
+  so many small files take no longer than one large one.
+- **When the connection drops**, mmw says whether anything can have
+  changed. A drop before the switch changes nothing; one during it says so,
+  and applying the bundle again finishes. When a network dies silently, the
+  run on the host ends itself after five minutes and lets go of the lock.
+- **Carried signing keys** (`carry_keys`) are never sent over ssh. The
+  apply names each one the host lacks; import it there with `mmw site
+  signing-key import NAME FILE`.
 
 ## HTTPS
 

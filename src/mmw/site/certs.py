@@ -139,8 +139,10 @@ def sign_set(mset, *, password: bytes | None, days: int = 730, force: bool = Fal
     only for the hostnames the local roots' maps give it."""
     from mmw.site.mset import LocalRoot
     known: dict[str, set[str]] = {}
+    extra: set[str] = set()                  # the network's own, beside its repositories': whichever root serves them
     for r in mset.roots:
         if isinstance(r, LocalRoot):
+            extra |= set(r.extra_hosts())
             for host, name in r.hosts_map().items():
                 known.setdefault(name, set()).add(host)
     out = []
@@ -149,7 +151,24 @@ def sign_set(mset, *, password: bytes | None, days: int = 730, force: bool = Fal
             out += root.sign(password=password, days=days, force=force)
         else:
             out += sign_remote(root, password=password, days=days, force=force,
-                               allowed=known.get(root.info.name) if known else None)
+                               allowed=known[root.info.name] | extra if known.get(root.info.name) else None)
+    return out
+
+
+def dns_names(hosts) -> set[str]:
+    """The names clients ask for, of what a root holds: a host kept as
+    `HOST_PORT` is HOST, and PyPI and VS Code answer under all of theirs."""
+    from mmw.providers.pypi.publish import HOSTS as PYPI
+    from mmw.providers.vscode.publish import GALLERY_HOST
+    from mmw.providers.vscode.publish import HOSTS as VSCODE
+    out = set()
+    for h in hosts:
+        head, sep, tail = h.rpartition("_")
+        out.add(head if sep and tail.isdigit() else h)
+        if h in PYPI:
+            out |= set(PYPI)
+        if h in VSCODE or GALLERY_HOST.fullmatch(h):
+            out |= set(VSCODE)
     return out
 
 
@@ -250,7 +269,7 @@ def sign_remote(root, *, password: bytes | None, days: int, force: bool,
             asked = set()
         cn = [a.value for a in req.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
         asked |= set(cn)
-        allowed = allowed if allowed is not None else set(root.hostnames())
+        allowed = dns_names(allowed if allowed is not None else {*root.hostnames(), *_extra(root)})
         if not asked or not asked <= allowed:
             raise ValueError(f"{root.info.name} asked for a certificate for hostnames it doesn't serve: "
                              f"{', '.join(sorted(asked - allowed)) or '(none)'} — not signed")
@@ -262,6 +281,11 @@ def sign_remote(root, *, password: bytes | None, days: int, force: bool,
         notes = notes + root._call("cert", input=pem)["notes"]
         action = "signed"
     return [RootCertResult(root.info.name, hosts, action, notes)]
+
+
+def _extra(root) -> list[str]:
+    get = getattr(root, "extra_hosts", None)
+    return get() if get is not None else []
 
 
 HTTPS_FIX = "re-sign: mmw site certs"
@@ -318,23 +342,23 @@ def tls_notes(home: Path) -> list[str]:
         ca_cert = None                                 # not mounted here now: nothing to compare with
     notes = []
     for r in roots:
-        root = Path(r.path)
+        root, name = Path(r.path), s.name or r.name      # a v2 root is called by its own name
         tls = root / ".mmw" / "tls"
         try:
             hosts = root_hostnames(root)
             if r.name not in signed:
                 if in_use and hosts:
-                    notes.append(f"{r.name}: no certificate yet for {len(hosts)} hostname(s) — mmw site certs")
+                    notes.append(f"{name}: no certificate yet for {len(hosts)} hostname(s) — mmw site certs")
                 continue
             leaf = x509.load_pem_x509_certificates(disk_io.ops.read_bytes(tls / "mirror.crt"))[0]
             if ca_cert is not None and not _issued_by(leaf, ca_cert):
-                notes.append(f"{r.name}: its certificate is from another CA than the one loaded here "
+                notes.append(f"{name}: its certificate is from another CA than the one loaded here "
                              f"({paths[0]}) — clients that trust only that one refuse it: mmw site certs")
             for problem in check_cert(tls, hosts):
-                notes.append(f"{r.name}: {problem.replace('re-sign', 'mmw site certs')}")
-            notes.extend(f"{r.name}: {n}" for n in https_state(str(root)) if "re-sign:" not in n)
+                notes.append(f"{name}: {problem.replace('re-sign', 'mmw site certs')}")
+            notes.extend(f"{name}: {n}" for n in https_state(str(root)) if "re-sign:" not in n)
         except (ValueError, OSError) as e:
-            notes.append(f"{r.name}: its certificate or key can't be read ({e}) — mmw site certs")
+            notes.append(f"{name}: its certificate or key can't be read ({e}) — mmw site certs")
     return notes
 
 

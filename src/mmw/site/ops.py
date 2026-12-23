@@ -1348,11 +1348,24 @@ def serving_facts(mset) -> list[ServingFacts]:
     out = []
     for root in mset.roots:
         try:
-            out.append(root.serving())
+            facts = root.serving()
+            if not root.is_local and _wants_certificate(facts):
+                from mmw.site.certs import dns_names
+                n = len(dns_names([*facts.hostnames, *root.extra_hosts()]))
+                facts.notes.append(f"{root.info.name}: no certificate yet for {n} hostname(s) — mmw site certs")
+            out.append(facts)
         except Exception as e:  # noqa: BLE001 — an ssh host gone, an older mmw there: said, not raised
             out.append(ServingFacts(root.info.name, root.info.location, https="",
                                     notes=[f"how it serves is not known — {e}"]))
     return out
+
+
+def _wants_certificate(facts: ServingFacts) -> bool:
+    """A root over ssh with no certificate, and a CA loaded on this machine:
+    its own mmw doesn't know of that one, so it doesn't say so."""
+    from mmw.site import recents
+    return (recents.ca_paths() is not None and bool(facts.hostnames) and facts.https.startswith("off — no certificate")
+            and not any("no certificate yet" in n for n in facts.notes))
 
 
 def set_verify(mset, repair_too: bool = False) -> dict[str, "list[str] | int"]:
@@ -1647,7 +1660,8 @@ def _move_plan(mset, ref: str, to_root: str):
             if name != dst.info.name and hosts & _hosts_of(st.bases):
                 raise ValueError(f"{ref} is already in {dst.info.name}, but {st.label}, on the same hostname, is still "
                                  f"in {name} — finish the move: mmw site move '{st.label}' {dst.info.name}")
-        raise ValueError(f"{ref} is already in {dst.info.name}")
+        raise ValueError(f"{ref} is already in {dst.info.name} — if a move of it was cut short, its last steps are "
+                         "left: recreate nginx in both roots, then: mmw site tidy")
     infos: dict[str, dict] = {}
     todo = [key]
     while todo:
@@ -1707,6 +1721,15 @@ def move_size(mset, ref: str, to_root: str) -> int:
     return move_preview(mset, ref, to_root).copies
 
 
+def _tls_notes_after(root) -> list[str]:
+    """Of a root whose move is done: one that can't be asked any more doesn't undo it."""
+    from mmw.site import ssh
+    try:
+        return root.tls_notes()
+    except ssh.SshError as e:
+        return [f"{root.info.name}: how its certificate stands isn't known ({e}) — mmw site roots says it"]
+
+
 def move_repo(mset, ref: str, to_root: str, progress=None, stop_event=None) -> MoveResult:
     """Move a repository, every kept version, to another root of the set —
     and with it every repository sharing a hostname with it: a hostname is
@@ -1721,6 +1744,7 @@ def move_repo(mset, ref: str, to_root: str, progress=None, stop_event=None) -> M
     hostname to it) until `tidy_set`, once nginx has been recreated in both
     roots."""
     from mmw.core.format import fmt_size
+    from mmw.site import ssh
     say = progress or (lambda *a, **k: None)
     src, dst, group, infos, sizes, lacking, notes = _move_plan(mset, ref, to_root)
     labels = ", ".join(infos[k]["label"] for k in group)
@@ -1731,53 +1755,63 @@ def move_repo(mset, ref: str, to_root: str, progress=None, stop_event=None) -> M
     # Until the old root lets go, a copy is not the repository's home: a
     # move cut short runs again from the old root.
     left = set(lacking)
-    for k in group:
-        dst.set_moving_in(k, src.info.name)
-        say("repo", repo=k, label=infos[k]["label"])
-        wanted = {c for v in infos[k]["versions"] for _rel, c, _size in v["files"]}
-        wanted |= {c for t in infos[k].get("tracks", []) for pt in t["points"] if pt["held"]
-                   for _rel, c, _size in pt["files"]}
-        wanted |= {c for _rel, c, _size in infos[k].get("layer_files", [])}
-        for c in sorted(wanted & left):
-            if stop_event is not None and stop_event.is_set():
-                raise ValueError(f"stopped — nothing switched; what was copied stays, and moving {labels} "
-                                 "again picks up from there")
-            with src.export_blob(c) as fh:
-                dst.import_blob(fh, c)
-            left.discard(c)
-            say("copy", bytes=sizes[c])
+    from mmw.site.blobs import batches
+    # One connection each way for every file; the new root has them all once the writer closed.
+    with src.blob_reader() as reader, dst.blob_writer() as writer:
+        for k in group:
+            dst.set_moving_in(k, src.info.name)
+            say("repo", repo=k, label=infos[k]["label"])
+            wanted = {c for v in infos[k]["versions"] for _rel, c, _size in v["files"]}
+            wanted |= {c for t in infos[k].get("tracks", []) for pt in t["points"] if pt["held"]
+                       for _rel, c, _size in pt["files"]}
+            wanted |= {c for _rel, c, _size in infos[k].get("layer_files", [])}
+            for batch in batches(sorted(wanted & left)):
+                reader.ask(batch)
+                for c in batch:
+                    if stop_event is not None and stop_event.is_set():
+                        raise ValueError(f"stopped — nothing switched; what was copied stays, and moving {labels} "
+                                         "again picks up from there")
+                    with reader.open(c) as (fh, there):
+                        writer.add(fh, c, sizes[c] if there is None else there)
+                    left.discard(c)
+                    say("copy", bytes=sizes[c])
     if stop_event is not None and stop_event.is_set():
         raise ValueError(f"stopped — nothing switched; moving {labels} again picks up from there")
     changed: list[str] = []
-    for k in group:
-        say("switch", repo=k)
-        moved_nginx, said, took = dst.move_in(k, infos[k])
-        notes += said
-        if "foreign_mirrors" not in infos[k]:
-            label = infos[k]["label"]
-            notes.append(f"{label}: {src.info.name}'s mmw cannot report mirror entries. If this repository was "
-                         f"deployed from another network, apply that network's bundle again on {dst.info.name} "
-                         f"with --deploy '{label}' to serve its hostname.")
-        if infos[k].get("foreign_mirrors"):
-            if took:
-                infos[k]["mirrors_taken"] = True
-            else:
+    try:
+        for k in group:
+            say("switch", repo=k)
+            moved_nginx, said, took = dst.move_in(k, infos[k])
+            notes += said
+            if "foreign_mirrors" not in infos[k]:
                 label = infos[k]["label"]
-                notes.append(f"{label}: {dst.info.name}'s mmw is older and didn't take its mirror entry (it was "
-                             f"deployed from another network) — {src.info.name} keeps it; update mmw on "
-                             f"{dst.info.name}, then apply that network's bundle again with --deploy '{label}'")
-        if moved_nginx and dst.info.name not in changed:
-            changed.append(dst.info.name)
-        if src.move_out_finish(k, dst.info.name, infos[k]) and src.info.name not in changed:
-            changed.insert(0, src.info.name)
-        dst.set_moving_in(k, "")
-    hosts = {h for info in infos.values() for h in info["hosts"]}
-    for root in mset.roots:          # an ssh root re-reads what it serves now, too
-        if root.set_identity(hosts={**root.hosts_map(), **{h: dst.info.name for h in hosts}}) is False:
-            notes.append(f"{root.info.name}: couldn't re-read what it serves after this move — it is re-read "
-                         "next time mmw opens it")
+                notes.append(f"{label}: {src.info.name}'s mmw cannot report mirror entries. If this repository was "
+                             f"deployed from another network, apply that network's bundle again on {dst.info.name} "
+                             f"with --deploy '{label}' to serve its hostname.")
+            if infos[k].get("foreign_mirrors"):
+                if took:
+                    infos[k]["mirrors_taken"] = True
+                else:
+                    label = infos[k]["label"]
+                    notes.append(f"{label}: {dst.info.name}'s mmw is older and didn't take its mirror entry (it was "
+                                 f"deployed from another network) — {src.info.name} keeps it; update mmw on "
+                                 f"{dst.info.name}, then apply that network's bundle again with --deploy '{label}'")
+            if moved_nginx and dst.info.name not in changed:
+                changed.append(dst.info.name)
+            if src.move_out_finish(k, dst.info.name, infos[k]) and src.info.name not in changed:
+                changed.insert(0, src.info.name)
+            dst.set_moving_in(k, "")
+        hosts = {h for info in infos.values() for h in info["hosts"]}
+        for root in mset.roots:          # an ssh root re-reads what it serves now, too
+            if root.set_identity(hosts={**root.hosts_map(), **{h: dst.info.name for h in hosts}}) is False:
+                notes.append(f"{root.info.name}: couldn't re-read what it serves after this move — it is re-read "
+                             "next time mmw opens it")
+    except ssh.SshError as e:
+        raise ValueError(f"{e} — {labels} may be in {dst.info.name} already, or part of it: run the same move again. "
+                         "If it says it is there, the move is done but for its last steps: recreate nginx in both "
+                         "roots, then: mmw site tidy") from e
     say("done")
-    return MoveResult(need, len(lacking), changed, dst.tls_notes() + src.tls_notes(),
+    return MoveResult(need, len(lacking), changed, _tls_notes_after(dst) + _tls_notes_after(src),
                       [infos[k]["label"] for k in group], notes)
 
 

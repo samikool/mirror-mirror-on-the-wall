@@ -3,7 +3,10 @@
 
 FAKE_SSH_MODE: ok (run the remote command here with sh -c), password,
 hostkey, down. FAKE_SSH_LOG, if set, gets each argv and every byte of stdin
-and stdout, so a test can prove what crossed the wire."""
+and stdout, so a test can prove what crossed the wire.
+FAKE_SSH_GREETING: what the login shell there prints before anything runs.
+FAKE_SSH_DROP_AT: the connection is lost where this text would be answered
+(what runs there goes on to its end)."""
 import os
 import subprocess
 import sys
@@ -51,11 +54,24 @@ if os.environ.get("FAKE_REMOTE_HOME"):          # the remote user's home (its ~/
 proc = subprocess.Popen(["sh", "-c", " ".join(rest)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
 
 
+drop_at = os.environ.get("FAKE_SSH_DROP_AT", "").encode()
+if os.environ.get("FAKE_SSH_GREETING"):
+    sys.stdout.write(os.environ["FAKE_SSH_GREETING"])
+    sys.stdout.flush()
+
+
 def pump(src, dst, tag, close):
     while True:
         chunk = src.read1(1 << 16)
         if not chunk:
             break
+        if drop_at and not close and drop_at in chunk:
+            dst.write(chunk[:chunk.index(drop_at)])
+            dst.flush()
+            while src.read1(1 << 16):
+                pass
+            proc.wait()
+            os._exit(255)
         if log:
             with open(log, "ab") as f:
                 f.write(tag + chunk + b"\n")

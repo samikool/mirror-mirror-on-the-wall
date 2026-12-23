@@ -349,6 +349,24 @@ class LocalRoot:
     def import_blob(self, fh, checksum: str) -> None:
         self.store().add_stream(fh, expect=checksum)
 
+    def blob_reader(self):
+        """Many files out of this root (`mmw.site.blobs`)."""
+        from mmw.site.blobs import LocalReader
+        return LocalReader(self)
+
+    def blob_writer(self):
+        from mmw.site.blobs import LocalWriter
+        return LocalWriter(self)
+
+    def extra_hosts(self) -> list[str]:
+        """The hostnames the network serves that no repository here is of
+        (changelogs.ubuntu.com), as `site.nginx` reads them."""
+        import json
+        from mmw.site.db import SiteDB
+        with SiteDB(self.home) as db:
+            settings = json.loads(db.get_meta("settings") or "{}")
+        return sorted({*settings.get("upstream_hosts", ()), *settings.get("extra_hosts", ())})
+
     def move_out_info(self, key: str) -> dict:
         from mmw.site import ops
         return ops.move_out_info(self.home, key)
@@ -495,7 +513,7 @@ class MirrorSet:
             if r.info.name == name:
                 return r
         if name in self.missing:
-            raise NoSuchRoot(f"the root {name!r} isn't here — mount it, then: mmw site open PATH")
+            raise NoSuchRoot(f"the root {name!r} isn't here — {self.missing_hint(name, MOUNT_IT)}")
         raise NoSuchRoot(f"no root {name!r} — this mirror has: {', '.join(self.names())} — mmw site roots")
 
     def names(self) -> list[str]:
@@ -506,6 +524,10 @@ class MirrorSet:
         is that it isn't open, `open_how` (the CLI's or the TUI's way to)."""
         why = self.missing_reason.get(name, "")
         return why if why and why != NOT_OPENED else open_how
+
+    def left_out(self) -> list[str]:
+        """What a command over the whole mirror didn't reach: a line each."""
+        return [f"root {name} is left out — {self.missing_hint(name, MOUNT_IT)}" for name in self.missing]
 
     def owner(self, host: str) -> LocalRoot | None:
         for r in self.roots:
@@ -524,7 +546,10 @@ class MirrorSet:
         if ref.lower() in (h.lower() for h in have):
             raise KeyError(f"{ref} is part-way through a move — let it finish, or if that run is gone: "
                            "mmw site verify --break-lock, then run the move again")
-        raise KeyError(f"no repository {ref!r} — this mirror has: {', '.join(sorted(have, key=str.lower))} — mmw site status")
+        gone = "; ".join(f"or it is in root {n}, which isn't here ({self.missing_hint(n, MOUNT_IT)})"
+                         for n in self.missing)
+        raise KeyError(f"no repository {ref!r} — this mirror has: {', '.join(sorted(have, key=str.lower))} — "
+                       f"mmw site status{f'; {gone}' if gone else ''}")
 
 
 def root_at(location: str, *, note: bool = True):
@@ -559,7 +584,30 @@ class NoMirror(LookupError):
     """This machine has opened no mirror yet."""
 
 
+class MirrorGone(LookupError):
+    """This machine has opened a mirror, and none of its roots can be reached
+    now — never the same as having none: a second one isn't what is wanted.
+    `shut`: location → why; `far`: those of them on another machine."""
+
+    def __init__(self, shut: dict[str, str]):
+        from mmw.site import ssh
+        self.shut = shut
+        self.far = {loc: why for loc, why in shut.items() if ssh.parse_location(loc)[0] == "ssh"}
+        super().__init__("\n".join(f"{loc}: {why}. Then: mmw site open {loc}" for loc, why in shut.items()))
+
+    def rootless(self) -> "MirrorSet | None":
+        """The mirror its roots on other machines were, with none of them here;
+        None: only folders here are gone, or it isn't known which it was."""
+        seen = {loc: recents.last_seen(loc) for loc in self.far}
+        sets = {s["set_id"] for s in seen.values() if s}
+        if len(sets) != 1:
+            return None
+        why = {s["name"]: self.far[loc] for loc, s in seen.items() if s}
+        return MirrorSet(sets.pop(), "", [], sorted(why), why)
+
+
 NOT_OPENED = "not opened on this machine"
+MOUNT_IT = "mount it, then: mmw site open PATH"      # for a root missing for no reason known here
 
 
 def _scan(locations: list[str]):
@@ -610,7 +658,7 @@ def _open(groups, v1, unreachable, shut, set_id: str | None) -> MirrorSet:
                           "mmw site apply BUNDLE --root '*'=NEWPATH")
     if not groups:
         if shut:                                        # opened before, and none of them opens now
-            raise NoMirror("\n".join(f"{loc}: {why}. Then: mmw site open {loc}" for loc, why in shut.items()))
+            raise MirrorGone(shut)
         raise NoMirror("no mirror opened on this machine yet — mmw site open ROOT, apply a bundle, "
                        "or make a mirror folder you have one: mmw site adopt PATH")
     if len(groups) > 1:
@@ -634,7 +682,7 @@ def reread(mset: MirrorSet) -> MirrorSet:
     found = _scan(recents.known())                 # once: a dead ssh host costs a timeout each time
     try:
         return _open(*found, mset.set_id)
-    except NoMirror:
+    except (NoMirror, MirrorGone):
         pass
     why = found[2].get(mset.set_id, {})
     names = mset.names()

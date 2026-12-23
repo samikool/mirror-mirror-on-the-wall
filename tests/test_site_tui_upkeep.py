@@ -123,13 +123,13 @@ def test_adopted_trees_and_checking_signatures(mirror):
 
 
 def test_settings_never_overwrite_what_they_couldnt_read(mirror, monkeypatch):
-    """Only roots whose settings aren't known here (over ssh): the page asks
+    """Only roots whose settings aren't known here (over ssh, an older mmw): the page asks
     only for Keep, and a root's own Clean up setting stays as it was."""
     from mmw.site.home import save_settings
     from mmw.site.mset import LocalRoot
     cfg, home, root = mirror
     save_settings(home, load_site(home).model_copy(update={"auto_clean": True}))
-    monkeypatch.delattr(LocalRoot, "site_settings")
+    monkeypatch.setattr(LocalRoot, "site_settings", lambda self: None)
 
     async def check(app, pilot):
         await pilot.press("s")

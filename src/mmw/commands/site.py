@@ -33,6 +33,13 @@ def _set(root: Path | None, break_lock: bool = False, *, convert: bool = True):
     return mset
 
 
+def _all_of(mset):
+    """`mset`, for a command over every root: the ones it can't reach are said."""
+    for line in mset.left_out():
+        eprint(f"! {line}")
+    return mset
+
+
 def break_locks(mset, names: set[str] | None = None) -> list[str]:
     """Remove the site lock a dead run left, in every root of the mirror (or
     the roots `names`) — what mmw site verify --break-lock does, and the TUI's Break lock. One line
@@ -207,7 +214,7 @@ def _apply(src: str, root: list[str] | None, forward: list[str] | None, forward_
     from mmw.commands.common import INTERRUPTED
     from mmw.site.apply import ApplyError, MaybeUnmounted, apply_to_set
     from mmw.site.lock import LockHeld
-    from mmw.site.mset import root_at
+    from mmw.site.mset import MirrorGone, root_at
     stop = threading.Event()
 
     def applied(**kw):
@@ -222,11 +229,19 @@ def _apply(src: str, root: list[str] | None, forward: list[str] | None, forward_
         place = _place(root or [])
         at = next((loc for loc in place.values() if root_at(loc) is not None), None)
         _remember_together(at, place)
+        gone = None
         try:
             mset = _set(at, break_lock, convert=not dry_run)
+        except MirrorGone as e:
+            if not place:
+                raise LookupError(f"{e}\nnothing was applied; to start a new mirror instead: --root '*'=PATH") from None
+            others = {loc: why for loc, why in e.shut.items() if loc not in place.values()}
+            for loc, why in others.items():
+                eprint(f"! the mirror at {loc} isn't here ({why}) — this bundle starts a new one")
+            mset, gone = None, e.rootless()
         except LookupError:
             mset = None                             # a first apply: every hostname is placed
-        if src != "-" and _offer_far_update(src, mset):
+        if src != "-" and _offer_far_update(src, mset or gone):
             return 0
         keys = None
         if forward and mset is not None:
@@ -343,6 +358,9 @@ def open_root(path: str, install: Path | None = None) -> int:
         found = root_at(str(path))
     except _ERRORS as e:
         return _fail(e)
+    if found is None and install is not None:        # installed, as asked: a new host has no mirror yet
+        print(f"no mirror at {path} yet — make one with: mmw site apply BUNDLE --root '*'={path}")
+        return 0
     if found is None:
         eprint(f"no mirror at {path}")
         return 1
@@ -452,7 +470,7 @@ def forward(repo: str | None, root: Path | None = None, all_: bool = False, brea
             r_, key = _repo(root, repo, break_lock)
             moved = r_.forward(key)
         else:
-            moved = [m for r in _set(root, break_lock).roots for m in r.forward(None)]
+            moved = [m for r in _all_of(_set(root, break_lock)).roots for m in r.forward(None)]
     except (LockHeld, *_ERRORS) as e:
         return _fail(e)
     print(f"moved forward: {len(moved)} repositor{'y' if len(moved) == 1 else 'ies'}")
@@ -493,7 +511,7 @@ def space(root: Path | None = None) -> int:
     from mmw.core.format import fmt_size
     from mmw.site import ops
     try:
-        reports = ops.set_space(_set(root))
+        reports = ops.set_space(_all_of(_set(root)))
     except _ERRORS as e:
         return _fail(e)
     history = 0
@@ -557,7 +575,7 @@ def settings(root: Path | None = None, keep: str | None = None, keep_all: bool =
     try:
         if lag is not None:
             parse_lag(lag)                            # said before any root changes
-        mset = _set(root)
+        mset = _all_of(_set(root))
         if keep_all:
             keep = "all"
         if keep is not None:
@@ -566,14 +584,11 @@ def settings(root: Path | None = None, keep: str | None = None, keep_all: bool =
             if lag is not None:
                 r.set_options(lag=lag)
             if auto_clean is not None or dated is not None:
-                if hasattr(r, "set_options"):
-                    r.set_options(auto_clean=auto_clean, dated=dated)
-                else:
-                    print(f"root {r.info.name}: over ssh — run mmw site settings there for --auto-clean/--dated")
+                r.set_options(auto_clean=auto_clean, dated=dated)
             print(f"root {r.info.name} ({r.info.location}): keeps {_keep_words(r.keep_setting())} per suite"
                   f" · serves {lag_words(r.lag_setting())}")
-            if hasattr(r, "site_settings"):
-                s = r.site_settings()
+            s = r.site_settings()
+            if s is not None:                         # None: over ssh, and its mmw is older
                 print(f"  {'cleans after each apply' if s.auto_clean else 'cleans only when asked: mmw site clean'}"
                       f" · dated URLs {'on' if s.dated else 'off'}")
             if costs:                                 # reads every point's files: only when asked
@@ -594,15 +609,8 @@ def clean(root: Path | None = None, dry_run: bool = False, yes: bool = False) ->
 
     from mmw.core.format import fmt_size
     try:
-        mset = _set(root)
-    except _ERRORS as e:
-        return _fail(e)
-    roots_here = [r for r in mset.roots if hasattr(r, "clean_plan")]
-    for r in mset.roots:
-        if not hasattr(r, "clean_plan"):
-            print(f"root {r.info.name}: over ssh — run mmw site clean there")
-    try:
-        plans = [(r, r.clean_plan()) for r in roots_here]
+        mset = _all_of(_set(root))
+        plans = [(r, r.clean_plan()) for r in mset.roots]
     except (LockHeld, *_ERRORS) as e:                  # an ssh root that can't be reached: said, not a traceback
         return _fail(e)
     if not any(plan for _r, plan in plans):
@@ -677,6 +685,7 @@ def status(root: Path | None = None) -> int:
         return 0
     several = len(mset.roots) > 1 or mset.missing
     roots_by = {r.info.name: r for r in mset.roots}
+    from mmw.site.mset import MOUNT_IT
     from mmw.site.ops import networks_of, suite_of
     from mmw.site.versionref import day
     dated_by_root: dict[str, list] = {}
@@ -703,8 +712,7 @@ def status(root: Path | None = None) -> int:
                  else ", ".join(lag_words(x) for x in sorted(lags)) if lags
                  else "newer stored" if newer else "current")
         where = f"{name:<10} " if several else ""
-        layer = getattr(roots_by[name], "layer_details", None)        # a local root's only
-        extra = layer(s.repo) if layer is not None else {}
+        extra = roots_by[name].layer_details(s.repo)
         local = f" + local packages ({extra['local']})" if extra.get("local") else ""
         print(f"  {where}{s.label:<36} {serving:<36} {state}{local}")
         sent = networks_of([t for t, _points in hist], mset.network)
@@ -740,7 +748,7 @@ def status(root: Path | None = None) -> int:
         for line in (marks(s.repo) if marks is not None else []):
             print(f"  {where}{'':<36} {line}")
     for name in mset.missing:
-        print(f"  {name:<10} MISSING — its repositories aren't shown; mount it, then: mmw site open PATH")
+        print(f"  {name:<10} MISSING — its repositories aren't shown; {mset.missing_hint(name, MOUNT_IT)}")
     return 0
 
 
@@ -917,12 +925,12 @@ def verify(root: Path | None = None, repair: bool = False, break_lock: bool = Fa
     from mmw.site import ops
     from mmw.site.lock import LockHeld
     try:
-        mset = _set(root, break_lock)
+        mset = _all_of(_set(root, break_lock))
         if points:
             from mmw.commands.verify import describe_points
             found = check_points(mset)
             print(describe_points(found))
-            return int(bool(found))
+            return int(bool(found or mset.missing))
         if repair:
             fixed = sum(ops.set_verify(mset, repair_too=True).values())
             print(f"put {fixed} file(s) back from the store")
@@ -934,14 +942,21 @@ def verify(root: Path | None = None, repair: bool = False, break_lock: bool = Fa
     if problems:
         eprint(f"{len(problems)} problem(s): `mmw site verify --repair` puts them back from the store")
         return 4
+    if mset.missing:                                # what wasn't looked at is never called good
+        print(f"every served file in {', '.join(r.info.name for r in mset.roots)} is what the mirror says it serves; "
+              f"not checked: {', '.join(mset.missing)}")
+        return 1
     print("every served file is what the mirror says it serves")
     return 0
 
 
 def manage(root: Path | None = None) -> int:
+    from mmw.site.mset import MirrorGone
     problem = ""
     try:
         mset = _set(root)
+    except MirrorGone as e:
+        problem, mset = str(e), e.rootless()        # on a host that is down: open it as that, never as none
     except LookupError as e:
         problem = str(e)
         mset = None                                 # nothing opened yet: the TUI starts there
@@ -992,7 +1007,7 @@ def tidy(root: Path | None = None, break_lock: bool = False) -> int:
     from mmw.site import ops
     from mmw.site.lock import LockHeld
     try:
-        mset = _set(root, break_lock)
+        mset = _all_of(_set(root, break_lock))
         done = ops.tidy_set(mset)
     except (LockHeld, *_ERRORS) as e:
         return _fail(e)
@@ -1075,7 +1090,7 @@ def certs(root: Path | None = None, days: int = 730, force: bool = False, out: P
     from mmw.core.certs import CAKeyEncrypted
     from mmw.site import certs as site_certs
     try:
-        h = _set(root)
+        h = _all_of(_set(root))
         try:
             results = site_certs.sign_set(h, password=None, days=days, force=force)
         except CAKeyEncrypted:
@@ -1375,11 +1390,17 @@ def _adopt_over_ssh(host: str, far_path: str, far_root: str | None, repo, as_bas
 
     def run(*extra: str) -> int:
         return ssh.stream(host, ssh.mmw_argv(*args, *extra), out=say, err=to_err, input=data)
+    def adopted_there() -> int:
+        """Adopted, and the mirror it went to opened here too, as a local one is."""
+        code = run("--yes")
+        if code == 0:
+            _open_adopted(host, far_root or far_path)
+        return code
     try:
         ssh.check_remote_mmw(host)
         say(f"On {host}:")
         if dry_run or yes:
-            return run("--dry-run" if dry_run else "--yes")
+            return run("--dry-run") if dry_run else adopted_there()
         if not sys.stdin.isatty():
             err("pass --yes to adopt them (no terminal to ask on)")
             return 1
@@ -1388,9 +1409,25 @@ def _adopt_over_ssh(host: str, far_path: str, far_root: str | None, repo, as_bas
             return code
         if input("Adopt them? [y/N] ").strip().lower() not in ("y", "yes"):
             return 1
-        return run("--yes")
+        return adopted_there()
     except _ERRORS as e:
         return (err(str(e).strip("'\"")) or 1)
+
+
+def _open_adopted(host: str, there: str) -> None:
+    """Remember the root on `host` that was adopted into: the folder itself,
+    now a mirror, or else the mirror that machine has opened."""
+    from mmw.site import recents
+    from mmw.site.mset import root_at
+    from mmw.site.sshroot import opened_on
+    try:
+        for path in (there, *opened_on(host)):
+            if (found := root_at(f"{host}:{path}")) is not None:
+                if found.info.location not in recents.known():
+                    recents.remember(found.info.location)
+                return
+    except _ERRORS:                                 # adopted all the same: mmw site open HOST:/PATH opens it
+        pass
 
 
 def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base: str | None = None,
@@ -1424,6 +1461,7 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
         far = _adopt_host(Path(path), root, repo)
     except _ERRORS as e:
         return (err(str(e).strip("'\"")) or 1)
+    path = Path(path).expanduser()                  # from HOST:~/tree no shell did
     if far is not None:
         return _adopt_over_ssh(*far, repo, as_base, key, unverified, dry_run, yes, break_lock, say, err, said)
     if not _exists(Path(path)):
@@ -1682,7 +1720,7 @@ def _new_mirror_at(path: Path, root: Path | None, repo: str | None) -> Path | No
     """Where adopting makes a new mirror, or None: into the one there is.
     With no mirror opened on this machine, the folder adopted from becomes
     one (or --root, a folder that holds no mirror yet)."""
-    from mmw.site.mset import NoMirror, open_set, root_at
+    from mmw.site.mset import MirrorGone, NoMirror, open_set, root_at
     if root is not None:
         if root_at(str(root)) is not None:
             return None
@@ -1696,6 +1734,12 @@ def _new_mirror_at(path: Path, root: Path | None, repo: str | None) -> Path | No
     try:
         open_set()
     except NoMirror:
+        return Path(path).expanduser().resolve()
+    except MirrorGone as e:
+        if e.far:                                 # up again later: never a second mirror unasked
+            raise LookupError(f"{e}\nto make a new mirror instead: mmw site adopt {path} --root {path}") from None
+        for loc, why in e.shut.items():
+            eprint(f"! the mirror at {loc} isn't here ({why}) — this folder becomes a new one")
         return Path(path).expanduser().resolve()
     return None
 
@@ -1746,10 +1790,11 @@ def recheck(roots, key: Path | None = None, *, told=lambda root: None) -> list[t
 def check_signatures(root: Path | None = None, key: Path | None = None, break_lock: bool = False) -> int:
     """Check the signatures of points adopted unverified, now that a key is here."""
     try:
-        roots = _set(root, break_lock).roots
+        mset = _all_of(_set(root, break_lock))
     except _ERRORS as e:
         return _fail(e)
-    checked, code = 0, 0
+    roots = mset.roots
+    checked, code = 0, int(bool(mset.missing))       # what wasn't asked is never "nothing to check"
     for r in roots:
         try:
             for label, what, verdict in recheck([r], key):
@@ -1781,7 +1826,7 @@ def adopted(root: Path | None = None, remove: Path | None = None, yes: bool = Fa
 
     from mmw.core.format import fmt_size
     try:
-        roots = _set(root).roots
+        roots = _all_of(_set(root)).roots
     except _ERRORS as e:
         return _fail(e)
     if remove is None:
@@ -1975,8 +2020,15 @@ def update_mmw(src: str, root: Path | None = None, yes: bool = False, *, say=pri
     """Update mmw here and on every ssh root of the mirror, from the installer
     next to `src` — as `mmw site apply` offers to. Nothing newer there: said,
     and nothing changes."""
+    from mmw.site.mset import MirrorGone
     try:
         mset = _set(root, convert=False)
+    except MirrorGone as e:
+        if root is not None:
+            return _fail(e)
+        mset = e.rootless()                         # its hosts are named below, before anything is updated
+        if mset is None and e.far:
+            return _fail(e)
     except LookupError as e:                        # NoMirror among them
         if root is not None:
             return _fail(e)

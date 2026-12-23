@@ -604,7 +604,8 @@ class MirrorSection(SiteSection):
             _verify(roots, progress, found)
             return found
         self.app.start_job(
-            ActionRun("Verifying", [(r.info.name, r.info.name) for r in roots], job, _verified),
+            ActionRun("Verifying", [(r.info.name, r.info.name) for r in roots], job,
+                      lambda problems: _verified(problems, self.app.mset.left_out())),
             lambda _: self._offer_repair(roots, len(found)))
 
     def _offer_repair(self, roots, problems: int) -> None:
@@ -787,6 +788,7 @@ class ServingSection(SiteSection):
             text += "; " + "; ".join(notes)
         if signed:
             text += f" — recreate nginx in {', '.join(signed)}"
+        text = "; ".join([text, *self.app.mset.left_out()])
         self.app.call_from_thread(self.after, text, "ok")
 
     def _ask_passphrase(self) -> None:
@@ -929,17 +931,16 @@ class SettingsSection(SiteSection):
             return
         try:
             keep, lag = roots[0].keep_setting(), roots[0].lag_setting()
-            local = next((r for r in roots if hasattr(r, "site_settings")), None)
-            s = local.site_settings() if local is not None else None
+            s = next((s for r in roots if (s := r.site_settings()) is not None), None)     # the first that can say
         except Exception as e:  # noqa: BLE001 — said on the page
             self.app.call_from_thread(self.set_status, str(e), "error")
             return
-        auto, dated = (s.auto_clean, s.dated) if s is not None else (None, None)   # ssh only: not known here
+        auto, dated = (s.auto_clean, s.dated) if s is not None else (None, None)   # over ssh, an older mmw: it can't say
         self.app.call_from_thread(self._show, gen, roots, keep, auto, dated, lag)
 
     async def _show(self, gen: int, roots, keep, auto: bool | None, dated: bool | None, lag: str | None) -> None:
-        """`auto`/`dated` None: not known here (only roots over ssh) — those
-        stay as each root has them."""
+        """`auto`/`dated` None: not known here (a root over ssh whose mmw is
+        older) — those stay as each root has them."""
         if self._landed(gen) is None or not self.is_attached:
             return
         self._roots, self._keep, self._auto, self._dated, self._lag = roots, keep, auto, dated, lag
@@ -963,7 +964,8 @@ class SettingsSection(SiteSection):
         await box.mount(Form(*fields))
         self.query_one("#set-costs", Static).update(
             "" if auto is not None else
-            "Clean up after each apply and dated URLs: set on each root over ssh (mmw site settings there).")
+            f"Clean up after each apply and dated URLs: the mmw on {roots[0].info.name}'s host is older and can't "
+            "say — update it, or set them there (mmw site settings).")
 
     def action_costs(self) -> None:
         if not self._roots:

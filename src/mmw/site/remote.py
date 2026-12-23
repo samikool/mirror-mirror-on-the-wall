@@ -13,10 +13,16 @@ Never a secret: nothing here reads keys or passphrases, and the CA key never
 comes near it (certificates: the root makes its key and request; only the
 request leaves and only the certificate arrives)."""
 import dataclasses
+import io
 import json
+import os
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import BinaryIO
+
+BEAT = 30             # seconds: how often the local side says a line while it has nothing to send
+PATIENCE = 300        # seconds: a local side that beats and isn't heard for this long is gone
+BEAT_LINE = b'{"beat": true}\n'
 
 PROTOCOL = 3          # 2: timelines — versions named by date, per suite; 3: export to another network
 
@@ -79,12 +85,45 @@ def read_members(stdin: BinaryIO):
         if not line:
             raise EOFError("the connection ended before the bundle did")
         head = json.loads(line)
+        if head.get("beat"):
+            continue
         if head.get("end"):
             return
         body = _Bounded(stdin, head.get("size", 0)) if head["kind"] != "link" else None
         yield _Member(head, body)
         if body is not None:
             body.drain()                    # whatever the taker didn't read
+
+
+class Silence(ConnectionError):
+    """The other side beats, and nothing was heard for too long."""
+
+
+class _Patient(io.RawIOBase):
+    def __init__(self, fd: int, patience: float):
+        self._fd, self._patience = fd, patience
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b) -> int:
+        import select
+        if not select.select([self._fd], [], [], self._patience)[0]:
+            raise Silence(f"nothing heard for {self._patience:.0f} s")
+        data = os.read(self._fd, len(b))
+        b[:len(data)] = data
+        return len(data)
+
+
+def patient(stdin: BinaryIO, patience: float | None = None) -> BinaryIO:
+    """`stdin` (nothing read of it yet) that gives up on a side that beats and
+    has gone silent. A network that dies says nothing: without this the run
+    here would wait, and hold the site's lock, until sshd noticed."""
+    try:
+        fd = stdin.fileno()
+    except (AttributeError, OSError, ValueError):
+        return stdin                                # not a pipe (a test's bytes)
+    return io.BufferedReader(_Patient(fd, PATIENCE if patience is None else patience), 1 << 18)
 
 
 # ── the verbs ─────────────────────────────────────────────────────────────────
@@ -122,11 +161,12 @@ def serve_root_command(argv: list[str], stdin: BinaryIO, stdout: BinaryIO) -> in
     from mmw.site.home import read_root
     from mmw.site.lock import LockHeld
     from mmw.site.mset import LocalRoot
+    from mmw.core.signing import SigningError
     if len(argv) < 2:
         _emit(stdout, {"event": "error", "code": 1, "message": "usage: mmw site _root VERB PATH …"})
         return 1
-    verb, path, args = argv[0], argv[1], argv[2:]
-    if verb in ("init", "free", "empty"):
+    verb, path, args = argv[0], os.path.expanduser(argv[1]), argv[2:]      # HOST:~/mirror: no shell expanded it
+    if verb in ("init", "free", "empty", "opened"):
         return _pre_root(verb, path, args, stdout)
     info = read_root(path)
     if info is None:
@@ -143,14 +183,18 @@ def serve_root_command(argv: list[str], stdin: BinaryIO, stdout: BinaryIO) -> in
         _emit(stdout, {"event": "error", "code": code, "message": str(e).strip("'\"")})
         return code
     except LockHeld as e:
-        _emit(stdout, {"event": "error", "code": 5, "message": str(e)})
+        _emit(stdout, {"event": "error", "code": 5, "message": str(e), "lock": e.holder})
         return 5
     except (EOFError, ConnectionError) as e:
         _emit(stdout, {"event": "error", "code": 5, "message": f"the connection dropped — nothing changed ({e})"})
         return 5
-    except (ValueError, LookupError, FileNotFoundError, OSError, sqlite3.Error) as e:
+    except (ValueError, LookupError, FileNotFoundError, OSError, sqlite3.Error, SigningError) as e:
         from mmw.site.db import error_words
         _emit(stdout, {"event": "error", "code": 1, "message": error_words(e)})
+        return 1
+    except Exception as e:  # noqa: BLE001 — a traceback here is seen by nobody: said where it was asked
+        _emit(stdout, {"event": "error", "code": 1, "message": f"mmw failed there ({type(e).__name__}: {e}) — this "
+                       "is a bug in mmw: please report it with the command you ran"})
         return 1
 
 
@@ -167,6 +211,9 @@ def _pre_root(verb: str, path: str, args: list[str], stdout) -> int:
             name, set_id, network = args
             init_root(Path(path), name=name, set_id=set_id, network=network or None)
             _emit(stdout, {"ok": True})
+        elif verb == "opened":                      # the mirrors that machine itself has opened
+            from mmw.site import recents
+            _emit(stdout, {"roots": [x for x in recents.known() if ":" not in x.split("/", 1)[0]]})
         else:
             from mmw.site.space import real_free
             _emit(stdout, {"free": real_free(path)})
@@ -181,8 +228,8 @@ def _info(root, args, stdin, stdout) -> int:
     i = root.info
     _emit(stdout, {"name": i.name, "set_id": i.set_id, "network": i.network, "members": list(i.members),
                    "hosts": root.hosts_map(), "hosts_at": root.hosts_at(), "hostnames": sorted(root.hostnames()), "free": root.free_bytes(),
-                   "foreign": sorted(root.foreign_repos()),
-                   "path": str(i.path), "mmw": mmw_version(), "arch": root.arch(), "protocol": PROTOCOL})
+                   "foreign": sorted(root.foreign_repos()), "extra_hosts": root.extra_hosts(),
+                   "path": str(i.path), "mmw": mmw_version(), "arch": root.arch(), "protocol": PROTOCOL, "beats": True})
     return 0
 
 
@@ -221,12 +268,15 @@ def _apply(root, args, stdin, stdout) -> int:
     p.add_argument("--repos-only", action="store_true")
     p.add_argument("--foreign", action="store_true")
     p.add_argument("--foreign-mirrors", default=None)
+    p.add_argument("--beats", action="store_true")
     o = p.parse_args(args)
+    if o.beats:
+        stdin = patient(stdin)
     from mmw.core.served_tree import MANIFEST_MEMBER
 
     def progress(event, **data):
         if event in ("check", "switch", "done"):
-            _emit(stdout, {"event": event, **data})
+            _emit_if_heard(stdout, {"event": event, **data})
     with root.applier(forward=set(o.forward), forward_all=o.forward_all,
                       only=set(o.only) if o.only is not None else None, progress=progress,
                       say=lambda *a: None, network_files=not o.repos_only,
@@ -244,7 +294,9 @@ def _apply(root, args, stdin, stdout) -> int:
                 ra.take(m)
         checked = ra.check()
         _emit(stdout, {"event": "checked", "result": checked, "first_time": not ra.db.applied()})
-        control = stdin.readline().decode().strip().split()
+        while (line := stdin.readline()) == BEAT_LINE:
+            pass
+        control = line.decode().strip().split()
         if not control or control[0] != "commit":
             _emit(stdout, {"event": "aborted"})
             return 0
@@ -256,8 +308,44 @@ def _apply(root, args, stdin, stdout) -> int:
         ra.remember_as({unquote(a): unquote(k) for word in control if word.startswith("as=")
                         for a, _, k in [word[3:].partition("=")]})
         result = ra.commit(others_changed="others" in control)
-        _emit(stdout, {"event": "result", "result": result, "first_time": ra.first_time})
+        result.lines += _keys_left_behind(root, [unquote(w[4:]) for w in control if w.startswith("key=")])
+        first_time = ra.first_time
+    # Said once the lock is let go: a side that is gone can't keep it held.
+    _emit(stdout, {"event": "result", "result": result, "first_time": first_time})
     return 0
+
+
+def _emit_if_heard(stdout, obj) -> None:
+    """How far it is: left out when nobody takes it. A dead connection never
+    stops a switch half-way."""
+    import select
+    try:
+        if select.select([], [stdout.fileno()], [], 0)[1]:
+            _emit(stdout, obj)
+    except (AttributeError, io.UnsupportedOperation):
+        _emit(stdout, obj)                          # not a pipe (a test's bytes)
+    except OSError:
+        pass
+
+
+def _keys_left_behind(root, names: list[str]) -> list[str]:
+    """The signing keys the bundle carried that this root lacks: a private
+    key is never sent over ssh, so what to do here."""
+    import socket
+
+    from mmw.core.signing import Keyring, SigningError
+    if not names:
+        return []
+    keyring = Keyring(root.home)
+    try:
+        here = {k.name for k in keyring.list()}
+    except (SigningError, OSError):
+        here = set()
+    finally:
+        keyring.stop_agent()
+    host = socket.gethostname()
+    return [f"  signing key {n!r} came with this bundle; a private key is never sent over ssh — to sign with it "
+            f"there, on {host}: mmw site signing-key import {n} FILE" for n in names if n not in here]
 
 
 def _export(root, args, stdin, stdout) -> int:
@@ -275,6 +363,41 @@ def _export(root, args, stdin, stdout) -> int:
 def _import(root, args, stdin, stdout) -> int:
     root.import_blob(stdin, args[0])
     _emit(stdout, {"ok": True})
+    return 0
+
+
+def _export_many(root, args, stdin, stdout) -> int:
+    """Files, as asked: a line of checksums, then each one's header line and
+    bytes, in that order; until nothing more is asked."""
+    stdin = patient(stdin)
+    while line := stdin.readline():
+        for checksum in json.loads(line):
+            if not root.has({checksum}):
+                raise FileNotFoundError(f"no blob {checksum[:12]}… in {root.info.name} — "
+                                        "that root's store lacks it: mmw site verify --repair there")
+            with root.export_blob(checksum) as fh:
+                left = os.fstat(fh.fileno()).st_size
+                stdout.write((json.dumps({"c": checksum, "size": left}) + "\n").encode())
+                while left:
+                    try:
+                        chunk = fh.read(min(left, 1 << 20))
+                    except OSError:
+                        chunk = b""
+                    if not chunk:
+                        return 1                    # an error line now would be taken for the file
+                    stdout.write(chunk)
+                    left -= len(chunk)
+        stdout.flush()
+    return 0
+
+
+def _import_many(root, args, stdin, stdout) -> int:
+    """Files framed as an apply's, each checked against its checksum."""
+    n = 0
+    for m in read_members(patient(stdin)):
+        root.import_blob(m.fh, m.linkname)
+        n += 1
+    _emit(stdout, {"ok": True, "files": n})
     return 0
 
 
@@ -333,8 +456,13 @@ _VERBS = {
     "served-dates": _simple(lambda r, a, i: r.served_dates(**_json_in(i))),
     "has": _has,
     "apply": _apply,
-    "export": _export,
+    "export": _export,                             # one file: an older local mmw asks these two
     "import": _import,
+    "export-many": _export_many,
+    "import-many": _import_many,
+    "layer-details": _simple(lambda r, a, i: r.layer_details(a[0])),
+    "site-settings": _simple(lambda r, a, i: {"auto_clean": r.site_settings().auto_clean,
+                                              "dated": r.site_settings().dated}),
     "repo-key": _simple(lambda r, a, i: {"key": r.repo_key(a[0])}),
     "labels": _simple(lambda r, a, i: r.labels()),
     "set-identity": _simple(lambda r, a, i: {"ok": r.set_identity(**_json_in(i))}),

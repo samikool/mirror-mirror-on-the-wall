@@ -397,10 +397,10 @@ def test_a_damaged_held_back_file_is_refused_cleanly(hosts, tmp_path):
 
 
 def test_missing_only_root_names_location(tmp_path):
-    from mmw.site.mset import NoMirror
+    from mmw.site.mset import MirrorGone
     loc = str(tmp_path / "unmounted")
     recents.remember(loc)
-    with pytest.raises(NoMirror) as e:
+    with pytest.raises(MirrorGone) as e:
         open_set()
     assert loc in str(e.value) and "mmw site open" in str(e.value)
 

@@ -425,9 +425,10 @@ class SiteHomePage(SiteSection):
                 details["marks"] = root.marks(repo)
             except Exception:  # noqa: BLE001 — what it serves still shows
                 pass
-            layer_details = getattr(root, "layer_details", None)       # a local root's only
-            if layer_details is not None:
-                details.update(layer_details(repo))
+            try:
+                details.update(root.layer_details(repo))
+            except Exception:  # noqa: BLE001 — what it serves still shows
+                pass
         self.app.call_from_thread(self._history_loaded, repo, rows, details)
         if repo is not None:
             self._load_point_rows(repo)
@@ -1073,8 +1074,8 @@ class SiteHomePage(SiteSection):
         from mmw.core.format import fmt_size
         from mmw.tui.ui.dialog import ConfirmDialog
         if not plans:
-            self.set_status("Nothing to clean up — every point is kept by the setting, or served, "
-                            "pinned or served before.")
+            self.set_status("; ".join(["Nothing to clean up — every point is kept by the setting, or served, "
+                                       "pinned or served before.", *self.app.mset.left_out()]))
             return
         items = [i for _r, plan in plans for i in plan]
         lines = [f"{escape(i.label)}  {escape(i.suite)} {i.date} — frees {fmt_size(i.frees)}" for i in items[:12]]
@@ -1082,7 +1083,7 @@ class SiteHomePage(SiteSection):
             lines.append(f"… and {len(items) - 12} more")
         self.app.push_screen(
             ConfirmDialog(f"Clean up {len(items)} point(s)?",
-                          "\n".join(lines) + "\nTheir records stay in the history; their files go unless "
+                          "\n".join([*lines, *map(escape, self.app.mset.left_out())]) + "\nTheir records stay in the history; their files go unless "
                                               "another kept point uses them.",
                           confirm_label="Clean up"),
             lambda ok: ok and self._run_action(
@@ -1269,7 +1270,10 @@ def _verify(roots, progress, problems: list[str]) -> list[str]:
     return problems
 
 
-def _verified(problems: list[str]) -> str:
+def _verified(problems: list[str], left_out: list[str] = ()) -> str:
+    """`left_out`: the roots not here to check — never called right."""
+    if left_out:
+        return "\n".join([_verified(problems) + (" in the roots here" if not problems else ""), *left_out])
     if not problems:
         return "every served file is there and right"
     shown = problems[:20] + ([f"… and {len(problems) - 20} more"] if len(problems) > 20 else [])
@@ -1383,8 +1387,8 @@ class TidyRun(RunView):
     def _done(self, tidied) -> None:
         text = (f"[b $success]✓ cleared the old copies of {_esc(and_list(tidied))}[/]" if tidied else
                 "nothing to tidy — no moved repository's old copy is left")
-        if getattr(self, "_backups", None):
-            text += "\n" + _esc("\n".join(self._backups))
+        if left := [*getattr(self, "_backups", ()), *self.app.mset.left_out()]:
+            text += "\n" + _esc("\n".join(left))
         self.query_one("#run-done", Static).update(text)
         self.set_status("")
         self._finish()

@@ -30,10 +30,35 @@ def _call(host: str, verb: str, path: str, *args: str, input: bytes | None = Non
     try:
         out = ssh.run(host, ssh.mmw_argv("site", "_root", verb, path, *args), input=input)
     except ssh.RemoteFailed as e:
-        last = [json.loads(x) for x in e.stdout.decode().splitlines() if x.strip()][-1:] or [{}]
-        raise _remote_error(last[0], e.code) from None
-    lines = [x for x in out.decode().splitlines() if x.strip()]
-    return json.loads(lines[-1]) if lines else None
+        said = _said(e.stdout)
+        raise remote_error(said if isinstance(said, dict) else {}, e.code) from None
+    except ssh.Dropped:
+        if verb in CHANGES:
+            raise
+        raise ssh.SshError(ssh.UNREACHABLE.format(host=host)) from None
+    return _said(out)
+
+
+# The verbs that change the root: a connection lost before their answer may have changed it.
+CHANGES = {"init", "set-identity", "merge", "merge-abandon", "serve", "forward", "hold", "delete", "label", "clean",
+           "set-track-keep", "set-track-lag", "set-options", "keep-policy", "combine", "tidy", "move-in",
+           "move-out-finish", "set-moving-in", "break-lock", "cert", "remove-original", "check-signatures", "verify",
+           "record-export", "forget-export"}
+
+
+def _said(out: bytes):
+    """A remote's answer: its last line of JSON; None when it gave none."""
+    for line in reversed(out.decode("utf-8", "replace").splitlines()):
+        try:
+            return json.loads(line)
+        except ValueError:
+            continue
+    return None
+
+
+def older(root: "SshRoot", what: str) -> ValueError:
+    return ValueError(f"{root.info.name}: its mmw is older and can't {what} — update it: "
+                      f"mmw site open {root.info.location} --install INSTALLER")
 
 
 class _UnknownVerb(Exception):
@@ -51,10 +76,15 @@ def _end(proc) -> None:
         proc.wait()
 
 
-def _remote_error(event: dict, code: int):
+def remote_error(event: dict, code: int, *, applying: bool = False):
+    """A remote's refusal as the local root would raise it: a held lock is
+    one here too; the codes of an apply mean something only to an apply."""
     from mmw.site.apply import ApplyError
+    from mmw.site.lock import RelayedLockHeld
     message = event.get("message") or f"the remote mmw failed ({code})"
-    if code in (2, 3, 5):
+    if event.get("lock"):
+        return RelayedLockHeld(message, event["lock"])
+    if applying and code in (2, 3, 5):
         return ApplyError(code, message)
     return ValueError(message)
 
@@ -90,6 +120,14 @@ def unadopted_at(location: str, bases: list[str]) -> list[str]:
     """`adopt.not_ours` on the host at `location`."""
     _kind, host, path = ssh.parse_location(location)
     return list(_call(host, "empty", path, *bases).get("unadopted", ()))
+
+
+def opened_on(host: str) -> list[str]:
+    """The roots `host`'s own mmw has opened there, the most recent first."""
+    try:
+        return list(_call(host, "opened", "-")["roots"])
+    except ValueError:                              # an older mmw there
+        return []
 
 
 def free_at(location: str) -> int:
@@ -353,7 +391,7 @@ class SshRoot:
 
         def lines():
             nonlocal began, eof
-            for n, raw in enumerate(proc.stdout, 1):
+            for n, raw in enumerate(ssh.answers(proc.stdout), 1):
                 if not raw.strip():
                     continue
                 try:
@@ -392,7 +430,7 @@ class SshRoot:
         if proc.returncode != 0 or failure:
             if str(failure.get("message", "")).startswith("unknown verb") and not began:
                 raise _UnknownVerb(verb)
-            raise _remote_error(failure, proc.returncode)
+            raise remote_error(failure, proc.returncode)
         if refused is not None:
             raise refused
 
@@ -548,26 +586,34 @@ class SshRoot:
     def set_moving_in(self, key: str, src: str) -> None:
         self._call("set-moving-in", key, src)
 
-    def export_blob(self, checksum: str):
-        proc = ssh.popen(self.host, ssh.mmw_argv("site", "_root", "export", self.path, checksum))
-        proc.stdin.close()
-        return _ProcReader(proc, self.host)
+    def blob_reader(self):
+        from mmw.site.blobs import RemoteReader
+        return RemoteReader(self)
 
-    def import_blob(self, fh, checksum: str) -> None:
-        proc = ssh.popen(self.host, ssh.mmw_argv("site", "_root", "import", self.path, checksum))
+    def blob_writer(self):
+        from mmw.site.blobs import RemoteWriter
+        return RemoteWriter(self)
+
+    def layer_details(self, repo: str) -> dict:
         try:
-            while chunk := fh.read(1 << 20):
-                proc.stdin.write(chunk)
-            proc.stdin.close()
-        except BrokenPipeError:
-            pass
-        out = proc.stdout.read()
-        proc.wait()
-        if proc.returncode == 255:
-            raise ssh.SshError(ssh.UNREACHABLE.format(host=self.host))
-        if proc.returncode != 0:
-            from mmw.site.store import ChecksumMismatch
-            raise ChecksumMismatch(f"{checksum[:12]}… didn't arrive whole on {self.host}: {out[-200:]!r}")
+            return self._call("layer-details", repo)
+        except ValueError as e:
+            if "unknown verb" in str(e):    # an older mmw there: it can't say
+                return {}
+            raise
+
+    def site_settings(self):
+        """`auto_clean` and `dated`; None: an older mmw there can't say."""
+        from types import SimpleNamespace
+        try:
+            return SimpleNamespace(**self._call("site-settings"))
+        except ValueError as e:
+            if "unknown verb" in str(e):
+                return None
+            raise
+
+    def extra_hosts(self) -> list[str]:
+        return list(self._info.get("extra_hosts", ()))
 
     def applier(self, **opts):
         return RemoteApply(self, **opts)
@@ -575,36 +621,6 @@ class SshRoot:
     def sign(self, *, password, days: int, force: bool):
         from mmw.site.certs import sign_remote
         return sign_remote(self, password=password, days=days, force=force)
-
-
-class _ProcReader:
-    """A blob streamed from the remote: read it, then close (exit checked)."""
-
-    def __init__(self, proc, host: str):
-        self._proc, self._host = proc, host
-
-    def read(self, n: int = -1) -> bytes:
-        return self._proc.stdout.read(n)
-
-    def __enter__(self):
-        head = self._proc.stdout.readline()
-        try:
-            event = json.loads(head) if head else {}
-        except ValueError:
-            event = {}
-        if not event.get("ok"):
-            self._proc.stdout.close()
-            self._proc.wait()
-            if self._proc.returncode == 255:
-                raise ssh.SshError(ssh.UNREACHABLE.format(host=self._host))
-            raise ValueError(event.get("message") or f"{self._host} couldn't send the blob")
-        return self
-
-    def __exit__(self, *exc) -> None:
-        self._proc.stdout.close()
-        self._proc.wait()
-        if self._proc.returncode not in (0, None) and exc[0] is None:
-            raise ssh.SshError(ssh.UNREACHABLE.format(host=self._host))
 
 
 class RemoteApply:
@@ -623,8 +639,8 @@ class RemoteApply:
         self.got: dict[str, tuple[str, int]] = {}
         self.links: dict[str, str] = {}
         self.tls: dict[str, bytes] = {}
-        # Carried signing keys: kept by this side's roots, not sent down the
-        # pipe (a site layer on an ssh root signs with that host's keyring).
+        # Carried signing keys: kept by this side's roots, never sent down the pipe. Only their
+        # names go: the root says which it lacks, and what to do there.
         self.signing: dict[str, bytes] = {}
         self.dry_run = dry_run
         self.expected: dict[str, str] | None = None
@@ -646,13 +662,22 @@ class RemoteApply:
             args.append("--foreign")
         if self.opts["foreign_mirrors"]:
             args += ["--foreign-mirrors", json.dumps(self.opts["foreign_mirrors"], sort_keys=True)]
-        self._proc = ssh.popen(self.root.host, args)
+        from mmw.site.blobs import Beats
+        self._beats = Beats(self._beat)
+        beats = self.root._info.get("beats")             # an older mmw there takes none, and waits for ever
+        self._proc = ssh.popen(self.root.host, args + (["--beats"] if beats else []))
+        if beats:
+            self._beats.start()
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
         return self
 
+    def _beat(self) -> None:
+        self._proc.stdin.write(remote.BEAT_LINE)
+        self._proc.stdin.flush()
+
     def _read(self) -> None:
-        for line in self._proc.stdout:
+        for line in ssh.answers(self._proc.stdout):
             try:
                 event = json.loads(line)
             except ValueError:
@@ -666,12 +691,14 @@ class RemoteApply:
 
     def _send(self, write) -> None:
         try:
-            write(self._proc.stdin)
+            with self._beats.lock:
+                write(self._proc.stdin)
         except (BrokenPipeError, OSError):
             raise self._failure() from None
 
     def _failure(self):
         from mmw.site.apply import ApplyError
+        self._beats.stop()
         try:
             self._proc.stdin.close()
         except OSError:
@@ -681,13 +708,14 @@ class RemoteApply:
         while not self._events.empty():               # the remote's own error, if it said one
             event = self._events.get_nowait()
             if event.get("event") == "error":
-                return _remote_error(event, event.get("code", 1))
+                return remote_error(event, event.get("code", 1), applying=True)
+        name = self.root.info.name
+        if getattr(self, "_committing", False):              # first: ssh exits 255 for this drop too
+            return ApplyError(5, f"{name}: the connection to {self.root.host} dropped while it was switching — "
+                                 f"{name} may serve some of the new points already, or all; check mmw site status, "
+                                 "then apply the bundle again to finish")
         if self._proc.returncode == 255:
             return ssh.SshError(ssh.UNREACHABLE.format(host=self.root.host))
-        name = self.root.info.name
-        if getattr(self, "_committing", False):
-            return ApplyError(5, f"{name}: the connection to {self.root.host} dropped after commit — {name} "
-                                 "may have changed; check mmw site status")
         return ApplyError(5, f"{name}: the connection to {self.root.host} dropped — nothing changed there")
 
     def _wait(self, want: str) -> dict:
@@ -695,7 +723,7 @@ class RemoteApply:
         if event.get("event") == want:
             return event
         if event.get("event") == "error":
-            raise _remote_error(event, event.get("code", 1))
+            raise remote_error(event, event.get("code", 1), applying=True)
         raise self._failure()
 
     def remember_as(self, aliases: dict[str, str]) -> None:
@@ -751,6 +779,8 @@ class RemoteApply:
             raise ApplyError(5, "stopped before anything changed — what arrived is stored")
         control = "commit" + (" others" if others_changed else "") + (" stopped" if stopped else "")
         control += "".join(f" as={quote(a, safe='')}={quote(k, safe='')}" for a, k in sorted(self.aliases.items()))
+        control += "".join(f" key={quote(name, safe='')}" for name in sorted(self.signing))
+        self._beats.stop()
         self._committing = True
         self._send(lambda out: (out.write(control.encode() + b"\n"), out.flush(), out.close()))
         event = self._wait("result")
@@ -763,6 +793,7 @@ class RemoteApply:
         return result
 
     def __exit__(self, *exc) -> None:
+        self._beats.stop()
         try:
             if not self._done and not self._proc.stdin.closed:
                 self._proc.stdin.write(b"abort\n")

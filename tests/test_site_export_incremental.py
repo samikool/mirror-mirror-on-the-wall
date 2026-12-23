@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from site_apt_rows import Repo
 
+from mmw.site.blobs import LocalReader
 from mmw.site import home as H
 from mmw.site import ssh, sshroot
 from mmw.site.db import SiteDB
@@ -207,6 +208,7 @@ def test_the_writer_never_holds_two_repositories(tmp_path, dry_run):
             return self
 
     root.export_blob = lambda c: _Blob(blobs.setdefault(c, b"x"))
+    root.blob_reader = lambda: LocalReader(root)
     root.record_export = lambda *a: None
     m = SimpleNamespace(roots=[root], network="oak")
     r = export_bundle(m, "elm", str(tmp_path / "x.tar"), mode="all", dry_run=dry_run)
@@ -223,6 +225,7 @@ def test_the_ssh_stream_yields_each_line_as_it_comes(far, monkeypatch):
 
     class _Out:
         def __iter__(self):
+            yield ssh.MARK + b"\n"
             for n, raw in enumerate(lines):
                 given.append(n)
                 yield raw
@@ -439,7 +442,7 @@ def test_the_ssh_reader_lets_a_lines_bytes_go(far, monkeypatch):
     class _Proc:
         def __init__(self):
             self.stdout, self.returncode = iter(lines), 0
-            self.stdout = type("O", (), {"__iter__": lambda s: iter(lines), "close": lambda s: None})()
+            self.stdout = type("O", (), {"__iter__": lambda s: iter([ssh.MARK + b"\n", *lines]), "close": lambda s: None})()
 
             class _In:
                 write = close = staticmethod(lambda *a: None)
@@ -550,17 +553,16 @@ def test_a_live_spool_stays_fresh_through_a_long_tar(far, tmp_path, monkeypatch)
     r1, r2 = far
     clock = [1000.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
-    mtimes = []
+    mtimes, real = [], LocalReader.open
 
-    def slow(self):                                  # a day-long tar phase, a minute per member
-        rows = self._db.execute("SELECT checksum, size, owner FROM carry ORDER BY checksum").fetchall()
-        for item in rows:                            # straight from the spool: no paged read touches it
-            os.utime(self.path, (0, 0))              # as stale as can be, until the tar loop touches it
-            clock[0] += 61
-            yield item
-            mtimes.append(self.path.stat().st_mtime)
-            assert export._stale_spools(tmp_path / "all.tar") == []      # never called a leftover
-    monkeypatch.setattr(export._Spool, "carried", slow)
+    def slow(self, checksum):                        # a day-long tar phase, a minute per member
+        (spool,) = tmp_path.glob("all.tar.*.spool")
+        mtimes.append(spool.stat().st_mtime)         # touched before each member
+        assert export._stale_spools(tmp_path / "all.tar") == []          # never called a leftover
+        os.utime(spool, (0, 0))                      # as stale as can be, until the tar loop touches it
+        clock[0] += 61
+        return real(self, checksum)
+    monkeypatch.setattr(LocalReader, "open", slow)
     export_bundle(open_set([str(r1), str(r2)]), "pine", str(tmp_path / "all.tar"), mode="all")
     assert mtimes and min(mtimes) > time.time() - 3600
     assert _sha(tmp_path / "all.tar") == GOLDEN_ALL

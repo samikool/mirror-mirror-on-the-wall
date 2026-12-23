@@ -481,6 +481,9 @@ class RootApply:
         say = self.say
         if stop_event is not None and stop_event.is_set() and not others_changed:
             raise ApplyError(5, "stopped before anything changed — what arrived is stored")
+        if not self._lock.ours():
+            raise ApplyError(5, "this site's lock was broken, or taken by another run, while this one waited — it "
+                                "changed nothing here; apply the bundle again")
         # Nothing applied here before: nginx was never started for this root.
         self.first_time = not db.applied()
         # Carried signing keys first: a site layer re-signs as its repository switches.
@@ -1844,7 +1847,8 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
     from mmw.site import recents
     from mmw.site import ssh
     from mmw.site.home import init_root, new_set_id
-    from mmw.site.mset import root_at
+    from mmw.site.blobs import batches
+    from mmw.site.mset import MOUNT_IT, root_at
     place = dict(place or {})
     result = SetApplyResult()
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
@@ -1905,7 +1909,7 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
             if name in present:
                 targets[h] = present[name]
             elif name is not None:
-                result.held_back[h] = (f"its root {name!r} isn't here — mount it, then: mmw site open PATH "
+                result.held_back[h] = (f"its root {name!r} isn't here — {mset.missing_hint(name, MOUNT_IT)} "
                                        "(the rest applied)")
             elif h in place or "*" in place:
                 targets[h] = place.get(h, place.get("*"))
@@ -2004,8 +2008,9 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
         if unsure:
             raise MaybeUnmounted(unsure)
         if mset is not None and mset.missing and any(found.get(loc) is None for loc in new_locs):
-            raise ApplyError(5, f"root(s) {', '.join(mset.missing)} of this mirror aren't here — mount them "
-                                "(mmw site open PATH) before a new hostname starts a new root; nothing was written")
+            why = "; ".join(f"{n}: {mset.missing_hint(n, MOUNT_IT)}" for n in mset.missing)
+            raise ApplyError(5, f"root(s) {', '.join(mset.missing)} of this mirror aren't here ({why}) — they are "
+                                "needed before a new hostname starts a new root; nothing was written")
 
         # New roots, then every root's view of the set.
         # They are the network's once the apply commits: a refused first bundle claims nothing.
@@ -2182,18 +2187,21 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
             needed = {c for c, path in network.items() if any(path not in a.got and path not in a.links
                                                              for a in appliers.values())}
             have = {n: roots[n].has(needed) for n in order} if needed else {}
-            for c in needed:
-                source = next((roots[n] for n in order if c in have[n]), None)
-                if source is None:
-                    continue
-                for n, a in appliers.items():
-                    path = network[c]
-                    if c in have[n] or path in a.got or path in a.links:
-                        continue
-                    if not spool.has(c):
-                        with source.export_blob(c) as fh:
-                            spool.put(fh, c, path)
-                    a.take_blob(path, c, disk_io.ops.stat(spool.path / c).st_size, spool)
+            wanting = {c: [a for n, a in appliers.items() if c not in have[n] and network[c] not in a.got
+                           and network[c] not in a.links] for c in needed}
+            for n in order:                            # each file from the first root that has it, a root at a time
+                mine = sorted(c for c in needed if wanting[c] and not spool.has(c)
+                              and n == next((m for m in order if c in have[m]), None))
+                with roots[n].blob_reader() as reader:
+                    for batch in batches(mine):
+                        reader.ask(batch)
+                        for c in batch:
+                            with reader.open(c) as (fh, _size):
+                                spool.put(fh, c, network[c])
+            for c in sorted(needed):
+                if spool.has(c) and any(c in have[n] for n in order):
+                    for a in wanting[c]:
+                        a.take_blob(network[c], c, disk_io.ops.stat(spool.path / c).st_size, spool)
         for name in order:
             appliers[name].check()                 # every root checked before any changes
         changed = False

@@ -373,7 +373,7 @@ def _pages(root: str):
         (CaSetupPage(), "btn-ca-load"),
         (MoveRootPage("a", "main", [("main", "/x"), ("b", "/y")]), "move-root"),
         (PassphrasePage(), "ca-pass"),
-        (ServeBundlePage([("20261201T000000Z", "l", 1)]), "bundle-pick"),
+        (ServeBundlePage([("20261201T000000Z", "l", 1, "oak")]), "bundle-pick"),
         (CheckSignaturesPage(), "sig-key"),
         (AdoptedPage([]), "btn-adopted-close"),
         (CombinePage("l", "s", ["a", "b"], ["k"]), "combine-days"),

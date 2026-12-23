@@ -88,9 +88,10 @@ def _sha(path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-# What the export wrote when every root's plan was whole before the first byte.
-GOLDEN_ALL = "081dea87f1b8e094339353f700e5dbcfa6ff3da2038de62daec9d7565460300f"
-GOLDEN_NEW = "8df697bc8ea27feadd583a7c986620904430365e280e675ea903dd77d0607a6e"
+# What the export wrote when every root's plan was whole before the first byte;
+# taken again when each point's fields got its Origin and Label (all that differed).
+GOLDEN_ALL = "84c3087756f2b97ac9f278d4da1e0e4458521241435676dbdd16506c753c85c7"
+GOLDEN_NEW = "d0987d01f9b6708691fd36a843c97c6bb4051e8b55781778165fd9b39906b0e8"
 
 
 def _record_some(r1):

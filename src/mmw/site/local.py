@@ -186,7 +186,7 @@ def _apply(home: Path, cfg, net, mirrors, files: dict, repo_bases: dict[str, lis
                            "digest": digest, "bases": sorted(repo_bases[repo])}
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     rows = sorted((rel, files[rel][0], repo) for rel, repo in repo_rows.items() if repo)
-    ra = RootApply(home, say=lambda *_a: None, network_files=False)
+    ra = RootApply(home, say=lambda *_a: None, network_files=False, record=False)
     with ra:
         missing, seen = {}, set()
         for rel, cs, _repo in rows:
@@ -224,8 +224,7 @@ def _serve_extras(ra, net, mirrors, files: dict, repos: set[str]) -> list[str]:
     if conf is not None:
         target = root / "nginx" / f"local-{net.name}.conf"
         if not disk_io.ops.exists(target) or disk_io.ops.read_bytes(target) != conf:
-            disk_io.ops.mkdir(root / "nginx", parents=True, exist_ok=True)
-            disk_io.ops.atomic_write(target, conf, tmp_dir=ra.store.place_tmp)
+            disk_io.ops.atomic_write(target, conf, tmp_dir=ra.store.place_tmp, served=True)
             notes.append(f"  nginx/local-{net.name}.conf changed — reload nginx on the serving host "
                          "(docker compose … restart nginx)")
     network = ra.roots.network_files(ra.db, ra.roots.primary)
@@ -235,6 +234,5 @@ def _serve_extras(ra, net, mirrors, files: dict, repos: set[str]) -> list[str]:
                 notes.append(f"  {rel} is the connected network's — kept, the instance's not served")
                 continue
             body = data if data is not None else disk_io.ops.read_bytes(src)
-            disk_io.ops.mkdir((root / rel).parent, parents=True, exist_ok=True)
-            disk_io.ops.atomic_write(root / rel, body, tmp_dir=ra.store.place_tmp)
+            disk_io.ops.atomic_write(root / rel, body, tmp_dir=ra.store.place_tmp, served=True)
     return notes

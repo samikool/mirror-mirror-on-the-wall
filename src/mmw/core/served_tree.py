@@ -179,16 +179,30 @@ DERIVED = (("pypi-data/render.py", "pypi.org", ("PYPI.md",)),)
 RENDERED_MARK = ".mmw-rendered"
 
 
+def _write_pages(pages) -> int:
+    """A renderer's pages, written so nginx can read them whatever the umask."""
+    return sum(disk_io.ops.write_if_changed(Path(path), data) for path, data in pages)
+
+
 def render_derived(root, say=None, **io) -> None:
     """Run each shipped renderer; with none left, remove the directory it
     owned (only if it carries the renderer's mark — never someone else's).
     `io` (`write_pages`, `stop`) is mmw's own disk layer, passed through."""
+    import inspect
     import runpy
     root = Path(root)
     for script, owned, companions in DERIVED:
         renderer = root / script
         if disk_io.ops.is_file(renderer):
-            runpy.run_path(str(renderer), run_name="mmw_render")["render"](str(root), say=say, **io)
+            render = runpy.run_path(str(renderer), run_name="mmw_render")["render"]
+            ours = "write_pages" in inspect.signature(render).parameters
+            if ours:
+                io.setdefault("write_pages", _write_pages)
+            render(str(root), say=say, **io)
+            # The renderer is the tree's own, maybe an older mmw's: what it made by itself is opened to nginx here.
+            disk_io.ops.make_readable(root / owned, disk_io.ops.ENTER)
+            for page in () if ours else disk_io.ops.rglob(root / owned, "*"):
+                disk_io.ops.make_readable(page, disk_io.ops.ENTER if disk_io.ops.is_dir(page) else disk_io.ops.READ)
         elif disk_io.ops.is_dir(root / owned / RENDERED_MARK):
             disk_io.ops.rmtree(root / owned)
             for name in companions:          # its far-side notes go with it

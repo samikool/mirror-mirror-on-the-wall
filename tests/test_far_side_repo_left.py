@@ -25,7 +25,7 @@ def _serves(db, repo) -> bool:
     return state is not None and state.serving is not None and bool(db.state_points(state.serving.id))
 
 
-def _two_sources(tmp_path):
+def _two_sources(tmp_path, synced=("one", "two")):
     """Two synced apt repositories with repository points (as a sync records them)."""
     import hashlib
     from mmw.core import points
@@ -35,7 +35,7 @@ def _two_sources(tmp_path):
                                    arches=["amd64"]) for name in ("one", "two")]
     release = b"Suite: stable\nDate: Sun, 01 Nov 2026 00:00:00 UTC\n"
     with Pool(md) as pool:
-        for src in sources:
+        for src in (s for s in sources if s.url.endswith(synced)):
             for unit in src.to_mirrors():
                 files = [(f"pool/{src.url[-3:]}.deb", src.url.encode(), KIND_PKG),
                          ("dists/stable/Release", release, KIND_RELEASE)]
@@ -62,7 +62,7 @@ def test_a_repository_that_leaves_the_network_retires_on_the_far_side(tmp_path, 
     cfg, net, md, (one, two) = _two_sources(tmp_path)
     home = init_root(tmp_path / "srv", name="main", set_id="s1", network=net.name)
     first = bundle_network(net, cfg, md, out_path=tmp_path / "1.tar").out_path
-    assert set(_header(first)["points"]) == {one, two} and "left" not in _header(first)
+    assert set(_header(first)["points"]) == {one, two} and _header(first)["left"] == []
     apply_bundle(home, str(first), say=lambda *a: None)
     with SiteDB(home) as db:
         assert _serves(db, one) and _serves(db, two)
@@ -78,9 +78,26 @@ def test_a_repository_that_leaves_the_network_retires_on_the_far_side(tmp_path, 
         assert all(t.gone for t in db.tracks(two))
         assert not _serves(db, two)
     assert any("no longer in oak" in line for line in result.lines)
-    # Said once: a later bundle doesn't name it again.
+    # Said once: a later bundle doesn't name it again (its list is all the network has).
     third = bundle_network(net, cfg, md, out_path=tmp_path / "3.tar", full=True).out_path
-    assert "left" not in _header(third)
+    assert _header(third)["left"] == [] and set(_header(third)["points"]) == {one}
+
+
+def test_a_repository_not_synced_yet_isnt_taken_for_a_dropped_one(tmp_path, monkeypatch):
+    """A new pool, whose first sync brought one of two repositories: the far side keeps the other."""
+    from mmw.core.publisher.bundle import bundle_network
+    from mmw.site.apply import apply_bundle
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    cfg, net, md, (one, two) = _two_sources(tmp_path)
+    home = init_root(tmp_path / "srv", name="main", set_id="s1", network=net.name)
+    apply_bundle(home, str(bundle_network(net, cfg, md, out_path=tmp_path / "1.tar").out_path), say=lambda *a: None)
+    (tmp_path / "again").mkdir()
+    cfg2, net2, md2, _ = _two_sources(tmp_path / "again", synced=("one",))
+    second = bundle_network(net2, cfg2, md2, out_path=tmp_path / "2.tar", full=True).out_path
+    assert set(_header(second)["points"]) == {one} and json.loads(_header(second)["settings"])["unsynced"] == [two]
+    apply_bundle(home, str(second), say=lambda *a: None)
+    with SiteDB(home) as db:
+        assert _serves(db, one) and _serves(db, two)
 
 
 BASE = "ex.org/debian"

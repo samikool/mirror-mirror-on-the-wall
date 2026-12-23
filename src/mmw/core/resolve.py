@@ -191,6 +191,16 @@ def network_mirrors(network, cfg, mirror_dir, *, include_unpublishable: bool = F
     return [m for m in available if get_provider(m.provider).publishes]
 
 
+def selected_repositories(network, cfg) -> set[str]:
+    """The repositories the network selects by its config, synced or not."""
+    from mmw.core.config import normalize_url
+    from mmw.core.repos import source_repository
+    from mmw.providers import get_provider
+    picked = {normalize_url(sel.source) for sel in network.select}
+    return {source_repository(s) for s in cfg.sources
+            if (s.identity in picked if network.select else get_provider(s.provider).publishes)}
+
+
 def unsynced(network, cfg, mirror_dir, *, repos=None) -> list[str]:
     """What the network selects that no sync has brought yet, one line each:
     `network_mirrors` can't list it, so a publish or a bundle leaves it out.

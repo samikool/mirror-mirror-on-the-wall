@@ -14,12 +14,41 @@ class NoSuchRoot(ValueError):
     """A root the set names isn't present on this machine."""
 
 
+def entry_key(entry: dict) -> str | None:
+    """The repository a mirror entry of a bundle's recorded settings is of;
+    None for an entry this mmw can't read."""
+    from mmw.core.config import MirrorConfig
+    from mmw.core.repos import repository_key
+    try:
+        return repository_key(MirrorConfig.model_validate(entry))
+    except ValueError:                    # pydantic's refusal is one, an unknown provider another
+        return None
+
+
+def others_repos(db) -> set[str]:
+    """The repositories here that this mirror's own network doesn't bring,
+    so its settings give them no mirror entry and no keys: deployed from
+    another network (or adopted), or left to one by the mirror's own."""
+    import json
+    from mmw.core.repos import repository_identity
+    foreign = set(json.loads(db.get_meta("foreign_mirrors") or "{}"))
+    settings = db.get_meta("settings")
+    if not settings:
+        return foreign
+    own = {key for d in json.loads(settings).get("mirrors", []) if (key := entry_key(d)) is not None}
+    # The mirror's own may name one by another scheme, or an address it was matched by.
+    own_ids = {repository_identity(k) for k in own}
+    own |= {st.repo for st in db.repo_states()
+            if own_ids & {repository_identity(k) for k in (st.repo, *st.aliases)}}
+    here = {st.repo for st in db.repo_states() if not db.get_meta(f"local-repo:{st.repo}")}
+    return (foreign | here) - own
+
+
 def keys_served(db) -> tuple[dict[str, str], set[str]]:
     """(path → checksum of what a site serves under keys/: its network files
     and the repositories not deployed from another network; the keys/ paths
     those deployed repositories serve now)."""
-    import json
-    deployed = set(json.loads(db.get_meta("foreign_mirrors") or "{}"))
+    deployed = others_repos(db)
     served = {p: c for p, c in db.network_files().items() if p.startswith("keys/")}
     own: set[str] = set()
     for st in db.repo_states():
@@ -117,16 +146,14 @@ class LocalRoot:
             return keys_served(db)
 
     def foreign_repos(self) -> set[str]:
-        """The repositories deployed here from another network. Like every
+        """The repositories here that are another network's (`others_repos`). Like every
         read of a root (`status`, `served_keys`, `newest`) it takes no lock:
         a write holds it to change the files, a read only needs one
         consistent database snapshot, which SQLite gives (and taking the
         lock here would stall a plan behind a running apply)."""
-        import json
-
         from mmw.site.db import SiteDB
         with SiteDB(self.home) as db:
-            return set(json.loads(db.get_meta("foreign_mirrors") or "{}"))
+            return others_repos(db)
 
     def set_identity(self, *, members: list[str] | None = None, hosts: dict[str, str] | None = None) -> bool:
         import time

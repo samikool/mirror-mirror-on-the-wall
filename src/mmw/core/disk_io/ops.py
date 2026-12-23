@@ -18,12 +18,54 @@ def stage_path(tmp_dir: Path, dst: Path) -> Path:
     return tmp_dir / digest
 
 
-def atomic_write(dst: Path, data: bytes, tmp_dir: Path | None = None) -> None:
+# What a served file and folder let everyone do: nginx's worker reads them as
+# another user, whatever umask mmw ran with (077 on a hardened host).
+READ, ENTER = 0o044, 0o055
+
+
+def readable(mode: int, bits: int = READ) -> bool:
+    """Whether another user may read it (`ENTER`: list and enter it)."""
+    return mode & bits & 0o007 == bits & 0o007
+
+
+def make_readable(path, bits: int = READ) -> bool:
+    """Let everyone read a served file (`ENTER`: list and enter a served
+    folder); whether its mode had to change. One that can't be changed (not
+    ours) is left as it is — verify says so."""
+    try:
+        mode = os.stat(path).st_mode & 0o7777
+        if readable(mode, bits):
+            return False
+        os.chmod(path, mode | bits)
+        return True
+    except OSError:
+        return False
+
+
+def served_dir(path) -> None:
+    """`mkdir -p` for a served folder: each one made here can be entered."""
+    path = Path(path)
+    if path.is_dir():
+        return
+    made = []
+    at = path
+    while not at.exists():
+        made.append(at)
+        at = at.parent
+    path.mkdir(parents=True, exist_ok=True)
+    for d in made:
+        make_readable(d, ENTER)
+
+
+def atomic_write(dst: Path, data: bytes, tmp_dir: Path | None = None, *, served: bool = False) -> None:
     """Write `data` at `dst` so a reader never sees a partial file.
 
     Same discipline as `hardlink_or_copy` below and for the same reason — a
-    published tree is live-served with `autoindex on`.
+    published tree is live-served with `autoindex on`. `served`: nginx serves
+    it — everyone may read it (a private file is left to the umask).
     """
+    if served:
+        served_dir(dst.parent)
     dst.parent.mkdir(parents=True, exist_ok=True)
     if tmp_dir is None:
         tmp_dir = dst.parent
@@ -31,6 +73,8 @@ def atomic_write(dst: Path, data: bytes, tmp_dir: Path | None = None) -> None:
     tmp = stage_path(tmp_dir, dst)
     try:
         tmp.write_bytes(data)
+        if served:
+            make_readable(tmp)
         os.replace(tmp, dst)
     finally:
         if tmp.exists():
@@ -41,15 +85,16 @@ def atomic_write(dst: Path, data: bytes, tmp_dir: Path | None = None) -> None:
 
 
 def write_if_changed(dst: Path, data: bytes) -> bool:
-    """`atomic_write` unless `dst` already holds exactly `data` — an
-    unchanged page keeps its mtime. True when written."""
+    """`atomic_write` of a served page unless `dst` already holds exactly
+    `data` — an unchanged page keeps its mtime. True when written."""
     dst = Path(dst)
     try:
         if dst.read_bytes() == data:
+            make_readable(dst)
             return False
     except OSError:
         pass
-    atomic_write(dst, data)
+    atomic_write(dst, data, served=True)
     return True
 
 
@@ -82,8 +127,12 @@ def hardlink_or_copy(src: Path, dst: Path, tmp_dir: Path | None = None) -> None:
     `{root}/.mmw/tmp/`, the same place the far side stages, and
     for the same reason (`{dst}.mmw-tmp` beside the real file was listed and
     fetchable under `autoindex on`).
+
+    What is placed is served: everyone may read it (the mode is the file's,
+    so the store's or the pool's copy it is linked to has it too).
     """
-    dst.parent.mkdir(parents=True, exist_ok=True)
+    served_dir(dst.parent)
+    make_readable(src)
     if dst.exists():
         try:
             if same_file(dst, src):
@@ -101,6 +150,7 @@ def hardlink_or_copy(src: Path, dst: Path, tmp_dir: Path | None = None) -> None:
             tmp.hardlink_to(src)
         except OSError:
             shutil.copy2(src, tmp)
+            make_readable(tmp)
         os.replace(tmp, dst)
     finally:
         if tmp.exists():
@@ -114,6 +164,7 @@ def place(src: Path, dst: Path, tmp_dir: Path) -> str:
     """`hardlink_or_copy` semantics: the same inode already there → skipped;
     otherwise staged in `tmp_dir`, then `os.replace`d onto `dst`."""
     if dst.exists() and same_file(dst, src):
+        make_readable(dst)
         return "skipped"
     hardlink_or_copy(src, dst, tmp_dir=tmp_dir)
     return "linked"

@@ -152,7 +152,8 @@ class SshRoot:
         return [RepoState(r["repo"], r["label"], r["bases"], _version({**r["serving"], "repo": r["repo"]})
                           if r["serving"] else None, r["held"], root=r.get("root"), merge_from=r.get("merge_from"),
                           merge_label=r.get("merge_label") or r.get("merge_from"),
-                          merge_gating=r.get("merge_gating", True), moving_in=r.get("moving_in")) for r in rows]
+                          merge_gating=r.get("merge_gating", True), moving_in=r.get("moving_in"),
+                          aliases=tuple(r.get("aliases", ()))) for r in rows]
 
     def newest(self, repo: str) -> int | None:
         if not hasattr(self, "_newest"):
@@ -215,7 +216,7 @@ class SshRoot:
 
     def history(self, key: str):
         from mmw.site.db import PointInfo, TrackInfo
-        return [(TrackInfo(**t["track"]), [(PointInfo(**p["point"]), p["total"], p["frees"], p["mark"])
+        return [(_made(TrackInfo, {**t["track"], "networks": tuple(t["track"].get("networks", ()))}), [(_made(PointInfo, p["point"]), p["total"], p["frees"], p["mark"])
                                            for p in t["points"]])
                 for t in self._call("history", key)]
 
@@ -614,6 +615,7 @@ class RemoteApply:
                  stop_event=None, say=print, dry_run=False, network_files=True, foreign_mirrors=None,
                  foreign=False):
         self.root, self.progress, self.stop_event = root, progress, stop_event
+        self.aliases: dict[str, str] = {}
         self.opts = {"forward": sorted(forward or ()), "forward_all": forward_all,
                      "only": sorted(only) if only is not None else None,
                      "network_files": network_files, "foreign_mirrors": dict(foreign_mirrors or {}),
@@ -696,6 +698,9 @@ class RemoteApply:
             raise _remote_error(event, event.get("code", 1))
         raise self._failure()
 
+    def remember_as(self, aliases: dict[str, str]) -> None:
+        self.aliases = dict(aliases)             # sent with the word to commit
+
     def begin(self, manifest: bytes) -> None:
         from mmw.core.served_tree import MANIFEST_MEMBER
         self._send(lambda out: remote.write_bytes_member(out, MANIFEST_MEMBER, manifest))
@@ -737,12 +742,15 @@ class RemoteApply:
         return ApplyResult(**event["result"])
 
     def commit(self, *, others_changed: bool = False):
+        from urllib.parse import quote
+
         from mmw.site.apply import ApplyError, ApplyResult
         stopped = self.stop_event is not None and self.stop_event.is_set()
         if stopped and not others_changed:
             self._send(lambda out: (out.write(b"abort\n"), out.flush()))
             raise ApplyError(5, "stopped before anything changed — what arrived is stored")
         control = "commit" + (" others" if others_changed else "") + (" stopped" if stopped else "")
+        control += "".join(f" as={quote(a, safe='')}={quote(k, safe='')}" for a, k in sorted(self.aliases.items()))
         self._committing = True
         self._send(lambda out: (out.write(control.encode() + b"\n"), out.flush(), out.close()))
         event = self._wait("result")

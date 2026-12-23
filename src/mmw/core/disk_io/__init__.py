@@ -135,7 +135,7 @@ class DiskJob:
     def atomic_write(self, dst: Path, data: bytes, *, tmp_dir: Path | None = None) -> None:
         """`ops.atomic_write` on the caller's thread, timed into write-data."""
         started = time.perf_counter()
-        ops.atomic_write(dst, data, tmp_dir)
+        ops.atomic_write(dst, data, tmp_dir, served=True)
         self.stats.add("write-data", 1, time.perf_counter() - started, len(data))
 
     # ── stream ──────────────────────────────────────────────────────────────

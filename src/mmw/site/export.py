@@ -111,6 +111,7 @@ def iter_root_export_plan(home: Path, target: str, *, repos: list[str] | None, m
     - `{"end": {"repos": N}}`: the plan is whole."""
     import json
 
+    from mmw.site.apply import _entries_of
     from mmw.site.ops import _ensure_migrated
     prefix = _prefix(mode, since)
     _ensure_migrated(home)
@@ -125,7 +126,8 @@ def iter_root_export_plan(home: Path, target: str, *, repos: list[str] | None, m
         for rx in _plan_repos(db, home, target, set(repos) if repos else None, mode, prefix):
             db.carry_points((p.id for _t, p, _f in rx.points), rx.before if mode == "new" else ())
             n += 1
-            yield _repo_part(db, rx, foreign, network)
+            yield _repo_part(db, rx, foreign, network, _entries_of(db.get_meta("settings"), rx.key,
+                                                                     db.repo_state(rx.key).aliases))
             del rx                          # gone before the next repository is planned
         for chunk in db.carried(SEND_CHUNK):
             yield {"send": chunk}
@@ -143,15 +145,20 @@ def _found_signature(db: SiteDB, point) -> dict:
     return {"signature": mark, "problems": [problem(mark)]}
 
 
-def _repo_part(db: SiteDB, rx: RepoExport, foreign: dict, network: dict[str, str]) -> dict:
-    keys = {p: c for p, c in network.items() if p.startswith(f"keys/{rx.label}/")} if rx.points else {}
+def _repo_part(db: SiteDB, rx: RepoExport, foreign: dict, network: dict[str, str],
+               entries: list[dict] = ()) -> dict:
+    # keys/NAME/ is named by the source's label, which needn't be the repository's name.
+    names = {rx.label, *(d.get("label") for d in [*entries, *foreign.get(rx.key, [])])} - {None, ""}
+    keys = ({p: c for p, c in network.items() if p.startswith(tuple(f"keys/{n}/" for n in names))}
+            if rx.points else {})
     # Every row's size, sent this time or before: the other side plans its
     # disk space from the manifest.
     sizes = db.blob_sizes({c for _t, _p, files in rx.points for c in files.values()} | set(keys.values()))
     return {"repo": {"key": rx.key, "label": rx.label, "bases": rx.bases, "skipped": rx.skipped,
                      "points": [{"track": t.name, "ident": p.ident, "date": p.date, "stamp": p.stamp,
                                  "snap_label": p.snap_label, **_found_signature(db, p),
-                                 "fields": {k: v for k, v in (("Suite", t.suite), ("Codename", t.codename)) if v},
+                                 "fields": {k: v for k, v in (("Origin", t.origin), ("Label", t.label),
+                                                              ("Suite", t.suite), ("Codename", t.codename)) if v},
                                  "files": files} for t, p, files in rx.points],
                      "extra_mirrors": foreign.get(rx.key, []) if rx.points else [],
                      "keys": keys, "sizes": sizes}}

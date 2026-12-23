@@ -4,6 +4,8 @@ to (or the mirror changes), and works with no mirror, an adopted one (no
 network, no bundle ever) and one a bundle made."""
 from pathlib import Path
 
+from rich.text import Text
+
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -22,26 +24,32 @@ from mmw.tui.ui.form import Form, TextField, ToggleField
 from mmw.tui.ui.widgets import Button
 
 
-def arrived_bundles(mset) -> list[tuple[str, str | None, int]]:
+def arrived_bundles(mset) -> list[tuple[str, str | None, int, str]]:
     """**Blocking.** The bundles applied here, newest first: (stamp, label,
-    how many repositories it changed). Only what the mirror recorded as an
-    applied bundle — an adopted mirror's own points are none."""
-    bundles: dict[str, tuple[str | None, set]] = {}
+    how many repositories it brought something new of, the network it is
+    from). Only what the mirror recorded as an applied bundle — an adopted
+    mirror's own points are none."""
+    bundles: dict[tuple[str, str], tuple[str | None, set]] = {}
+    logs: dict[str, list[dict]] = {}
     roots = {r.info.name: r for r in mset.roots}
     for r in mset.roots:
         try:
-            d = r.details()
+            logs[r.info.name] = ops.applied_bundles(r)
         except Exception:  # noqa: BLE001 — an older mmw over ssh: it just isn't counted
             continue
-        for stamp in d.get("applied", ()):
-            bundles.setdefault(stamp, (None, set()))
+        for b in logs[r.info.name]:
+            bundles.setdefault((b["created"], b["network"]), (None, set()))
     for name, st in ops.set_status(mset):
+        log = logs.get(name, [])
         for _t, rows in roots[name].history(st.repo):
             for p, _total, _f, mark in rows:
-                if mark != "stub" and p.stamp in bundles:
-                    label, repos = bundles[p.stamp]
-                    bundles[p.stamp] = (label or p.snap_label, repos | {st.repo})
-    return sorted(((stamp, label, len(repos)) for stamp, (label, repos) in bundles.items()), reverse=True)
+                at = ops.brought_by(log, p) if mark != "stub" else None
+                if at is not None:
+                    key = log[at]["created"], log[at]["network"]
+                    label, repos = bundles[key]
+                    bundles[key] = (label or p.snap_label, repos | {st.repo})
+    return sorted(((stamp, label, len(repos), network) for (stamp, network), (label, repos) in bundles.items()),
+                  key=lambda b: (b[0], b[3]), reverse=True)
 
 
 class BundlesSection(SiteSection):
@@ -50,7 +58,8 @@ class BundlesSection(SiteSection):
 
     TITLE = "Bundles"
     SCROLLS = False
-    HELP = ("Each bundle applied here: when it arrived, its label, and how many repositories it changed.\n"
+    HELP = ("Each bundle applied here: when it was made, the network it is from, its label, and how many\n"
+            "repositories it brought something new of.\n"
             "Apply (a): pick the .tar (or stage folder), review, place new hostnames, then it runs in Activity.\n"
             "As of (b): serve every repository as it was after a bundle — each stays pinned there until\n"
             "you forward it (mmw site serve-bundle). Send history (x): a bundle of this mirror's points\n"
@@ -64,7 +73,7 @@ class BundlesSection(SiteSection):
     def __init__(self):
         super().__init__()
         self._states = []
-        self._bundles: list[tuple[str, str | None, int]] = []
+        self._bundles: list[tuple[str, str | None, int, str]] = []
         self._deploy: frozenset = frozenset()     # a foreign bundle's repositories to deploy here, as chosen
 
     def compose_body(self) -> ComposeResult:
@@ -81,7 +90,7 @@ class BundlesSection(SiteSection):
 
     def first_load(self) -> None:
         t = self.query_one("#bundles-arrived", DataTable)
-        t.add_columns("Arrived", "Label", "Repositories changed")
+        t.add_columns("Arrived", "Network", "Label", "Repositories changed")
         self.query_one("#bundles-banner").display = False
         self.reload()
 
@@ -122,8 +131,8 @@ class BundlesSection(SiteSection):
         t = self.query_one("#bundles-arrived", DataTable)
         t.clear()
         stamps = [b[0] for b in bundles]
-        for stamp, label, changed in bundles:
-            t.add_row(_bundle_when(stamp, stamps), label or "", str(changed), key=stamp)
+        for stamp, label, changed, network in bundles:
+            t.add_row(_bundle_when(stamp, stamps), Text(network), label or "", str(changed), key=f"{stamp} {network}")
         rootless = self.no_roots()
         for b in ("#btn-bundles-as-of", "#btn-bundles-send"):
             self.query_one(b).display = not rootless
@@ -190,7 +199,7 @@ class BundlesSection(SiteSection):
 
     def _confirm_bundle(self, stamp: str, steps) -> None:
         from mmw.tui.ui.dialog import ConfirmDialog
-        when = _bundle_when(stamp, [b[0] for b in self._bundles])
+        when = _bundle_when(stamp.split(" ")[0], [b[0] for b in self._bundles])
         if not any(s.changes for s in steps):
             self.set_status(f"Every repository already serves what it had after the {when} bundle.", "ok")
             return
@@ -240,7 +249,7 @@ class BundlesSection(SiteSection):
     def _ask_deploy(self, path: str, placing) -> None:
         from mmw.tui.site.apply_flow import DeployPage
         self.set_status("")
-        self.app.push_screen(DeployPage(placing.network, placing.not_here),
+        self.app.push_screen(DeployPage(placing.network, placing.not_here, placing.full),
                              lambda chosen: chosen is not None and self._plan(path, chosen))
 
     def _review(self, plan, path: str, placing=None, deploy: frozenset = frozenset()) -> None:
@@ -255,14 +264,14 @@ class BundlesSection(SiteSection):
             self.set_status("")
             self.app.push_screen(PlacePage(placing, path, self.app.mset),
                                  lambda c: c and self.app.push_screen(
-                                     ApplyReviewPage(plan, path, said), lambda r: self._chosen(r, c.place)))
+                                     ApplyReviewPage(plan, path, said, placing.foreign), lambda r: self._chosen(r, c.place)))
             return
         banner = self.query_one("#bundles-banner", Static)
         banner.update(f"▶ {Path(path).name}: {plan.network} → {plan.created} · "
                       f"{sum(1 for r in plan.rows if not r.unchanged)} repositories change")
         banner.display = True
         self.set_status("")
-        self.app.push_screen(ApplyReviewPage(plan, path, said), self._chosen)
+        self.app.push_screen(ApplyReviewPage(plan, path, said, placing is not None and placing.foreign), self._chosen)
 
     def _chosen(self, choice, place=None) -> None:
         self.query_one("#bundles-banner").display = False       # its review is over: applied, or not

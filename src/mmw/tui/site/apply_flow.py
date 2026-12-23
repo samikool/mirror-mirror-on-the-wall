@@ -86,8 +86,9 @@ class ApplyReviewPage(Page):
             "Older points are stored; rollback and removing retained points are explicit site actions.\n"
             "Unticked and held repositories store arrivals and keep serving their current points.")
 
-    def __init__(self, plan, src: str, lines: tuple[str, ...] = ()):
+    def __init__(self, plan, src: str, lines: tuple[str, ...] = (), foreign: bool = False):
         super().__init__()
+        self._foreign = foreign
         self._plan, self._src = plan, src
         self._lines = tuple(lines)              # what applying another network's bundle would say (dry run too)
         self.subtitle = f"{Path(src).name} · {plan.network} → {plan.created}"
@@ -135,6 +136,9 @@ class ApplyReviewPage(Page):
 
     def _totals(self) -> str:
         sent = sum(r.bytes_sent for r in self._changed)
+        if self._foreign:                        # another network's: the line above the notes says why
+            return (f"not applied: this network's nginx setup, settings and keys (but a deployed repository's own)\n"
+                    f"{fmt_size(self._plan.bytes)} to read · {fmt_size(sent)} for the repositories")
         return (f"always applied: keys · nginx setup · {self._plan.network_files} network file(s)\n"
                 f"{fmt_size(self._plan.bytes)} to read · {fmt_size(sent)} for the repositories")
 
@@ -160,13 +164,17 @@ class DeployPage(Page):
             "holds take its history; its nginx, settings and TLS stay out.\n"
             "Tick a repository below to deploy it here as well.")
 
-    def __init__(self, network: str, not_here: dict[str, str]):
+    def __init__(self, network: str, not_here: dict[str, str], full: bool = True):
         super().__init__()
-        self._not_here = not_here
+        self._not_here, self._network, self._full = not_here, network, full
         self.subtitle = f"from network {network}"
 
     def compose_body(self) -> ComposeResult:
         yield Label(f"Not mirrored here ({len(self._not_here)}): tick to deploy")
+        if not self._full:
+            yield Label("This bundle has only what its own far side lacks, so a repository ticked here may stay "
+                        f"incomplete. One with every file: mmw bundle -n {self._network} --full", id="deploy-delta",
+                        markup=False)
         yield JumpSelectionList(*[Selection(Text(label), key, False)
                                   for key, label in sorted(self._not_here.items(), key=lambda kv: kv[1])],
                                 id="deploy-repos", compact=True)

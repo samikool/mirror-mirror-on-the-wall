@@ -149,6 +149,7 @@ def init_site(home: Path, root: Path) -> SiteSettings:
     home, root = Path(home), Path(root)
     if disk_io.ops.exists(home / SETTINGS):
         raise FileExistsError(f"{home} is already a site")
+    disk_io.ops.served_dir(root)                 # nginx enters it; `.mmw` in it is left to the umask
     disk_io.ops.mkdir(home, parents=True, exist_ok=True)
     disk_io.ops.mkdir(root / STORE, parents=True, exist_ok=True)
     root = root.resolve()

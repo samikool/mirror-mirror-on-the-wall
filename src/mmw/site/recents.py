@@ -72,6 +72,13 @@ def seen(location: str, set_id: str, name: str) -> None:
         _write("seen.json", got)
 
 
+def forget_seen(location: str) -> None:
+    with _writing:
+        got = _read("seen.json", {})
+        if isinstance(got, dict) and got.pop(location, None) is not None:
+            _write("seen.json", got)
+
+
 def last_seen(location: str) -> dict | None:
     got = _read("seen.json", {})
     return got.get(location) if isinstance(got, dict) else None

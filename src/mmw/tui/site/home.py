@@ -107,6 +107,7 @@ class SiteHomePage(SiteSection):
         self._locks: dict[str, str] = {}                           # root → the lock line shown with Break lock
         self._root_of: dict[str, str] = {}
         self._kept: dict[str, tuple[int, int]] = {}
+        self._several = False
         self._last_apply: tuple[str, str] | None = None           # the mirror's: (stamp, kind), any root
         self._said = 0                                             # messages shown so far (see _loaded)
         self._history = []
@@ -410,7 +411,8 @@ class SiteHomePage(SiteSection):
             except Exception as e:  # noqa: BLE001
                 self.app.call_from_thread(self._history_failed, repo, str(e))
                 return
-            details = {"root": root.info.name, "location": root.info.location}
+            details = {"root": root.info.name, "location": root.info.location,
+                       "networks": ops.networks_of([t for t, _p in rows], self.app.mset.network)}
             try:
                 details.update(root.details())
             except Exception:  # noqa: BLE001 — an older mmw over ssh has no `details`: the rest still shows
@@ -481,10 +483,12 @@ class SiteHomePage(SiteSection):
         total = max((t_ for _p, t_, _f in kept), default=0)
         frees = sum(f for _t, points in rows for _p, _t2, f, mark in points if mark not in ("serving", "stub"))
         hosts = ", ".join(sorted({b.split("/", 1)[0] for b in state.bases}))
+        sent = details.get("networks", [])
         lines = [
             f"[b]{_esc(state.label)}[/]",
             f"[dim]root[/]       {_esc(details.get('root', ''))}  [dim]({_esc(where(details.get('location', '')))})[/]",
             f"[dim]hostname[/]   {_esc(hosts)}",
+            *([f"[dim]networks[/]   {_esc(', '.join(sent))}"] if sent else []),
             f"[dim]serving[/]    {_esc(serving)}"
             + (f"  [$mmw-ok]+ local packages ({_esc(details['local'])})[/]" if details.get("local") else ""),
             *([f"[$mmw-warn]held by its local packages: {_esc(details['layer_hold'])}[/]"]
@@ -505,6 +509,7 @@ class SiteHomePage(SiteSection):
     def _history_loaded(self, repo: str | None, rows, details: dict | None = None) -> None:
         if not self.is_attached or repo != self.selected_repo():
             return
+        self._several = bool((details or {}).get("networks"))      # another network than the mirror's own sends it
         self.query_one("#site-detail", Static).update(self._detail_text(repo, rows, details or {}))
         # One row per suite heading, then its points: (track, point or None, total, frees, mark).
         flat = []
@@ -596,6 +601,9 @@ class SiteHomePage(SiteSection):
         if row.get("covers"):
             head += f" · {_esc(row['covers'])}"
         lines = [head]
+        if p.bundle and self._several:
+            created, _, network = p.bundle.partition(" ")
+            lines.append(f"[dim]from[/]   {_esc(network)}'s bundle of {day_time(created)}")
         if row.get("dated"):                     # a suite: the line that pins a client; else the URL
             pin = (sources_line(row["dated"], ops.dist_of(track), row.get("components") or []) if track.name
                    else row["dated"] + "/")
@@ -1200,7 +1208,7 @@ class ServeBundlePage(Page):
 
     TITLE = "As of a bundle"
 
-    def __init__(self, bundles: list[tuple[str, str | None, int]]):
+    def __init__(self, bundles: list[tuple[str, str | None, int, str]]):
         super().__init__()
         self.subtitle = "every repository as that bundle left it"
         self._bundles = bundles
@@ -1208,11 +1216,13 @@ class ServeBundlePage(Page):
     def compose_body(self) -> ComposeResult:
         from mmw.tui.ui.form import ChoiceField, Form
         stamps = [b[0] for b in self._bundles]
-        options = [(" · ".join([_bundle_when(stamp, stamps), *([label] if label else []),
+        several = len({b[3] for b in self._bundles}) > 1
+        options = [(" · ".join([_bundle_when(stamp, stamps), *([network] if several else []),
+                                *([label] if label else []),
                                 f"{n} repositor{'y' if n == 1 else 'ies'} changed" if n
-                                else "no repository changed"]), stamp)
-                   for stamp, label, n in self._bundles]
-        yield Form(ChoiceField("Bundle", options, self._bundles[0][0], id="bundle-pick",
+                                else "no repository changed"]), f"{stamp} {network}".strip())
+                   for stamp, label, n, network in self._bundles]
+        yield Form(ChoiceField("Bundle", options, options[0][1], id="bundle-pick",
                                hint="A repository the bundle didn't change serves its version from before it."))
 
     def on_mount(self) -> None:

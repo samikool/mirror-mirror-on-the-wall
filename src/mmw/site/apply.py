@@ -22,7 +22,7 @@ from mmw.core.served_tree import (
     _prune_empty_parents, render_derived,
 )
 from mmw.site import ops
-from mmw.site.db import SiteDB
+from mmw.site.db import ALIAS, SiteDB, bundle_key
 from mmw.site.home import lag_words, load_site, save_settings
 from mmw.site.lock import SiteLock
 from mmw.site.reader import SourceError, open_source
@@ -87,6 +87,7 @@ class ApplyResult:
     incomplete: dict[str, list] = field(default_factory=dict)   # repo -> TrackOutcomes stored, files missing
     foreign: bool = False
     skipped: list[str] = field(default_factory=list)
+    unknown: list[str] = field(default_factory=list)    # --deploy names the bundle has no repository for
 
 
 def members_of(src: str):
@@ -108,7 +109,7 @@ def place_served_file(store: Store, root: Path, rel: str, checksum: str, *, netw
         data = disk_io.ops.read_bytes(store.path(checksum))
         if _nginx_root_config(rel):
             data = data.replace(ROOT_PLACEHOLDER.encode(), str(root).encode())
-        disk_io.ops.atomic_write(root / rel, data, tmp_dir=store.place_tmp)
+        disk_io.ops.atomic_write(root / rel, data, tmp_dir=store.place_tmp, served=True)
     else:
         store.place(checksum, root / rel)
 
@@ -144,10 +145,12 @@ class RootApply:
     def __init__(self, home: Path, *, dry_run: bool = False, forward: set[str] | None = None,
                  forward_all: bool = False, only: set[str] | None = None, progress=None, stop_event=None,
                  say=print, network_files: bool = True, foreign_mirrors: dict | None = None,
-                 foreign: bool = False):
+                 foreign: bool = False, record: bool = True):
         """`network_files=False`: repositories only — a local instance's
         update (`site.local`) leaves the network files, settings and applied
-        log exactly as the connected side's bundles made them."""
+        log exactly as the connected side's bundles made them (`record`
+        False: it isn't one of the bundles applied here)."""
+        self.record = record
         self.home = Path(home)
         self.dry_run, self.forward, self.forward_all, self.only = dry_run, set(forward or ()), forward_all, only
         self.progress, self.stop_event, self.say = progress, stop_event, say
@@ -201,13 +204,15 @@ class RootApply:
         try:
             head, _rows = iter_manifest_v2(self.manifest_path)
             mine = self.settings.network
-            same = identity.match(identity.known_from_db(self.db), head,
-                                  foreign=mine is not None and head.network != mine)
+            known = identity.known_from_db(self.db)
+            same = identity.match(known, head, foreign=mine is not None and head.network != mine)
         except (ValueError, KeyError, TypeError, AttributeError):
-            same = identity.Matches()             # malformed: check() says so
+            known, same = [], identity.Matches()  # malformed: check() says so
         if same.mapping:                          # arriving keys as they are here
             manifest = identity.rekeyed_manifest(manifest, same.mapping, same.rebase)
             disk_io.ops.write_bytes(self.manifest_path, manifest)
+        self._known = known
+        self._aliases = dict(same.mapping)
         self._identity_lines = same.lines
         self._claimable = same.adopted
         self._manifest = True
@@ -221,11 +226,12 @@ class RootApply:
                 _check_paths(p for p, _c, _r in rows)
                 _check_points(header)
                 result = ApplyResult()
-                header, kept, _, _ = _foreign(network, {st.repo for st in self.db.repo_states()} | self._claimable,
+                header, kept, _, mirrors = _foreign(network, {st.repo for st in self.db.repo_states()} | self._claimable,
                                               header,
                                               [(p, c, r, None) for p, c, r in rows], set(), result,
-                                              deployed_before=_deployed_before(db=self.db),
+                                              deployed_before=_deployed_before(db=self.db), aliases=same.mapping,
                                               **_served_keys(db=self.db))
+                self.foreign_mirrors.update(mirrors)
                 self._foreign_input = (header, [(p, c, r) for p, c, r, _size in kept], result)
                 self._kept_members = set(_member_checksums(header, kept))
                 self.foreign = True
@@ -306,6 +312,11 @@ class RootApply:
             keyring.stop_agent()
         return lines
 
+    def remember_as(self, aliases: dict[str, str]) -> None:
+        """The keys the bundle came with for repositories here (a set matched
+        them before each root saw its part): remembered once it commits."""
+        self._aliases = {**self._aliases, **aliases}
+
     def switch_order(self, repos: dict) -> list[list[str]]:
         """The repositories grouped by hostname, each hostname whole, in order."""
         groups: dict[str, list[str]] = {}
@@ -323,6 +334,7 @@ class RootApply:
         """Everything checked against the manifest, nothing changed: each
         repository's new version is complete (or refused alone), and so are
         the network files. A set checks every root before any commits."""
+        from mmw.site import identity
         self._want = None                          # the arrivals' map isn't needed past here
         self._settle()
         db, store, progress = self.db, self.store, self.progress
@@ -411,14 +423,28 @@ class RootApply:
             # Out of order or missing its start: never refused — its points
             # join the timeline, and any whose files are not all here wait.
             planned[repo] = {"meta": meta, "rows": mine}
+        # An older bundle of a network than one taken here (applied again, or late): its points join the
+        # history, and what the newer one said of the network — suites, nginx, settings, keys — stays.
+        taken = db.newest_taken(header.network)
+        self.follows = header.previous is not None and header.previous == taken
+        self.stale = bool((header.format != 3 or header.selection) and taken and header.created < taken
+                          and not self.follows)
+        if self.stale:
+            self.network_files = False
+            result.lines.append(f"  this bundle is older than {header.network}'s newest one here (made "
+                                f"{_day_time(header.created)} and {_day_time(taken)}): its points join the history; "
+                                "suites, nginx, settings and keys stay as the newer one has them")
+        self.left = identity.left_out(self._known, header)
+        # A root nothing was ever put in: whoever's bundle this is, the mirror is that network's now.
+        self.fresh = not db.repo_states() and not db.applied()
         network = ({p: c for p, c, r in rows if r is None}
-                   if header.format != 3 or self.selection else {})
+                   if (header.format != 3 or self.selection) and not self.stale else {})
         missing = [p for p, c in network.items() if not have(c)]
         if missing:
             raise ApplyError(3, f"{len(missing)} network file(s) are not here (first: {missing[0]}) — "
                                 f"bring a full bundle: mmw bundle -n {header.network} --full")
         before = db.network_files()
-        result.network_changed = not self.foreign and any(
+        result.network_changed = not self.foreign and not self.stale and any(
             (before.get(p) != network.get(p)) for p in set(before) | set(network) if p.startswith("nginx/"))
 
         if self.dry_run:
@@ -461,16 +487,21 @@ class RootApply:
         if not self.points_bundle or self.selection:
             result.lines.extend(self._import_keys())
         recorded: dict[str, list] = {}
+        newest_before: dict[str, dict] = {}      # repo → its file track → network → the newest it had brought
         arrived = set(sizes)
         # Any network's bundle names what was adopted (an adopted tree is one
         # repository, whichever network brings it).
         every_base = [b for plan in planned.values() for b in plan["meta"]["bases"]]
+        for arriving, here in self._aliases.items():
+            if arriving != here and db.repo_state(here) is not None:
+                db.set_meta(f"{ALIAS}{arriving}", here)
         for repo, plan in planned.items():
             _claim_adopted(db, repo, plan["meta"], result, every_base)
-            if not self.foreign and (not self.points_bundle or self.selection):
+            if not self.foreign and not self.stale and (not self.points_bundle or self.selection):
                 _rebase_to(db, repo, plan, result)   # only this network's own selection moves its host
         result.lines[:0] = [f"  {line}" for line in getattr(self, "_identity_lines", [])
                             if f"  {line}" not in result.lines]
+        db.bringing = bundle_key(header.created, header.network) if self.record else None
         for repo, plan in planned.items():
             meta = plan["meta"]
             rows = dict(plan["rows"])
@@ -481,7 +512,8 @@ class RootApply:
                                          arrived, checked)
                 result.lines.extend(f"  {line}" for line in checked)
                 if header.selection:
-                    db.set_present(repo, {d.track for d, _st, _lb in plan["points"]}, network=header.network)
+                    db.set_present(repo, {d.track for d, _st, _lb in plan["points"]}, network=header.network,
+                                   created=header.created, follows=self.follows)
                 _take_names(db, repo, plan["names"])
             else:
                 checked = []
@@ -495,6 +527,9 @@ class RootApply:
                 said = _mark_signature(db, o, self._signatures.get((repo, d.track, d.ident)))
                 if said:
                     result.lines.append(f"  ! {label}  {o.suite or 'files'} {_day(o.date)}: {said}")
+            if self.selection and not self.stale:
+                _own_keys(db, repo, header)
+            newest_before[repo] = {t.id: db.newest_brought(t.id) for t in db.tracks(repo) if not t.name}
             for o in outcomes:
                 if o.point is not None and o.status != "conflict":
                     db.note_brought(o.point, header.network)
@@ -523,17 +558,24 @@ class RootApply:
                     result.lines.append(f"  {label}  {what}: kept this mirror's copy of {o.note} — "
                                         "mmw site verify --points shows which matches its Release")
 
+        db.bringing = None
         # A repository the network's earlier bundle listed and this one says
         # left: no longer this network's — retired once no network brings it.
-        for repo in (header.left or []) if header.selection else ():
+        for repo in self.left if header.selection else ():
             state = db.repo_state(repo)
-            if repo in planned or state is None:
+            if repo in planned or state is None or header.network not in db.repo_networks(repo) \
+                    or db.get_meta(f"moving_in:{repo}"):
                 continue
-            db.set_present(repo, set(), network=header.network)
+            if not db.set_present(repo, set(), network=header.network, created=header.created,
+                                  follows=self.follows):
+                continue                           # an older bundle than the one that brought it
             still = any(not t.gone for t in db.tracks(repo))
             result.lines.append(f"  {state.label}  no longer in {header.network} — "
-                                + ("still served for another network" if still else "stops being served"))
+                                + (f"still served for {', '.join(sorted(db.repo_networks(repo)))}" if still
+                                   else "stops being served"))
             planned[repo] = {"meta": {"label": state.label, "bases": state.bases}, "rows": []}
+            if still and self.network_files:       # its hostname and keys were this network's: they stay with it
+                planned[repo]["rows"] = _left_to_others(db, store, repo, network, header, self.foreign_mirrors)
             recorded[repo] = []
 
         if not self.network_files:
@@ -565,8 +607,8 @@ class RootApply:
                     result.lines.append(f'  {rel}: new network files installed; obsolete file could not be removed ({exc})')
         if header.settings and self.network_files:
             db.set_meta("settings", header.settings)
-        if not self.settings.network and not self.foreign and self.network_files and header.network:
-            # A mirror made by adopting what was here: its first bundle claims it.
+        if not self.settings.network and not self.foreign and (self.network_files or self.fresh) and header.network:
+            # A new mirror, or one made by adopting what was here: its first bundle claims it.
             self.settings = self.settings.model_copy(update={"network": header.network})
             save_settings(self.home, self.settings)
         if self.foreign_mirrors:
@@ -577,7 +619,8 @@ class RootApply:
         # repository is deployed here: then nginx is generated, as for several.
         if generates_nginx(db, roots):
             result.network_changed = write_root_nginx(db, roots) or result.network_changed
-        for name, data in sorted(self.tls.items() if not self.points_bundle or self.selection else ()):
+        for name, data in sorted(self.tls.items() if not self.stale and (not self.points_bundle or self.selection)
+                                 else ()):
             _install_tls(str(root), name, io.BytesIO(data))
 
         forward, stopped = self.forward, False
@@ -659,13 +702,18 @@ class RootApply:
                 result.lines.extend(f"  {label}  {line}" for line in narrowed(
                     db, repo, {tid: p for tid, (_t, _d, p) in served.items()},
                     {tid: p for tid, (_t, _d, p) in now.items()}))
+                lost = _gone_with(db, store, header.network, served, now, newest_before.get(repo, {}))
+                if lost:
+                    result.lines.append(f"  {label}  {lost}")
                 result.lines.extend(f"  {w}" for w in switched.warnings)
                 db.drop_unused_states(repo)
 
         if disk_io.ops.is_dir(root):
             render_derived(str(root), say=lambda m: say(f"  {m}"))
-        if self.network_files:
-            db.record_applied(header.created, header.previous, "full" if header.full else "delta")
+        if self.record:
+            db.record_applied(header.created, header.previous, "full" if header.full else "delta", header.network)
+            if not self.stale and (header.format != 3 or header.selection):
+                db.set_newest_taken(header.network, header.created)
         if self.settings.auto_clean:
             from mmw.site.ops import apply_retention
             apply_retention(db, roots, self.settings)
@@ -684,6 +732,83 @@ class RootApply:
         if "runtime" in self.seen:
             result.actions.append(RUNTIME_NOTE)
         return result
+
+
+def _own_keys(db, repo: str, header) -> None:
+    """The mirror's own network brings the repository: its keys are among
+    that network's files, so ones another network's bundle left beside the
+    repository (from when only that one brought it) are no longer served."""
+    for t in db.tracks(repo):
+        if t.name == ops.KEYS_TRACK and not t.gone:
+            db.set_track_networks(t.id, (), header.created)
+            if not db.track(t.id).gone:              # no network was ever noted for it
+                db.set_track_networks(t.id, (header.network,), header.created)
+                db.set_track_networks(t.id, (), header.created)
+
+
+def _left_to_others(db, store: Store, repo: str, network: dict[str, str], header, foreign_mirrors: dict) -> list:
+    """The mirror's own network dropped `repo`, which another still sends.
+    Its mirror entry (what nginx serves its hostname by) and its keys came
+    with the own network's files: kept with the repository from now on, as
+    for one deployed from another network. The keys' rows (path, checksum)."""
+    entries = _entries_of(db.get_meta("settings"), repo, db.repo_state(repo).aliases)
+    if entries:
+        foreign_mirrors[repo] = entries
+    dirs = {f"keys/{name}/" for name in [*(d.get("label") for d in entries), db.repo_state(repo).label] if name}
+    keys = {p: c for p, c in db.network_files().items()
+            if p.startswith(tuple(dirs)) and p not in network and store.has(c)}
+    if keys:
+        draft = PointDraft(ops.KEYS_TRACK, content_ident(keys), header.created, {}, keys)
+        import_points(db, store, repo, db.repo_state(repo).label, db.repo_state(repo).bases,
+                      [(draft, header.created, None)], db.blob_sizes(keys.values()), set())
+        track = next(t for t in db.tracks(repo) if t.name == ops.KEYS_TRACK)
+        db.set_track_networks(track.id, db.repo_networks(repo) - {header.network}, header.created)
+    return sorted(keys.items())
+
+
+def _entries_of(settings: str | None, repo: str, aliases=()) -> list[dict]:
+    """A repository's mirror entries in a bundle's recorded settings. One
+    recorded under another address of it (`aliases`) is given the one it is
+    served at here."""
+    from mmw.site.mset import entry_key
+    out = []
+    for d in json.loads(settings or "{}").get("mirrors", []):
+        key = entry_key(d)
+        if key == repo:
+            out.append(d)
+        elif key in aliases:
+            out.append({**d, "source": repo, "source_url": repo} if "://" in repo else d)
+    return out
+
+
+def _gone_with(db, store: Store, network: str, before: dict, now: dict, newest_before: dict) -> str | None:
+    """PyPI and VS Code are one timeline, the newest point served whole. What
+    another network's point had that this bundle's doesn't, said: how many
+    packages stopped being served, and a few of their names. `before`, `now`:
+    `_served_by_track`; `newest_before`: track → network → what it had brought."""
+    from mmw.core.point_diff import diff
+    for tid, (track, _date, pid) in now.items():
+        old = before.get(tid)
+        if track.name or old is None or old[2] == pid:
+            continue
+        ident = db.point(old[2]).ident
+        theirs = sorted(n for n, i in newest_before.get(tid, {}).items()
+                        if n != network and i == ident and db.track_networks(tid).get(n))
+        if not theirs:
+            continue
+        gone = [f"{name} {version}".strip() for name, _a, version, _n in
+                diff(_named_files(db, old[2]), _named_files(db, pid)).removed]
+        if gone:
+            whose = " and ".join(theirs)
+            some = ", ".join(gone[:3]) + (f" and {len(gone) - 3} more" if len(gone) > 3 else "")
+            return (f"{len(gone)} package{'s' * (len(gone) != 1)} from {whose} no longer served: {some} — the newest "
+                    f"bundle's packages are served, not both networks' together")
+    return None
+
+
+def _named_files(db, point: int) -> dict:
+    from mmw.core.point_diff import packages_of
+    return packages_of(db.point_files(point), lambda _path: None)
 
 
 def _take_names(db, repo: str, names: list[dict]) -> None:
@@ -1008,6 +1133,11 @@ def _day(stamp: str) -> str:
     return day(stamp)
 
 
+def _day_time(stamp: str) -> str:
+    from mmw.site.versionref import day_time
+    return day_time(stamp)
+
+
 def _suite_of(track) -> str:
     return track.suite or track.codename or (track.name.rsplit("/", 1)[-1] if track.name else "files")
 
@@ -1020,7 +1150,7 @@ def _served_by_repos(db, paths: set[str]) -> set[str]:
     for st in db.repo_states():
         if st.serving is None:
             continue
-        mine = {p for p in paths if any(p.startswith(b + "/") for b in st.bases)}
+        mine = {p for p in paths if p.startswith("keys/") or any(p.startswith(b + "/") for b in st.bases)}
         if mine:
             out |= mine & set(db.served_files(st.serving.id, db.repo_overlay(st.repo)))
     return out
@@ -1072,14 +1202,16 @@ def write_root_nginx(db, roots: Roots) -> bool:
         if not disk_io.ops.is_dir(rroot / ".mmw" / "store"):
             continue
         foreign = [m for ms in json.loads(db.get_meta("foreign_mirrors") or "{}").values() for m in ms]
-        files = site_nginx_files(settings_json, roots.placed_in(db, r), r, primary=roots.serves_extras(r),
+        placed = roots.placed_in(db, r)
+        placed |= {a for st in db.repo_states() if st.repo in placed for a in st.aliases}     # as its network names it
+        files = site_nginx_files(settings_json, placed, r, primary=roots.serves_extras(r),
                                  extra_mirrors=foreign)
         before = roots.generated(db, r)
         after = {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()}
         for rel, data in files.items():
             # What is on disk, not what was recorded: a bundle's own nginx may just have been placed over it.
             if not disk_io.ops.exists(rroot / rel) or disk_io.hash_file(rroot / rel) != after[rel]:
-                disk_io.ops.atomic_write(rroot / rel, data, tmp_dir=roots.store(r).place_tmp)
+                disk_io.ops.atomic_write(rroot / rel, data, tmp_dir=roots.store(r).place_tmp, served=True)
                 changed = True
         stale = set(before) - set(after)
         if r.name == roots.primary.name:
@@ -1143,6 +1275,7 @@ class SetApplyPlan:
     foreign: bool = False                       # another network's bundle
     not_here: dict[str, str] = field(default_factory=dict)      # its repositories this mirror lacks: key → label
     lines: tuple[str, ...] = ()                 # what applying it would say about another network's bundle
+    full: bool = True                           # False: only what its network wasn't sent before
 
 
 @dataclass
@@ -1156,6 +1289,7 @@ class SetApplyResult:
     paths: dict[str, str] = field(default_factory=dict)          # root name → its path here
     foreign: bool = False                                        # another network's bundle: history only
     skipped: list[str] = field(default_factory=list)             # its repositories not mirrored here (labels)
+    unknown: list[str] = field(default_factory=list)             # --deploy names it has no repository for
 
     def merged(self) -> "ApplyResult":
         """One `ApplyResult` for the whole set (what the TUI shows)."""
@@ -1379,17 +1513,20 @@ def plan_set_apply(mset, src: str, deploy: set[str] | None = None) -> SetApplyPl
             header, rows, _dropped, _fm = _foreign(mset.network, held, header, rows,
                                                    set(deploy or ()), said,
                                                    deployed_before=_deployed_before(roots=mset.roots),
+                                                   aliases=same.mapping,
                                                    **_served_keys(roots=mset.roots))
         plan, _ = _plan(mset, header, rows, src, Path(tmp))
     from dataclasses import replace
-    return replace(plan, foreign=foreign, not_here=not_here, lines=tuple(said.lines))
+    return replace(plan, foreign=foreign, not_here=not_here, lines=tuple(said.lines),
+                   full=header.full or not header.selection)
 
 
 def _deployed_before(*, roots=None, db=None) -> set[str]:
-    """The repositories an earlier bundle deployed from another network:
+    """The repositories here that are another network's (`mset.others_repos`):
     every root's `foreign_repos` of a set (`roots`), or one site database's."""
     if db is not None:
-        return set(json.loads(db.get_meta("foreign_mirrors") or "{}"))
+        from mmw.site.mset import others_repos
+        return others_repos(db)
     return {k for root in roots or () for k in root.foreign_repos()}
 
 
@@ -1421,7 +1558,8 @@ def _served_keys(*, roots=None, db=None) -> dict:
 
 def _foreign(network: str, held: set[str], header, rows, deploy: set[str], result, *,
              deployed_before: set[str] = frozenset(), served_keys: dict[str, str] | None = None,
-             own_keys: set[str] = frozenset(), ssh_roots: list[tuple[str, str]] = ()) -> tuple:
+             own_keys: set[str] = frozenset(), ssh_roots: list[tuple[str, str]] = (),
+             aliases: dict[str, str] | None = None) -> tuple:
     """Another network's bundle: only its repositories — the ones this
     mirror holds, plus those `deploy` names (label or key) — and, for each
     deployed one (now, or by an earlier bundle: `deployed_before`), its
@@ -1429,20 +1567,25 @@ def _foreign(network: str, held: set[str], header, rows, deploy: set[str], resul
     and runtime stay out. (header, rows, paths dropped, foreign mirrors)."""
     from dataclasses import replace
 
-    from mmw.core.config import MirrorConfig
-    from mmw.core.repos import repository_key
     served_keys = served_keys or {}
     labels = {k: m["label"] for k, m in _repo_meta(header).items()}
-    wanted = {k for k in labels if k in held or k in deploy or labels[k] in deploy}
+    chosen = {d.lower() for d in deploy}
+    wanted = {k for k in labels if k in held or k.lower() in chosen or labels[k].lower() in chosen}
     deployed = {k for k in wanted if k not in held}
-    key_dirs = {f"keys/{labels[k]}/": k for k in deployed | (wanted & set(deployed_before))}
+    # Theirs to serve: the mirror's own network gives them no mirror entry and no keys.
+    theirs = deployed | (wanted & set(deployed_before))
+    entries = {k: _entries_of(header.settings, k, {a for a, here in (aliases or {}).items() if here == k})
+               for k in theirs}
+    # keys/NAME/ is named by the source's label, which needn't be the repository's name (docker, docker-download).
+    key_dirs = {f"keys/{name}/": k for k in sorted(theirs)
+                for name in [labels[k], *(d.get("label") for d in entries[k])] if name}
     kept, dropped, said, with_keys = [], set(), [], set()
     for p, c, r, size in rows:
         if r in wanted:
             kept.append((p, c, r, size))
         elif r is None and (owner := next(((d, k) for d, k in key_dirs.items() if p.startswith(d)), None)):
             d, owner = owner
-            rest, label = p[len(d):], labels[owner]
+            rest, label = p[len(d):], d.split("/")[1]
             with_keys.add(label)
             if served_keys.get(p, c) != c:              # this mirror's own key is there: never replace it
                 beside = f"keys/{header.network}-{label}/{rest}"
@@ -1474,18 +1617,25 @@ def _foreign(network: str, held: set[str], header, rows, deploy: set[str], resul
         result.lines += [f"  keys/ on root {name} (over ssh) can't be checked for a clash here — if it serves its "
                          f"own {' or '.join(f'keys/{label}/' for label in sorted(with_keys))}, check it after this apply (mmw site status --root {loc})"
                          for name, loc in ssh_roots]
-    result.lines += [f"  {lab}  not mirrored here — skipped (deploy it: mmw site apply BUNDLE --deploy '{lab}')"
-                     for lab in result.skipped]
-    recorded = json.loads(header.settings or "{}")
-    foreign_mirrors: dict = {}
-    for d in recorded.get("mirrors", []):
-        key = repository_key(MirrorConfig.model_validate(d))
-        if key in deployed:
-            foreign_mirrors.setdefault(key, []).append(d)
+    # A delta has only what its own far side lacks: rarely all of a repository.
+    whole = "" if header.full or not header.selection else f"mmw bundle -n {header.network} --full, then "
+    result.lines += [f"  {lab}  not mirrored here — skipped (deploy it"
+                     + (" with a full bundle" if whole else "")
+                     + f": {whole}mmw site apply BUNDLE --deploy '{lab}')" for lab in result.skipped]
+    foreign_mirrors = {k: found for k, found in entries.items() if found}
     header = (replace(header, points={k: v for k, v in (header.points or {}).items() if k in wanted})
               if header.format == 3 else
               replace(header, repos={k: v for k, v in (header.repos or {}).items() if k in wanted}))
     return header, kept, dropped, foreign_mirrors
+
+
+def _unknown_deploys(header, deploy: set[str], result) -> None:
+    """Say each --deploy name the bundle has no repository for."""
+    labels = {k: m["label"] for k, m in _repo_meta(header).items()}
+    known = {x.lower() for kv in labels.items() for x in kv}
+    result.unknown = sorted(d for d in deploy if d.lower() not in known)
+    result.lines += [f"--deploy {d}: this bundle has no such repository — it has: "
+                     f"{', '.join(sorted(labels.values(), key=str.lower)) or 'none'}" for d in result.unknown]
 
 
 def _repo_meta(header) -> dict[str, dict]:
@@ -1647,6 +1797,27 @@ def apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, **kw) -
         return _apply_to_set(mset, src, place=place, **kw)
 
 
+def _note(root, *, quiet: bool = True) -> None:
+    """Remember a root on this machine. `quiet`: a full disk here is no
+    reason to stop — it is said once the apply is through."""
+    from mmw.site import recents
+    try:
+        recents.seen(root.info.location, root.info.set_id, root.info.name)
+        recents.remember(root.info.location)
+    except OSError:
+        if not quiet:
+            raise
+
+
+def _forget(location: str) -> None:
+    from mmw.site import recents
+    try:
+        recents.forget(location)
+        recents.forget_seen(location)
+    except OSError:
+        pass
+
+
 def _put_back(root, members: list[str], hosts: dict[str, str]) -> None:
     """A refused apply's root as it was. One that can't be reached now (often
     why it was refused) keeps the new names; it never hides the refusal."""
@@ -1698,6 +1869,7 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
         # out for this mirror: one it doesn't name is junk, never "not mirrored here".
         named = {blob_member(c) for _p, c, _r, _s in rows} if header.format == 3 else None
         claimable: set[str] = set()
+        aliases: dict[str, str] = {}                              # keys it arrives under → the ones here
         foreign = mset is not None and bool(mset.network) and header.network != mset.network   # none yet: claimed
         if mset is not None:
             from mmw.site import identity
@@ -1708,7 +1880,9 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
                 k_of = {(new[0], new[1]): k_of[(old[0], old[1])] for old, new in zip(before, rows)
                         if (old[0], old[1]) in k_of}
             claimable = same.adopted
+            aliases = same.mapping
             result.lines.extend(same.lines)
+        _unknown_deploys(header, set(deploy or ()), result)
         network = mset.network if foreign else header.network
         dropped: set[str] = set()
         foreign_mirrors: dict = {}
@@ -1716,6 +1890,7 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
             held = {st.repo for _name, st in ops.set_status(mset)} | claimable
             header, rows, dropped, foreign_mirrors = _foreign(network, held, header, rows, set(deploy or ()), result,
                                                          deployed_before=_deployed_before(roots=mset.roots if mset else ()),
+                                                         aliases=aliases,
                                                          **_served_keys(roots=mset.roots if mset else ()))
         plan, extra = _plan(mset, header, rows, src, Path(tmp))
         result.created = header.created
@@ -1833,6 +2008,10 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
                                 "(mmw site open PATH) before a new hostname starts a new root; nothing was written")
 
         # New roots, then every root's view of the set.
+        # They are the network's once the apply commits: a refused first bundle claims nothing.
+        claimed = (mset.network if mset else None) or None
+        seen_before = set(recents.known())
+        rollback = stack.enter_context(ExitStack())
         taken = set(present) | set(mset.missing if mset else [])
         made: dict = {}
         created = set()
@@ -1844,10 +2023,15 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
                 created.add(name)
                 if ssh.parse_location(loc)[0] == "ssh":
                     from mmw.site.sshroot import init_remote
-                    init_remote(loc, name=name, set_id=set_id, network=network)
+                    init_remote(loc, name=name, set_id=set_id, network=claimed)
                 else:
-                    init_root(Path(loc).expanduser(), name=name, set_id=set_id, network=network)
+                    init_root(Path(loc).expanduser(), name=name, set_id=set_id, network=claimed)
                 r = root_at(loc, note=False)
+                # Remembered from here on: killed part-way, the next run (and verify --break-lock) finds
+                # every root made. An apply that is refused or stopped forgets them again.
+                if loc not in seen_before:
+                    rollback.callback(_forget, loc)
+                _note(r)
             made[loc] = r
         for h, t in list(targets.items()):
             if isinstance(t, str):
@@ -1865,7 +2049,6 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
         hosts_map.update({h: t.info.name for h, t in targets.items()})
         # Rendering needs the proposed membership. Restore it after the
         # appliers release their locks if any root refuses.
-        rollback = stack.enter_context(ExitStack())
         for r in everyone:
             if made:
                 previous = [] if r.info.name in created else list(r.info.members)
@@ -1888,6 +2071,7 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
             ra.via = roots[name]          # the root this applier writes into (its interface)
             ra.begin(_filtered_manifest(header, rows, repos, k_of))
             ra._identity_lines = []       # the set said them, once
+            ra.remember_as(aliases)
             appliers[name] = ra
         cs_all = _member_checksums(header, rows)
         for ra in appliers.values():
@@ -2028,12 +2212,9 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
         rollback.pop_all()
         for h, why in result.held_back.items():
             result.lines.append(f"  {h}: held back — {why}")
-        # Remembered on this machine only now that the apply committed: an
-        # apply that failed or stopped leaves no memory of its new roots.
         for r in everyone:
             try:
-                recents.seen(r.info.location, r.info.set_id, r.info.name)
-                recents.remember(r.info.location)
+                _note(r, quiet=False)
             except OSError as e:                       # applied and served: only this machine's note of it failed
                 result.lines.append(f"  applied, but this machine couldn't note where {r.info.name} is "
                                     f"({e.strerror or e}) — once it has room: mmw site open {r.info.location}")

@@ -352,8 +352,8 @@ def test_bundles_lists_what_arrived(bundled):
     async def check(app, pilot):
         await _to(pilot, app, "2", "bundles")
         await until(pilot, lambda: len(_table(app, "bundles-arrived")) == 1)
-        when, _label, changed = _table(app, "bundles-arrived")[0]
-        assert when == _bundle_when(stamps[0], stamps) and changed == "2"
+        when, network, _label, changed = _table(app, "bundles-arrived")[0]
+        assert when == _bundle_when(stamps[0], stamps) and changed == "2" and network == bundled.network
         for b in ("#btn-bundles-apply", "#btn-bundles-as-of", "#btn-bundles-send"):
             assert app.screen.query_one(b).display
     _run(bundled, check)

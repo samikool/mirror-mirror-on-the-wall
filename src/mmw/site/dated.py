@@ -37,6 +37,8 @@ def days(db, store, repo: str) -> dict[str, list[int]]:
     from mmw.site.timeline import is_complete
     per_track = []
     for t in db.tracks(repo):
+        if t.name == "keys":             # its keys/ files are no day's: the current ones verify every day
+            continue
         pts = [p for p in db.points(t.id, waiting=False) if p.held and not is_complete(db, store, p.id)]
         if pts:
             per_track.append(sorted(pts, key=lambda p: (p.date, p.stamp)))
@@ -86,12 +88,14 @@ def _build(root: Path, store, rel_dir: str, files: dict[str, str]) -> None:
     tmp = final.with_name(f".{final.name}.building")
     old = final.with_name(f".{final.name}.old")
     disk_io.ops.rmtree(tmp, ignore_errors=True)
-    disk_io.ops.mkdir(tmp, parents=True)
+    disk_io.ops.served_dir(tmp)
     disk_io.ops.write_text(tmp / MARKER, "built by mmw: a dated tree of this repository\n")
+    disk_io.ops.make_readable(tmp / MARKER)
     for rel, cs in sorted(files.items()):
         dest = tmp / rel
-        disk_io.ops.mkdir(dest.parent, parents=True, exist_ok=True)
+        disk_io.ops.served_dir(dest.parent)
         disk_io.ops.hardlink(store.path(cs), dest)
+        disk_io.ops.make_readable(dest)
     if _ours(final):
         disk_io.ops.rmtree(old, ignore_errors=True)
         disk_io.ops.replace(final, old)

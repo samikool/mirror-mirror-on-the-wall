@@ -7,9 +7,9 @@ from pathlib import Path
 
 from mmw.core import disk_io
 from mmw.core.repos import resolve_repo_refs
-from mmw.core.served_tree import render_derived
+from mmw.core.served_tree import RENDERED_MARK, render_derived
 from mmw.resources import pypi_render
-from mmw.site.db import PointInfo, SiteDB, TrackInfo, VersionInfo
+from mmw.site.db import ALIAS, PointInfo, SiteDB, TrackInfo, VersionInfo
 
 if TYPE_CHECKING:
     from mmw.site.db import RepoState
@@ -19,6 +19,9 @@ from mmw.site.store import Store
 from mmw.site.roots import Roots
 from mmw.site.switch import SwitchResult, resume_switches, switch_in
 from mmw.site.timeline import UNCHECKED, migrate, point_phrase, tie_sources, track_suite
+
+
+KEYS_TRACK = "keys"        # a repository's keys/LABEL/ files, when they travel with it: not a suite
 
 
 def resolve_repo(db: SiteDB, ref: str) -> str:
@@ -94,6 +97,14 @@ def _served_points(db: SiteDB, repo: str) -> dict[int, int]:
     return {db.point(p).track: p for p in db.state_points(state.serving.id) if db.point(p)}
 
 
+def _staying(db: SiteDB, store: Store, repo: str) -> dict[int, int]:
+    """{track id: point id} a held repository goes on serving: each suite's
+    served point still kept here whole, but for a pinned suite (its pin says)."""
+    from mmw.site.timeline import is_complete
+    return {tid: pid for tid, pid in _served_points(db, repo).items()
+            if db.track(tid).pinned is None and db.point(pid).held and not is_complete(db, store, pid, cached=False)}
+
+
 def _reserve(db: SiteDB, roots: Roots, repo: str, progress=None, *, again: bool = False,
              empty_ok: bool = False) -> SwitchResult:
     """Serve what the timeline chooses now (pins, else newest complete).
@@ -105,6 +116,8 @@ def _reserve(db: SiteDB, roots: Roots, repo: str, progress=None, *, again: bool 
     state = db.repo_state(repo)
     store = roots.store(roots.of(state))
     chosen, warnings = choose(db, store, repo)
+    if state.held:                       # it stays where it is: only what was asked for moves
+        chosen.update(_staying(db, store, repo))
     if not chosen and not (empty_ok and state.serving is not None):
         return SwitchResult(0, 0, warnings=tuple(warnings))
     vid, more = ensure_state(db, store, repo, chosen)
@@ -836,6 +849,12 @@ def marks(home: Path, repo: str) -> list[str]:
                 n = sum(not v.startswith("release:") for v in marked_files.values())
                 if n:
                     differs.append(f"{when} ({n} file{'s' if n != 1 else ''})")
+        from mmw.site.timeline import served_clashes
+        clashes = served_clashes(db, repo)
+        if clashes:
+            more = f" (and {len(clashes) - 1} more)" if len(clashes) > 1 else ""
+            warnings.append(f"{clashes[0]}{more}: clients of the other suite get a hash mismatch for it, until "
+                            "upstream's next day of that suite arrives")
     return warnings + ([f"signature not checked: {', '.join(unchecked)}"] if unchecked else []) \
         + ([f"signature bad: {', '.join(bad)}"] if bad else []) \
         + ([f"differs from its Release: {', '.join(differs)} — a clean copy of the same Release replaces them"]
@@ -852,6 +871,13 @@ def narrowing(home: Path, ref: str) -> list[str]:
         return lines(db, resolve_repo(db, ref))
 
 
+def networks_of(tracks, own: str | None) -> list[str]:
+    """The networks that send a repository (its `history` tracks) — said only
+    where it isn't just the mirror's own."""
+    names = sorted({n for t in tracks for n in t.networks})
+    return names if names and names != [own] else []
+
+
 def deleted_stamps(home: Path, ref: str) -> list[str]:
     """When the bundles that brought a repository's deleted versions were made."""
     with SiteDB(home) as db:
@@ -863,6 +889,8 @@ def history(home: Path, ref: str) -> list[tuple[TrackInfo, list[tuple[PointInfo,
     total bytes, bytes deleting it frees, mark) — mark is serving, pinned,
     previous, incomplete, newest (another network's, which its next bundle
     builds on), stub, or ""."""
+    from dataclasses import replace
+
     from mmw.site.timeline import is_complete
     _ensure_migrated(home, look_anyway=True)
     roots = _roots(home)
@@ -872,6 +900,9 @@ def history(home: Path, ref: str) -> list[tuple[TrackInfo, list[tuple[PointInfo,
         served = set(_served_points(db, repo).values())
         out = []
         for t in db.tracks(repo):
+            if t.name == KEYS_TRACK:
+                continue
+            t = replace(t, networks=tuple(sorted(n for n, on in db.track_networks(t.id).items() if on)))
             rows = []
             newest = _networks_newest(db, t)
             for pt in db.points(t.id, stubs=True):
@@ -1066,6 +1097,27 @@ def _wrong(root: Path, store: Store, expected: dict[str, str]):
             yield rel, checksum, "differs from what the site serves"
 
 
+def _unreadable(root: Path, rels):
+    """(path under the root, bits it lacks) of every served file, and folder
+    on the way to one, that nginx's worker — another user — can't read."""
+    from mmw.core.disk_io.ops import ENTER, READ, readable
+    seen: set[str] = set()
+    for rel in sorted(rels):
+        parts = rel.split("/")
+        for i in range(len(parts) + 1):
+            at = "/".join(parts[:i])
+            if at in seen:
+                continue
+            seen.add(at)
+            bits = READ if i == len(parts) else ENTER
+            try:
+                mode = disk_io.ops.stat(root / at).st_mode
+            except OSError:
+                break                                # missing: said as that
+            if not readable(mode, bits):
+                yield at or ".", bits
+
+
 def verify_points(home: Path, ref: str | None = None):
     """Check all kept points using their owning root's immutable store."""
     from mmw.core.point_check import PointProblem, check_suite
@@ -1082,7 +1134,7 @@ def verify_points(home: Path, ref: str | None = None):
                 continue
             store = roots.store(roots.of(state))
             for track in db.tracks(state.repo):
-                if not track.name:
+                if track.name in ("", KEYS_TRACK):            # no Release to check them against
                     continue
                 for point in db.points(track.id):
                     files = db.point_files(point.id)
@@ -1098,6 +1150,15 @@ def verify_points(home: Path, ref: str | None = None):
                     if found:
                         problems.append(PointProblem(state.repo, suite_of(track), day(point.date), found))
     return problems
+
+
+def _page_paths(root: Path) -> list[str]:
+    """PyPI's rendered pages: served, and in no point's file list. Not the
+    renderer's own notes (`.mmw-rendered/`)."""
+    if not disk_io.ops.is_dir(root / "pypi.org"):
+        return []
+    return [f"{Path(d).relative_to(root).as_posix()}/{name}" for d, _dirs, names in disk_io.ops.walk(root / "pypi.org")
+            if RENDERED_MARK not in Path(d).parts for name in names]
 
 
 def exposed_private(db: SiteDB) -> list[str]:
@@ -1127,6 +1188,12 @@ def verify(home: Path) -> list[str]:
     for r in roots.all:
         for rel, _cs, why in _wrong(Path(r.path), roots.store(r), expected[r.name]):
             problems.append(f"{r.name}: {rel}: {why}" if multi else f"{rel}: {why}")
+        shut = list(_unreadable(Path(r.path), [*expected[r.name], *_page_paths(Path(r.path))]))
+        if shut:
+            more = f" and {len(shut) - 1} more" if len(shut) > 1 else ""
+            why = (f"{shut[0][0]}{more}: nginx can't read it (only this user may) — clients get 403; "
+                   "mmw site verify --repair opens it")
+            problems.append(f"{r.name}: {why}" if multi else why)
         if pypi_render.unfinished(r.path):
             why = "PyPI's pages (pypi.org/) aren't those of the point served: a command was stopped while writing them"
             problems.append(f"{r.name}: {why}" if multi else why)
@@ -1151,6 +1218,10 @@ def repair(home: Path) -> int:
         from mmw.site.apply import generates_nginx, write_root_nginx
         if generates_nginx(db, roots) and write_root_nginx(db, roots):     # generated, so not in the store
             fixed += 1
+        for r in roots.all:
+            root = Path(r.path)
+            for rel, bits in list(_unreadable(root, [*_expected(db, roots)[r.name], *_page_paths(root)])):
+                fixed += disk_io.ops.make_readable(root / rel, bits)
         for r in roots.all:                       # derived, so not in the store either
             if pypi_render.unfinished(r.path):
                 pypi_render.forget(r.path)
@@ -1358,17 +1429,19 @@ def move_out_info(home: Path, key: str) -> dict:
                 sizes = db.blob_sizes(files.values())
                 from mmw.site.adopt import unverified_key
                 rows.append({"ident": pt.ident, "date": pt.date, "stamp": pt.stamp, "snap_label": pt.snap_label,
-                             "held": pt.held, "serving": pt.id in served,
+                             "held": pt.held, "serving": pt.id in served, "bundle": pt.bundle,
                              "unmatched": db.unmatched(pt), "unverified": db.get_meta(unverified_key(pt)),
                              "unchecked": db.get_meta(f"{UNCHECKED}{pt.track}:{pt.ident}"),
                              "files": [(rel, c, sizes.get(c, 0)) for rel, c in files.items()]})
             tracks.append({"name": t.name, "suite": t.suite, "codename": t.codename, "points": rows,
                            "pinned": byid.get(t.pinned), "previous": byid.get(t.previous),
-                           "networks": db.track_networks(t.id), "gone": t.gone})
+                           "networks": db.track_networks(t.id), "gone": t.gone,
+                           "listed": db.track_listed(t.id), "brought": db.newest_brought(t.id)})
         # A repository deployed from another network is served by its own mirror entry: it goes with it.
         import json
         deployed = json.loads(db.get_meta("foreign_mirrors") or "{}").get(key)
         return {"label": state.label, "bases": state.bases, "held": state.held, "tracks": tracks,
+                "aliases": list(state.aliases),
                 "foreign_mirrors": deployed,
                 "layer": ({"signing": layer.signing, "key": layer.key, "contents": layer.contents,
                            "drop_valid_until": layer.drop_valid_until} if layer else None),
@@ -1428,6 +1501,8 @@ def move_in(home: Path, key: str, info: dict) -> tuple[bool, list[str], bool]:
         store, path = roots.store(roots.primary), Path(roots.primary.path)
         # Its row first: a repository with no version yet (nothing complete to serve) is still one.
         db.ensure_repo(key, info["label"], info["bases"])
+        for other in info.get("aliases", ()):
+            db.set_meta(f"{ALIAS}{other}", key)
         served_id = None
         for v in info["versions"]:
             vid = db.add_version(key, info["label"], v["number"], v["digest"], v["stamp"], v["snap_label"],
@@ -1447,6 +1522,8 @@ def move_in(home: Path, key: str, info: dict) -> tuple[bool, list[str], bool]:
                 if not pt["held"]:
                     db.stub_point(pid)
                 ids[pt["ident"]] = pid
+                if pt.get("bundle"):
+                    db.note_bundle(pid, pt["bundle"])
                 moved = db.point(pid)
                 if pt.get("unmatched"):
                     db.mark_unmatched(moved, pt["unmatched"])
@@ -1460,7 +1537,9 @@ def move_in(home: Path, key: str, info: dict) -> tuple[bool, list[str], bool]:
             db.set_pin(tid, ids.get(t.get("pinned")))
             db.set_previous(tid, ids.get(t.get("previous")))
             if "networks" in t:
-                db.restore_track_presence(tid, t["networks"], t["gone"])
+                db.restore_track_presence(tid, t["networks"], t["gone"], listed=t.get("listed"))
+            for network, ident in (t.get("brought") or {}).items():
+                db.set_meta(f"brought:{tid}:{network}", ident)
         if served_id is not None and serving_points:
             db.set_state_points(served_id, serving_points)
         lines: list[str] = []
@@ -1770,11 +1849,12 @@ def root_details(home: Path) -> dict:
         except (ValueError, OSError):
             out["https"] = "a certificate that can't be read — Certificates re-signs it"
     with SiteDB(home) as db:
-        applied = db.applied()
+        applied, bundles = db.applied(), db.bundles()
     if applied:
         created, _prev, kind, _at = applied[0]
         out["last_apply"], out["last_apply_kind"] = created, kind
     # Every bundle applied here, newest first — what "As of a bundle" offers.
+    out["bundles"] = bundles
     out["applied"] = sorted({created for created, _p, kind, _a in applied if kind in ("full", "delta")},
                             reverse=True)
     return out
@@ -1814,17 +1894,67 @@ class BundleStep:
         return f"{self.label}: {', '.join(parts)}"
 
 
+def applied_bundles(root) -> list[dict]:
+    """The bundles applied to one root, in the order they were: {created,
+    network, previous}."""
+    d = root.details()
+    if "bundles" in d:
+        return d["bundles"]
+    return [{"created": c, "network": "", "previous": None} for c in sorted(d.get("applied", ()))]    # an older mmw there
+
+
+def brought_by(bundles: list[dict], p) -> int | None:
+    """Which of `bundles` (`applied_bundles`) brought point `p` — its place
+    there. A point from before that was recorded: the bundle of its own
+    stamp, or the one made from the bundle before it that the stamp lies
+    between. None: no bundle here did (it was adopted, or moved in)."""
+    from mmw.site.db import bundle_key
+    if p.bundle:
+        return next((i for i, b in enumerate(bundles) if bundle_key(b["created"], b["network"]) == p.bundle), None)
+    same = next((i for i, b in enumerate(bundles) if b["created"] == p.stamp), None)
+    if same is not None:
+        return same
+    return next((i for i, b in enumerate(bundles) if b["previous"] and b["previous"] < p.stamp <= b["created"]), None)
+
+
 def bundle_plan(mset, when: str) -> list[BundleStep]:
     """Every repository here, as it was once the bundle `when` names (its date,
-    stamp or label) was applied: its newest version at or before that bundle."""
+    stamp or label; its stamp and network, "STAMP NETWORK", when two were made
+    in one second) was applied: the newest point that had arrived by then."""
+    from mmw.site.db import bundle_key
     from mmw.site.versionref import bundle_stamp, when_list
+    logs = {root.info.name: applied_bundles(root) for root in mset.roots}
     repos = [(root, st, root.history(st.repo), root.deleted(st.repo))
              for root in mset.roots for st in root.status()]
-    # Every point names the bundle it came in; a deleted one still does.
-    moments = [VersionInfo(0, st.repo, 0, st.label, "", p.stamp, p.snap_label)
-               for _r, st, hist, _d in repos for _t, rows in hist for p, *_ in rows]
-    moments += [VersionInfo(0, st.repo, 0, st.label, "", d, None) for _r, st, _h, deleted in repos for d in deleted]
-    stamp = bundle_stamp(moments, when)
+    # The bundles applied, each with the names of the points it brought; and
+    # when a point no bundle brought came (adopted, or from before bundles were recorded).
+    arrived = {bundle_key(b["created"], b["network"]): b for log in logs.values() for b in log}
+    exact = arrived.get(" ".join(when.split()))
+    if exact is None:
+        moments = [VersionInfo(0, "", 0, "", "", b["created"], None) for b in arrived.values()]
+        for root, st, hist, deleted in repos:
+            log = logs[root.info.name]
+            for _t, rows in hist:
+                for p, *_ in rows:
+                    at = brought_by(log, p)
+                    if at is None or p.snap_label:
+                        moments.append(VersionInfo(0, st.repo, 0, st.label, "",
+                                                   p.stamp if at is None else log[at]["created"], p.snap_label))
+            if not log:
+                moments += [VersionInfo(0, st.repo, 0, st.label, "", d, None) for d in deleted]
+        stamp = bundle_stamp(moments, when)
+        twins = sorted(k for k, b in arrived.items() if b["created"] == stamp)
+        if len(twins) > 1:
+            raise ValueError(f"more than one bundle is {when!r}: {', '.join(repr(k) for k in twins)} — "
+                             "give its stamp and network, quoted")
+        exact = arrived.get(twins[0]) if twins else None
+    stamp = exact["created"] if exact else stamp
+
+    def here_by_then(root, p) -> bool:
+        log = logs[root.info.name]
+        at = brought_by(log, p)
+        then = log.index(exact) if exact in log else None
+        return at <= then if at is not None and then is not None else p.stamp <= stamp
     steps = []
     for root, st, hist, _deleted in repos:
         current, target, lost = {}, {}, []
@@ -1834,7 +1964,7 @@ def bundle_plan(mset, when: str) -> list[BundleStep]:
             for p, _total, _frees, mark in rows:
                 if mark == "serving":
                     current[suite] = (p.date, p.ident)
-            then = max(((p, mark) for p, *_x, mark in rows if p.stamp <= stamp),
+            then = max(((p, mark) for p, *_x, mark in rows if here_by_then(root, p)),
                        key=lambda pm: (pm[0].date, pm[0].stamp, pm[0].id), default=None)
             if then is None:
                 continue

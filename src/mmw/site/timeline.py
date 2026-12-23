@@ -8,12 +8,14 @@ kept, reported incomplete, and not served until they come.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
 
 from mmw.core import disk_io
 from mmw.core.snapshots import repo_digests
 from mmw.core.apt_index import release_body
+from mmw.site.db import CLASHES
 from mmw.site.tracks import (
     _fields, placeholder_blob, release_date, release_ident, split_tracks, untied_sources,
 )
@@ -90,7 +92,7 @@ def import_rows(db, store, repo: str, label: str, bases: list[str], rows: dict[s
             out.append(TrackOutcome(d.track, suite, pid, d.date, "incomplete" if missing and status != "kept" else status,
                                     missing, note))
         if network is not None:
-            db.set_present(repo, {d.track for d in drafts}, network=network, commit=False)
+            db.set_present(repo, {d.track for d in drafts}, network=network, created=stamp, commit=False)
         db.commit()
     except BaseException:
         db.rollback()
@@ -482,7 +484,27 @@ def ensure_state(db, store, repo: str, chosen: dict[int, int]) -> tuple[int, lis
     vid = db.add_state(repo, state.label, state.bases, ids, digest,
                        newest.stamp if newest else "", newest.snap_label if newest else None,
                        [(p, cs, sizes.get(cs, 0)) for p, cs in files.items()])
+    # Kept with the state: status goes on saying it for as long as it is served.
+    db.set_meta(f"{CLASHES}{repo}", json.dumps({**{k: v for k, v in _clashes(db, repo).items()
+                                                   if int(k) != vid and db.version_by_id(int(k)) is not None},
+                                                **({str(vid): warnings} if warnings else {})}))
     return vid, warnings
+
+
+def _clashes(db, repo: str) -> dict[str, list[str]]:
+    try:
+        return json.loads(db.get_meta(f"{CLASHES}{repo}") or "{}")
+    except ValueError:
+        return {}
+
+
+def served_clashes(db, repo: str) -> list[str]:
+    """What `ensure_state` said of the state the repository serves: paths two
+    of its suites name with different contents."""
+    state = db.repo_state(repo)
+    if state is None or state.serving is None:
+        return []
+    return _clashes(db, repo).get(str(state.serving.id), [])
 
 
 def _backup_control(db, roots):
@@ -527,7 +549,6 @@ def migrate(db, roots, *, backup=None) -> bool:
         if versions:
             db.restore_legacy_selection(st.repo, {o.track for o in outcomes}, network=network)
     if backups:
-        import json
         db.set_meta("timeline_conversion_notice", json.dumps(backups))
     db.set_meta("timeline", "1")
     return True

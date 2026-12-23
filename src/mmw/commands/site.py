@@ -221,6 +221,7 @@ def _apply(src: str, root: list[str] | None, forward: list[str] | None, forward_
     try:
         place = _place(root or [])
         at = next((loc for loc in place.values() if root_at(loc) is not None), None)
+        _remember_together(at, place)
         try:
             mset = _set(at, break_lock, convert=not dry_run)
         except LookupError:
@@ -259,8 +260,26 @@ def _apply(src: str, root: list[str] | None, forward: list[str] | None, forward_
             print(f"    {cmd}")
     if stop.is_set():
         return INTERRUPTED                          # stopped part-way (Ctrl-C): scripts hear it
+    if r.unknown:
+        return 1                                    # asked for something the bundle doesn't have
     # A refused suite is damage somewhere (the bundle or this mirror): scripts hear it.
     return 3 if any(x.refused or x.refused_suites for x in r.per_root.values()) else 0
+
+
+def _remember_together(at: str | None, place: dict[str, str]) -> None:
+    """Every root of one mirror that --root names is opened, not the first
+    alone: a first apply that was killed may have made several nothing else
+    on this machine knows of."""
+    from mmw.site import recents
+    from mmw.site.mset import root_at
+    first = root_at(at) if at is not None else None
+    if first is None or first.info.set_id is None:
+        return
+    for loc in dict.fromkeys(place.values()):
+        if loc != at and loc not in recents.known():
+            other = root_at(loc)
+            if other is not None and other.info.set_id == first.info.set_id:
+                recents.remember(loc)
 
 
 def _interactive_far() -> bool:
@@ -658,7 +677,7 @@ def status(root: Path | None = None) -> int:
         return 0
     several = len(mset.roots) > 1 or mset.missing
     roots_by = {r.info.name: r for r in mset.roots}
-    from mmw.site.ops import suite_of
+    from mmw.site.ops import networks_of, suite_of
     from mmw.site.versionref import day
     dated_by_root: dict[str, list] = {}
     expired_by_root: dict[str, list] = {}
@@ -688,6 +707,9 @@ def status(root: Path | None = None) -> int:
         extra = layer(s.repo) if layer is not None else {}
         local = f" + local packages ({extra['local']})" if extra.get("local") else ""
         print(f"  {where}{s.label:<36} {serving:<36} {state}{local}")
+        sent = networks_of([t for t, _points in hist], mset.network)
+        if sent:
+            print(f"  {where}{'':<36} from {', '.join(sent)}")
         if extra.get("layer_hold"):
             print(f"  {where}{'':<36} held by its local packages: {extra['layer_hold']}")
         if s.merge_from:
@@ -749,12 +771,16 @@ def history(repo: str, root: Path | None = None) -> int:
         extra = r_.point_rows(key) if hasattr(r_, "point_rows") else {}
     except _ERRORS:
         extra = {}
+    several = len({n for t, rows in tracks for n in (*t.networks, *(p.bundle.partition(" ")[2] for p, *_x in rows
+                                                                    if p.bundle))}) > 1
     for t, rows in tracks:
-        print(heading_of(t))
+        print(heading_of(t) + (f"  from {', '.join(t.networks)}" if several and t.networks else ""))
         for p, total, frees, mark in rows:
             arrow = "▶" if mark == "serving" else " "
             label = f" {p.snap_label}" if p.snap_label else ""
             tail = mark if mark else f"frees {fmt_size(frees)}"
+            if several and p.bundle:                 # whose bundle brought it
+                tail += f" · {p.bundle.partition(' ')[2]}"
             row = extra.get(p.id) or {}
             changes = summary_counts(row["changes"]) if row.get("changes") is not None else ""
             print(f"{arrow} {day_time(p.date)}  {p.ident.split(':', 1)[-1][:6]}{label}  {changes:<12} "

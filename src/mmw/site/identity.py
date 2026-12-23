@@ -3,10 +3,12 @@
 An arriving repository is one already here when its key differs only by
 scheme, when it is served at the same bases, or when it carries a Release
 identical to one already held (the same bytes: the same archive, wherever it
-was fetched from). It is then applied under the key it has here. A tree
+was fetched from). It is then applied under the key it has here, and that is
+remembered (`db.ALIAS`): the next bundle may hold only newer Releases. A tree
 adopted from apply.py (`adopted:<base>`) is claimed and renamed by the
 bundle instead, as before. Sharing only Origin, Label and codename — as
-archive.ubuntu.com and ports.ubuntu.com do — is said, never merged.
+archive.ubuntu.com and ports.ubuntu.com do — is said, never merged; sharing
+only a suite's name says nothing (Ubuntu and Docker both have a noble).
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ class Known:
     bases: list[str]
     idents: set[str] = field(default_factory=set)
     fields: set[tuple[str, str, str]] = field(default_factory=set)
+    aliases: set[str] = field(default_factory=set)             # other keys it arrived under before
 
 
 @dataclass
@@ -40,7 +43,7 @@ def _fields(origin, label, name) -> tuple[str, str, str] | None:
 def known_from_db(db) -> list[Known]:
     out = []
     for st in db.repo_states():
-        k = Known(st.repo, st.label, list(st.bases))
+        k = Known(st.repo, st.label, list(st.bases), aliases=set(st.aliases))
         for t in db.tracks(st.repo):
             if f := _fields(t.origin, t.label, t.codename or t.suite):
                 k.fields.add(f)
@@ -54,7 +57,7 @@ def known_from_set(mset) -> list[Known]:
     roots = {r.info.name: r for r in mset.roots}
     out = []
     for name, st in ops.set_status(mset):
-        k = Known(st.repo, st.label, list(st.bases))
+        k = Known(st.repo, st.label, list(st.bases), aliases=set(st.aliases))
         try:
             history = roots[name].history(st.repo)
         except Exception:  # noqa: BLE001 — an unreadable history still matches by key and bases
@@ -77,7 +80,8 @@ def _incoming(header) -> dict[str, dict]:
                         "idents": {p["ident"] for p in pts},
                         "fields": {f for p in pts if (f := _fields((p.get("fields") or {}).get("Origin"),
                                                                     (p.get("fields") or {}).get("Label"),
-                                                                    (p.get("fields") or {}).get("Codename")))}}
+                                                                    (p.get("fields") or {}).get("Codename")
+                                                                    or (p.get("fields") or {}).get("Suite")))}}
     else:
         for key, meta in (header.repos or {}).items():
             out[key] = {"label": meta["label"], "bases": list(meta.get("bases") or []), "idents": set(),
@@ -93,17 +97,21 @@ def _under(mine: list[str], theirs: list[str]) -> bool:
 def match(known: list[Known], header, *, foreign: bool = False) -> Matches:
     """`foreign`: another network's bundle — it adds history to what is
     here and never moves it: a repository it brings from another host is
-    re-based onto the base it is served at here."""
+    re-based onto the base it is served at here. So does a far side's
+    history, whoever sends it: only a network's own selection moves its host."""
     from mmw.core.repos import repository_identity, same_release_identity
     out = Matches()
     keys = {k.key for k in known}
     arriving = _incoming(header)
+    foreign = foreign or (header.format == 3 and not header.selection)
     for key, inc in sorted(arriving.items()):
         if key in keys:
             continue
         same, why = None, ""
         for k in known:
-            if not k.key.startswith(ADOPTED) and repository_identity(k.key) == repository_identity(key):
+            if key in k.aliases:
+                same, why = k, "matched before"
+            elif not k.key.startswith(ADOPTED) and repository_identity(k.key) == repository_identity(key):
                 same, why = k, "the same repository by another URL scheme"
             elif sorted(k.bases) == sorted(inc["bases"]) or (k.key.startswith(ADOPTED) and _under(inc["bases"], k.bases)):
                 same, why = k, f"served at {', '.join(k.bases)} here"
@@ -112,11 +120,13 @@ def match(known: list[Known], header, *, foreign: bool = False) -> Matches:
             if same is not None:
                 break
         if same is None:
-            look = next((k for k in known if k.fields & inc["fields"]), None)
+            alike = {f for f in inc["fields"] if f[0]}          # an Origin nobody named tells nothing
+            look = next((k for k in known if k.fields & alike), None)
             if look is not None:
-                origin, _label, name = sorted(look.fields & inc["fields"])[0]
+                origin, _label, name = sorted(look.fields & alike)[0]
+                first = "deploy it here (--deploy), then" if foreign else "run"
                 out.lines.append(f"{inc['label']} looks like {look.label} (same {origin} {name}) — if it is one "
-                                 f"repository: mmw site merge '{look.label}' '{inc['label']}'")
+                                 f"repository, {first}: mmw site merge '{look.label}' '{inc['label']}'")
             continue
         if same.key.startswith(ADOPTED):
             out.adopted.add(key)                     # the bundle claims it as it applies
@@ -133,7 +143,32 @@ def match(known: list[Known], header, *, foreign: bool = False) -> Matches:
             out.rebase[key] = (inc["bases"][0], same.bases[0])
         out.mapping[key] = same.key
         out.lines.append(f"{inc['label']} is {same.label} here ({why})")
+    taken = {*arriving, *out.mapping.values()}
+    for key in header.left or ():                    # what it dropped, by the name that has here
+        if key not in keys and key not in out.mapping:
+            same = next((k for k in known if key in k.aliases and k.key not in taken), None)
+            if same is not None:
+                out.mapping[key] = same.key
     return out
+
+
+def left_out(known: list[Known], header) -> list[str]:
+    """The repositories here that a bundle says its network no longer has:
+    those it names (`left`), and — a bundle that lists all the network's
+    repositories says so by having `left` at all — each one here it doesn't
+    list, or a drop said in a bundle that got lost would never be heard.
+    Whoever applies it looks at whether that network sent it. One that may
+    still be there under a key not matched yet (it shares a suite's name with
+    a repository only the bundle knows) is left alone. `header`: re-keyed."""
+    if header.left is None or header.format != 3:
+        return list(header.left or [])
+    listed = set(header.points or {})
+    unmatched = {f[2] for key, inc in _incoming(header).items() if key not in {k.key for k in known}
+                 for f in inc["fields"]}
+    waiting = set(json.loads(header.settings or "{}").get("unsynced") or ())      # selected there, not synced yet
+    gone = [k.key for k in known if k.key not in listed and not {k.key, *k.aliases} & waiting
+            and not {f[2] for f in k.fields} & unmatched]
+    return sorted({*header.left, *gone} - listed)
 
 
 def _moved(path: str, bases: tuple[str, str] | None) -> str:
@@ -159,7 +194,8 @@ def rekey(header, rows: list[tuple], mapping: dict[str, str], rebase: dict | Non
         return header, rows
     if header.format == 3:
         header = replace(header, points={mapping.get(k, k): _rebased_meta(v, rebase.get(k))
-                                         for k, v in (header.points or {}).items()})
+                                         for k, v in (header.points or {}).items()},
+                         left=None if header.left is None else [mapping.get(k, k) for k in header.left])
     else:
         header = replace(header, repos={mapping.get(k, k): v for k, v in (header.repos or {}).items()})
     rows = [(_moved(row[0], rebase.get(row[2])), row[1], mapping.get(row[2], row[2]), *row[3:]) for row in rows]
@@ -175,6 +211,8 @@ def rekeyed_manifest(data: bytes, mapping: dict[str, str], rebase: dict | None =
     head = json.loads(lines[0])
     if isinstance(head.get("points"), dict):
         head["points"] = {mapping.get(k, k): _rebased_meta(v, rebase.get(k)) for k, v in head["points"].items()}
+    if isinstance(head.get("left"), list):
+        head["left"] = [mapping.get(k, k) for k in head["left"]]
     if isinstance(head.get("repos"), dict):
         head["repos"] = {mapping.get(k, k): v for k, v in head["repos"].items()}
     out = [json.dumps(head, sort_keys=True)]

@@ -118,7 +118,8 @@ def bundle_stamp(versions: Iterable[VersionInfo], text: str, today: date | None 
         return stamps[0]
     if not stamps:
         known = sorted({v.stamp for v in versions}, reverse=True)
-        raise ValueError(f"no bundle {text!r} here{hint} — bundles: {', '.join(when_list(known)) or 'none'}")
+        raise ValueError(f"no bundle {text!r} here{hint} — bundles: "
+                         + (", ".join(f"{_when(s, True)} ({s})" for s in known) or "none"))
     named = ", ".join(f"{_when(s, True)} ({s})" for s in stamps)
     raise ValueError(f"{text!r} matches more than one bundle: {named} — give its stamp")
 

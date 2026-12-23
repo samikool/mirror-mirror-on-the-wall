@@ -125,6 +125,11 @@ applied 20261031T101500Z
   second, incomplete point of that day, and joins it once its files are here.
 - An older bundle, or one already applied, never moves what a repository
   serves: its points join the timeline, and `mmw site serve` can use them.
+  Which suites and repositories there are, the nginx setup, the settings and
+  the keys stay as the newest bundle has them; the apply says so.
+- Every bundle of the whole network lists all its repositories. One that is
+  no longer listed stops being served, also when the bundle that first left
+  it out was lost.
 - A bundle made with history (`mmw bundle --history`, or the network's
   `history = true`) brings every point synced since the last one, not
   just each suite's newest: they join the timeline, ready to serve.
@@ -147,10 +152,30 @@ history. Applying A's bundle on B:
 - A's repositories B doesn't mirror are skipped, by name. To deploy one here
   as well: `mmw site apply BUNDLE --deploy LABEL` (or tick it in the TUI). It
   is placed like any new hostname, served, and given its own nginx server
-  block and its `keys/LABEL/` files.
+  block and its `keys/LABEL/` files. Use a full bundle for that
+  (`mmw bundle -n A --full`): any other has only the files A's own far side
+  lacks. A `--deploy` name the bundle doesn't have is said, and the apply
+  exits 1.
+- When B's own network drops a repository A still sends, it stays: served,
+  in nginx, with its keys.
 
-A repository is matched by its upstream URL: two networks mirroring Debian
-from different hosts don't merge yet.
+**The names of the networks that feed one far side must differ.** A network
+is known by its name only: the bundles of two connected machines that both
+call theirs `lab` are taken for one network's, and each removes what only the
+other has.
+
+**PyPI and VS Code: the newest bundle's packages are served.** Each is one
+timeline, so with two networks both sending PyPI, each apply replaces the
+other's selection. The apply says how many packages of the other network are
+no longer served, and names a few. Give both networks the same selection, or
+let one of them send it.
+
+A repository is matched by its upstream URL, or by holding an identical
+`Release`: then it is the same archive from another host. It is served at the
+address it has here, and the match is remembered for later bundles. Otherwise
+two networks mirroring one archive from different hosts stay two repositories
+(`mmw site merge` makes them one). `mmw site status`, `mmw site history` and
+the TUI name the networks where several send a repository.
 
 ### Sending history to another network
 
@@ -287,7 +312,7 @@ store its points but switch nothing.
 To put the whole mirror back to how it was after one bundle:
 
 ```bash
-mmw site serve-bundle 28oct     # every suite at its newest point that had arrived by then
+mmw site serve-bundle 28oct     # every suite at its newest point that had arrived with that bundle
 ```
 
 - A repository that bundle didn't change keeps what it had from before it.
@@ -826,8 +851,8 @@ network, no bundle ever applied) and with one a bundle made.
   finds a package, **ctrl+r** refreshes.
   With no mirror yet, in place of the list: **Adopt a mirror you have…**,
   **Apply a bundle…** and **Open a mirror…**.
-- **2 Bundles** — every bundle applied here: when it arrived, its label and
-  how many repositories it changed. **a** applies one (a bundle from
+- **2 Bundles** — every bundle applied here: when it was made, the network
+  it is from, its label and how many repositories it brought something new of. **a** applies one (a bundle from
   another network asks first which of its repositories this mirror doesn't
   hold to deploy), **b** serves the whole mirror as of one, **x** sends this
   mirror's history to another network.

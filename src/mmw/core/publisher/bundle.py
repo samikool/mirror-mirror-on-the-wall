@@ -511,8 +511,11 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
         # A repository an earlier bundle listed that the network no longer
         # brings: named, so the far side stops serving it. Only a whole,
         # current transfer can tell (a --repo or dated one lists a part).
+        # A bundle that has a list, even an empty one, lists everything the
+        # network brings: a repository it doesn't name is gone, also when the
+        # bundle that said so was lost.
         left = (sorted(r for r, was in before.items() if was and r not in listing and not r.startswith("network:"))
-                if repos is None and until is None and to_ref == "now" else [])
+                if repos is None and until is None and to_ref == "now" else None)
         retiring = bool(left) or any((before.get(repo) if repo in before else
                         {t for t in sent_dates if t in tracks and tracks[t].repo == repo}) - now
                        for repo, now in listed_tracks.items())
@@ -539,7 +542,7 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
                 entries.append({"track": t.name, "ident": wire.ident, "date": wire.date,
                                 "stamp": arrivals.get(str(pid)) or pool.network_point_stamp(network.name, pid) or p.stamp,
                                 "snap_label": names.get(pid),
-                                "fields": {k: v for k, v in wire.fields.items() if k in ("Suite", "Codename")}})
+                                "fields": {k: v for k, v in wire.fields.items() if v}})
                 from mmw.core.point_check import check_suite
                 from mmw.core.points import _reader
                 problems = check_suite(files[pid], t.name, _reader(pool, files[pid])) if t.name != 'network' else []
@@ -579,9 +582,16 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
             summaries.append(RepoSummary(label, suites, repo))
     result.repos = summaries
 
+    told = settings
+    if left is not None:
+        # Selected, but no sync brought it yet (a new pool, say): not in the list, and not gone either.
+        from mmw.core.resolve import selected_repositories
+        waiting = sorted(selected_repositories(network, cfg) - set(header_points) - set(left))
+        if waiting:
+            told = json.dumps({**json.loads(settings or "{}"), "unsynced": waiting}, sort_keys=True)
     header = ManifestHeader(network=network.name, created=stamp, previous=since, full=full,
-                            format=3, selection=True, points=header_points, settings=settings,
-                            left=left or None)
+                            format=3, selection=True, points=header_points, settings=told,
+                            left=left)
     signing_files = _carried_keys(network, mirror_dir)
     name = stamp if since is None else f"{since}-to-{stamp}"
     target = _free_stage_dir(network, name, out_path) if stage else _free_target(network, name, out_path)
@@ -654,7 +664,7 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
                                   for repo in listing for pid in current[repo]})
         if arrivals:
             pool.set_meta(ARRIVED + network.name, json.dumps(arrivals, sort_keys=True))
-        pool.set_listed_tracks(network.name, {**listed_tracks, **{r: set() for r in left}})
+        pool.set_listed_tracks(network.name, {**listed_tracks, **{r: set() for r in left or ()}})
         pool.record_bundle(network.name, since, stamp, str(target), sink.sent, sink.sent_bytes, 0,
                            kind="stage" if stage else "stream" if streaming else "bundle")
     if installer and not (stop_event is not None and stop_event.is_set()):

@@ -506,7 +506,7 @@ def test_serve_bundle_from_the_home(env, tmp_path, monkeypatch):  # noqa: F811
         pick = app.screen.query_one("#bundle-pick", Select)
         labels = [str(p) for p, _v in pick._options]
         assert "01 Oct" in labels[-1] and "2 repositories" in labels[-1]   # oldest last; it brought a and b
-        pick.value = "20261001T120000Z"
+        pick.value = next(v for _p, v in pick._options if str(v).startswith("20261001T120000Z"))
         app.screen.query_one("#btn-bundle-go").press()
         await until(pilot, lambda: type(app.screen).__name__ == "ConfirmDialog" and app.screen.query("#confirm"))
         details = str(app.screen.query_one("#confirm-details Label").render())

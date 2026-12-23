@@ -68,7 +68,6 @@ class Store:
 
     def place(self, checksum: str, dest: Path) -> None:
         """Make `dest` this blob (hardlink, staged and renamed in)."""
-        disk_io.ops.mkdir(Path(dest).parent, parents=True, exist_ok=True)
         disk_io.ops.place(self.path(checksum), Path(dest), self.place_tmp)
 
     def gc(self, keep: set[str], progress=None) -> tuple[int, int]:
@@ -93,4 +92,7 @@ class Store:
         for d in (self.tmp, self.place_tmp):
             if disk_io.ops.exists(d):
                 for entry in disk_io.ops.iterdir(d):
-                    disk_io.ops.remove(entry)
+                    if disk_io.ops.is_dir(entry) and not disk_io.ops.is_symlink(entry):
+                        disk_io.ops.rmtree(entry, ignore_errors=True)      # what a killed apply over several roots shared
+                    else:
+                        disk_io.ops.remove(entry)

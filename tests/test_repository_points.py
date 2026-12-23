@@ -602,6 +602,6 @@ def test_bundle_preserves_existing_point_header_fields(tmp_path):
     result = bundle_network(net, cfg, md, out_path=tmp_path / 'fields.tar')
     header, _, _, _, _ = _read(result.out_path)
     entry = header['points'][units[0].source]['points'][0]
-    assert entry['fields'] == {'Suite': 'stable'}
+    assert entry['fields'] == {'Origin': 'Debian', 'Label': 'Debian', 'Suite': 'stable'}
     assert entry['ident'].startswith('release:')
     assert entry['date'] == '20261101T000000Z'

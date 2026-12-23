@@ -22,7 +22,7 @@ DB_FILE = "site.db"
 # Raise it with every change to SCHEMA or to the columns `_initialize_schema`
 # adds: a database at an older version gets them on its next open, one at this
 # version is not looked at (tests/test_acceptance_findings.py holds the two together).
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS paths (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE);
@@ -113,6 +113,7 @@ class TrackInfo:
     label: str | None = None
     keep: str | None = None   # this suite's own history setting (else the site's)
     lag: str | None = None    # this suite's own lag: "Nd", "none" (else the site's)
+    networks: tuple[str, ...] = ()   # who sends it now (`ops.history` fills it in)
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,7 @@ class PointInfo:
     stamp: str                # the bundle that first brought it
     snap_label: str | None
     held: bool                # False: a stub — its file list, not its files
+    bundle: str | None = None  # the bundle that brought it here (`bundle_key`); None: not known
 
     @property
     def waiting(self) -> bool:
@@ -154,9 +156,19 @@ class RepoState:
     merge_label: str | None = None  # status: and its label
     merge_gating: bool = True       # status: older not yet forgotten (False: only the last steps are left)
     moving_in: str | None = None    # status: the root a move is bringing it from, not finished
+    aliases: tuple[str, ...] = ()   # other keys it arrives under: the same archive at another address
 
 
 STARTED = "adoption-started"   # meta: this root's repositories are a conversion's, cleared when it completes
+
+
+CLASHES = "clashes:"           # meta key prefix; + a repository → what its suites disagree on, as served
+ALIAS = "alias:"               # meta key prefix; + a key a repository arrives under → its key here
+
+
+def bundle_key(created: str, network: str | None) -> str:
+    """One applied bundle's name: two networks can make one in the same second."""
+    return f"{created} {network or ''}".strip()
 
 
 class SiteDBDamaged(ValueError, sqlite3.DatabaseError):
@@ -257,6 +269,9 @@ class SiteDB:
     # Set by an in-place conversion's session: the repositories it makes are
     # the conversion's own, so they keep its marker (`_add_repo_row`).
     converting = False
+    # Set while a bundle's points are imported: `bundle_key` of the bundle,
+    # recorded with each point it brings, in the same transaction.
+    bringing: str | None = None
 
     def __init__(self, home: Path):
         self.home = Path(home)                   # site layers live beside the database
@@ -324,6 +339,13 @@ class SiteDB:
         # point). NULL: not yet.
         if "selection" not in point_cols:
             self._conn.execute("ALTER TABLE points ADD COLUMN selection TEXT")
+        if "bundle" not in point_cols:          # the bundle that brought it (NULL: from before this was kept)
+            self._conn.execute("ALTER TABLE points ADD COLUMN bundle TEXT")
+        # When the bundle was made whose list of suites `present` is from.
+        if "listed" not in {r[1] for r in self._conn.execute("PRAGMA table_info(track_networks)")}:
+            self._conn.execute("ALTER TABLE track_networks ADD COLUMN listed TEXT")
+        if "network" not in {r[1] for r in self._conn.execute("PRAGMA table_info(applied)")}:
+            self._conn.execute("ALTER TABLE applied ADD COLUMN network TEXT")      # NULL: this mirror's own
         self._migrate_track_networks()
         self._conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
@@ -473,7 +495,7 @@ class SiteDB:
         c.execute("DELETE FROM versions WHERE repo = ?", (repo,))
         c.execute("DELETE FROM repos WHERE repo = ?", (repo,))
         for (tid,) in c.execute("SELECT id FROM tracks WHERE repo = ?", (repo,)).fetchall():
-            for prefix in ("unmatched", "unverified", "release-unchecked"):         # its points' marks go with them
+            for prefix in ("unmatched", "unverified", "release-unchecked", "brought"):     # its points' marks go with them
                 c.execute("DELETE FROM meta WHERE key LIKE ?", (f"{prefix}:{tid}:%",))
         self._forget_changes(pid for (pid,) in c.execute(
             "SELECT p.id FROM points p JOIN tracks t ON t.id = p.track WHERE t.repo = ?", (repo,)).fetchall())
@@ -485,6 +507,8 @@ class SiteDB:
         c.execute("DELETE FROM overlays WHERE repo = ?", (repo,))        # its site layer went with it
         c.execute("DELETE FROM site_layers WHERE repo = ?", (repo,))
         c.execute("DELETE FROM meta WHERE key = ?", (f"hold:{repo}",))
+        c.execute("DELETE FROM meta WHERE key LIKE ? || '%' AND value = ?", (ALIAS, repo))
+        c.execute("DELETE FROM meta WHERE key = ?", (f"{CLASHES}{repo}",))
         foreign = json.loads(self.get_meta("foreign_mirrors") or "{}")
         if foreign.pop(repo, None) is not None:                         # nor is it deployed here any more
             if foreign:
@@ -497,7 +521,7 @@ class SiteDB:
     # ── tracks and points ────────────────────────────────────────────────────
 
     _T = "id, repo, name, suite, codename, pinned, previous, gone, origin, label, keep, lag"
-    _P = "id, track, ident, date, stamp, snap_label, held"
+    _P = "id, track, ident, date, stamp, snap_label, held, bundle"
 
     def rename_repo(self, old: str, new: str, label: str, bases: list[str]) -> None:
         """File repository `old` (its timeline, versions, layer, state) under
@@ -510,7 +534,8 @@ class SiteDB:
             for table in ("versions", "tracks", "switches", "deleted", "site_layers", "overlays", "exports"):
                 c.execute(f"UPDATE {table} SET repo = ? WHERE repo = ?", (new, old))
             c.execute("UPDATE versions SET label = ? WHERE repo = ?", (label, new))
-            for prefix in ("hold:", "moving_in:", "moved:", "local-repo:"):
+            c.execute("UPDATE meta SET value = ? WHERE key LIKE ? || '%' AND value = ?", (new, ALIAS, old))
+            for prefix in ("hold:", "moving_in:", "moved:", "local-repo:", CLASHES):
                 if c.execute("SELECT 1 FROM meta WHERE key = ?", (prefix + old,)).fetchone():
                     c.execute("DELETE FROM meta WHERE key = ?", (prefix + new,))      # a stale one gives way
                     c.execute("UPDATE meta SET key = ? WHERE key = ?", (prefix + new, prefix + old))
@@ -591,20 +616,50 @@ class SiteDB:
         row = self._conn.execute(f"SELECT {self._T} FROM tracks WHERE id = ?", (track_id,)).fetchone()
         return TrackInfo(*row[:7], bool(row[7]), row[8], row[9], row[10], row[11]) if row else None
 
-    def set_present(self, repo: str, names: set[str], *, network: str, commit: bool = True) -> None:
-        """Record a network's selection, retiring tracks only after all contributors drop them."""
+    def set_present(self, repo: str, names: set[str], *, network: str, created: str | None = None,
+                    follows: bool = False, commit: bool = True) -> bool:
+        """Record a network's selection, retiring tracks only after all
+        contributors drop them. `created`: when the bundle that says so was
+        made. One older than the list taken last changes nothing (False),
+        whenever it arrives — unless it `follows` that one by its own word (a
+        connected side whose clock was set back)."""
         c = self._conn
-        c.execute("UPDATE track_networks SET present = 0 WHERE network = ? "
-                  "AND track IN (SELECT id FROM tracks WHERE repo = ?)", (network, repo))
-        c.executemany("INSERT INTO track_networks (track, network, present) VALUES (?, ?, 1) "
-                      "ON CONFLICT (track, network) DO UPDATE SET present = excluded.present",
-                      ((tid, network) for tid, name in c.execute("SELECT id, name FROM tracks WHERE repo = ?", (repo,))
-                       if name in names))
+        tracks = c.execute("SELECT id, name FROM tracks WHERE repo = ?", (repo,)).fetchall()
+        latest = c.execute("SELECT MAX(n.listed) FROM track_networks n JOIN tracks t ON t.id = n.track "
+                           "WHERE t.repo = ? AND n.network = ?", (repo, network)).fetchone()[0]
+        older = bool(created and latest and created < latest and not follows)
+        if older:                        # a suite only the older list has was gone by the newer one
+            c.executemany("INSERT OR IGNORE INTO track_networks (track, network, present, listed) VALUES (?, ?, 0, ?)",
+                          [(tid, network, latest) for tid, name in tracks if name in names])
+        else:
+            c.execute("UPDATE track_networks SET present = 0, listed = ? WHERE network = ? "
+                      "AND track IN (SELECT id FROM tracks WHERE repo = ?)", (created, network, repo))
+            c.executemany("INSERT INTO track_networks (track, network, present, listed) VALUES (?, ?, 1, ?) "
+                          "ON CONFLICT (track, network) DO UPDATE SET present = excluded.present, "
+                          "listed = excluded.listed",
+                          [(tid, network, created) for tid, name in tracks if name in names])
         # Tracks with no contributors keep their existing flag. A networkless
         # legacy site can have a retired track with no network to credit.
         self._update_track_retirement(repo)
         if commit:
             c.commit()
+        return not older
+
+    def repo_networks(self, repo: str) -> set[str]:
+        """The networks that send some suite of the repository now."""
+        return {n for (n,) in self._conn.execute(
+            "SELECT DISTINCT n.network FROM track_networks n JOIN tracks t ON t.id = n.track "
+            "WHERE t.repo = ? AND n.present = 1", (repo,))}
+
+    def set_track_networks(self, track: int, networks: Iterable[str], created: str | None) -> None:
+        """Say of one track who sends it (no one: it retires)."""
+        c = self._conn
+        c.execute("UPDATE track_networks SET present = 0, listed = ? WHERE track = ?", (created, track))
+        c.executemany("INSERT INTO track_networks (track, network, present, listed) VALUES (?, ?, 1, ?) "
+                      "ON CONFLICT (track, network) DO UPDATE SET present = 1, listed = excluded.listed",
+                      [(track, n, created) for n in networks])
+        self._update_track_retirement(self.track(track).repo)
+        c.commit()
 
     def _update_track_retirement(self, repo: str) -> None:
         self._conn.execute(
@@ -637,17 +692,34 @@ class SiteDB:
             return
         self.set_meta(f"brought:{p.track}:{network}", p.ident)
 
+    def newest_brought(self, track: int) -> dict[str, str]:
+        """network → the ident of the newest point it brought of a track."""
+        prefix = f"brought:{track}:"
+        return {k[len(prefix):]: v for k, v in self.metas(prefix).items()}
+
+    def note_bundle(self, point: int, bundle: str, *, commit: bool = True) -> None:
+        """The bundle a point carried over from elsewhere came in, unless one is noted."""
+        self._conn.execute("UPDATE points SET bundle = ? WHERE id = ? AND bundle IS NULL", (bundle, point))
+        if commit:
+            self._conn.commit()
+
     def track_networks(self, track: int) -> dict[str, int]:
         return dict(self._conn.execute("SELECT network, present FROM track_networks WHERE track = ?", (track,)))
 
+    def track_listed(self, track: int) -> dict[str, str]:
+        """network → when the bundle was made that its word on the track is from."""
+        return dict(self._conn.execute("SELECT network, listed FROM track_networks WHERE track = ? "
+                                       "AND listed IS NOT NULL", (track,)))
+
     def restore_track_presence(self, track: int, networks: dict[str, int], gone: bool, *,
-                               commit: bool = True) -> None:
+                               listed: dict[str, str] | None = None, commit: bool = True) -> None:
         """Restore a track's contribution history after moving it to a new root."""
         c = self._conn
         try:
             c.execute("DELETE FROM track_networks WHERE track = ?", (track,))
-            c.executemany("INSERT INTO track_networks (track, network, present) VALUES (?, ?, ?)",
-                          ((track, network, int(bool(present))) for network, present in networks.items()))
+            c.executemany("INSERT INTO track_networks (track, network, present, listed) VALUES (?, ?, ?, ?)",
+                          ((track, network, int(bool(present)), (listed or {}).get(network))
+                           for network, present in networks.items()))
             c.execute("UPDATE tracks SET gone = ? WHERE id = ?", (int(gone), track))
             if commit:
                 c.commit()
@@ -669,7 +741,7 @@ class SiteDB:
         self._conn.commit()
 
     def _point(self, row) -> PointInfo:
-        return PointInfo(*row[:6], bool(row[6]))
+        return PointInfo(*row[:6], bool(row[6]), row[7])
 
     def import_point(self, track_id: int, draft, sizes: dict[str, int], stamp: str,
                      snap_label: str | None, *, commit: bool = True,
@@ -696,8 +768,9 @@ class SiteDB:
                         (track_id, draft.ident)).fetchone()
         try:
             if row is None:
-                pid = c.execute("INSERT INTO points (track, ident, date, stamp, snap_label) VALUES (?, ?, ?, ?, ?)",
-                                (track_id, draft.ident, draft.date, stamp, snap_label)).lastrowid
+                pid = c.execute("INSERT INTO points (track, ident, date, stamp, snap_label, bundle) "
+                                "VALUES (?, ?, ?, ?, ?, ?)",
+                                (track_id, draft.ident, draft.date, stamp, snap_label, self.bringing)).lastrowid
                 self._add_point_files(pid, draft.files, sizes)
                 status = "new"
             else:
@@ -736,7 +809,8 @@ class SiteDB:
                 if draft.ident.startswith("content:") and stamp > point.stamp:
                     # Files no Release dates: the same content arriving again
                     # is that content now — it moves to the front of its track.
-                    c.execute("UPDATE points SET date = ?, stamp = ? WHERE id = ?", (draft.date, stamp, pid))
+                    c.execute("UPDATE points SET date = ?, stamp = ?, bundle = ? WHERE id = ?",
+                              (draft.date, stamp, self.bringing, pid))
                 if not point.held:
                     c.execute("UPDATE points SET held = 1 WHERE id = ?", (pid,))
                     status = "refilled"
@@ -1179,8 +1253,11 @@ class SiteDB:
 
     def _state(self, row) -> RepoState:
         repo, label, bases, serving, held, root = row
+        aliases = tuple(sorted(k[len(ALIAS):] for (k,) in self._conn.execute(
+            "SELECT key FROM meta WHERE key LIKE ? || '%' AND value = ?", (ALIAS, repo))))
         return RepoState(repo, label, json.loads(bases),
-                         self.version_by_id(serving) if serving is not None else None, bool(held), root)
+                         self.version_by_id(serving) if serving is not None else None, bool(held), root,
+                         aliases=aliases)
 
     def repo_state(self, repo: str) -> RepoState | None:
         row = self._conn.execute("SELECT repo, label, bases, serving, held, root FROM repos WHERE repo = ?",
@@ -1272,10 +1349,10 @@ class SiteDB:
         if commit:
             self._conn.commit()
 
-    def record_applied(self, created: str, previous: str | None, kind: str) -> None:
+    def record_applied(self, created: str, previous: str | None, kind: str, network: str | None = None) -> None:
         self._conn.execute("DELETE FROM meta WHERE key = ?", (STARTED,))   # applying ends any stopped conversion
-        self._conn.execute("INSERT INTO applied (created, previous, kind, applied_at) VALUES (?, ?, ?, ?)",
-                           (created, previous, kind, time.strftime("%Y-%m-%dT%H:%M:%S")))
+        self._conn.execute("INSERT INTO applied (created, previous, kind, applied_at, network) VALUES (?, ?, ?, ?, ?)",
+                           (created, previous, kind, time.strftime("%Y-%m-%dT%H:%M:%S"), network))
         self._conn.commit()
 
     def deleted_stamps(self, repo: str) -> list[str]:
@@ -1287,9 +1364,30 @@ class SiteDB:
         return old + [s for s in stubs if s not in old]
 
     def applied(self) -> list[tuple[str, str | None, str, str]]:
-        """Newest first."""
+        """This mirror's own bundles, the last applied first (another
+        network's are in `bundles` only)."""
         return [tuple(r) for r in self._conn.execute(
-            "SELECT created, previous, kind, applied_at FROM applied ORDER BY id DESC").fetchall()]
+            "SELECT created, previous, kind, applied_at FROM applied WHERE network IS NULL OR network = ? "
+            "ORDER BY id DESC", (self.home_network(),)).fetchall()]
+
+    def bundles(self) -> list[dict]:
+        """Every bundle applied here, whichever network's, in the order they
+        were: {created, network, previous} — each once, when it first was."""
+        home, out = self.home_network(), {}
+        for created, previous, network in self._conn.execute(
+                "SELECT created, previous, network FROM applied WHERE kind IN ('full', 'delta') ORDER BY id"):
+            network = network or home or ""
+            out.setdefault(bundle_key(created, network),
+                           {"created": created, "network": network, "previous": previous})
+        return list(out.values())
+
+    def newest_taken(self, network: str) -> str | None:
+        """When the newest of `network`'s bundles taken here was made."""
+        return self.get_meta(f"newest-bundle:{network}") or max(
+            (b["created"] for b in self.bundles() if b["network"] == network), default=None)
+
+    def set_newest_taken(self, network: str, created: str) -> None:
+        self.set_meta(f"newest-bundle:{network}", created)
 
     def version_sizes(self, version_id: int) -> tuple[int, int]:
         """(bytes the version's files take, bytes only it uses — what deleting

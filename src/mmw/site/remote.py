@@ -111,6 +111,7 @@ def _state(st, newest) -> dict:
     return {"repo": st.repo, "label": st.label, "bases": st.bases, "serving": serving, "held": st.held,
             "newest": newest, "root": st.root,
             **({"moving_in": st.moving_in} if st.moving_in else {}),
+            **({"aliases": list(st.aliases)} if st.aliases else {}),
             **({"merge_from": st.merge_from, "merge_label": st.merge_label, "merge_gating": st.merge_gating}
                if st.merge_from else {})}
 
@@ -251,6 +252,9 @@ def _apply(root, args, stdin, stdout) -> int:
             import threading
             ra.stop_event = threading.Event()
             ra.stop_event.set()                    # another root's stop: store and hold the rest here
+        from urllib.parse import unquote
+        ra.remember_as({unquote(a): unquote(k) for word in control if word.startswith("as=")
+                        for a, _, k in [word[3:].partition("=")]})
         result = ra.commit(others_changed="others" in control)
         _emit(stdout, {"event": "result", "result": result, "first_time": ra.first_time})
     return 0

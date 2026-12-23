@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from mmw.core.repo_merge import PROOF_SAID
+from mmw.site.db import ALIAS
 
 
 @dataclass(frozen=True)
@@ -46,12 +47,14 @@ def _plan(db, older: str, newer: str) -> SiteMergePlan:
     tracks = {t.name: next(iter(rebase_files({t.name: ""}, old_base, new_base))) if t.name else ""
               for t in o_tracks}
     idents = lambda ts: {p.ident for t in ts for p in db.points(t.id, stubs=True)}  # noqa: E731
-    names = lambda ts: {t.codename or t.suite for t in ts if t.codename or t.suite}  # noqa: E731
+    # A suite's name says something only within one archive: Ubuntu and Docker both have a noble.
+    alike = any((a.codename or a.suite) == (b.codename or b.suite) and not (a.origin and b.origin and a.origin != b.origin)
+                for a in o_tracks if a.codename or a.suite for b in n_tracks)
     if repository_identity(older) == repository_identity(newer):
         proof = "identity"
     elif same_release_identity(idents(o_tracks), idents(n_tracks)):
         proof = "release"
-    elif names(o_tracks) & names(n_tracks):
+    elif alike:
         proof = "fields"
     else:
         proof = None
@@ -257,6 +260,8 @@ def _carry_history(db, result, o, n, store):
             if status.startswith("kept:"):
                 raise ValueError(f"{status.split(':', 1)[1]} differs between {o.label} and {n.label} inside one "
                                  "Release — the store or one of them is damaged; mmw site verify")
+            if point.bundle:
+                db.note_bundle(pid, point.bundle, commit=False)
             _carry_marks(db, point, db.point(pid), old_base, new_base, joined=status != "new")
             if status == "new":
                 result.moved += 1
@@ -267,13 +272,21 @@ def _carry_history(db, result, o, n, store):
         # Preserve retirement and pins together with the points they name.
         networks = db.track_networks(t.id)
         if p.tracks[t.name] not in had:
-            db.restore_track_presence(tid, networks, t.gone, commit=False)
+            db.restore_track_presence(tid, networks, t.gone, listed=db.track_listed(t.id), commit=False)
         elif networks:
             have = db.track_networks(tid)
-            db.restore_track_presence(tid, {**networks, **have}, db.track(tid).gone, commit=False)
+            db.restore_track_presence(tid, {**networks, **have}, db.track(tid).gone,
+                                      listed={**db.track_listed(t.id), **db.track_listed(tid)}, commit=False)
             db._update_track_retirement(p.newer)
         if t.pinned in mapped and db.track(tid).pinned is None:
             db.set_pin(tid, mapped[t.pinned], commit=False)
+        there_brought = db.newest_brought(tid)
+        for network, ident in db.newest_brought(t.id).items():
+            if network not in there_brought:
+                db.set_meta(f"brought:{tid}:{network}", ident, commit=False)
+    # Its networks' next bundles still name it by its own address.
+    for key in (p.older, *o.aliases):
+        db.set_meta(f"{ALIAS}{key}", p.newer, commit=False)
 
 
 def merge_site_repositories(home: Path, older: str, newer: str, *, dry_run: bool = False,
@@ -286,7 +299,7 @@ def merge_site_repositories(home: Path, older: str, newer: str, *, dry_run: bool
         return result
     if p.proof is None:
         raise ValueError(f"nothing shows they are one repository ({p.older}, {p.newer}): no identical Release, "
-                         "no suite in common — merging them would mix two archives' histories")
+                         "no suite of one Origin in common — merging them would mix two archives' histories")
     if p.proof == "fields" and not confirmed:
         raise PermissionError(f"{p.older} and {p.newer}: {PROOF_SAID['fields']}")
     if dry_run:

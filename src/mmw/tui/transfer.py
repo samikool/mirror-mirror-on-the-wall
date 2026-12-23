@@ -301,13 +301,16 @@ class TransferView(Vertical):
                 text += f" (+ {linked_meta + skipped_meta:,} metadata files)"
             if getattr(r, "pruned", 0):
                 text += f", {r.pruned:,} pruned"
-        warnings = [*(getattr(r, "dist_upgrade_warnings", None) or []),
-                    *(getattr(r, "warnings", None) or [])]
-        if warnings:
-            text += f", {len(warnings)} warning(s)"
+        if self.warnings:
+            text += f", {len(self.warnings)} warning(s)"
         if self.incomplete_allowed:
             text += ", incomplete content allowed"
         return text
+
+    @property
+    def warnings(self) -> list[str]:
+        r = self._result
+        return [*(getattr(r, "dist_upgrade_warnings", None) or []), *(getattr(r, "warnings", None) or [])]
 
     def summary(self) -> str:
         """The outcome in one line — the section's status and its toast, so
@@ -342,9 +345,7 @@ class TransferView(Vertical):
         outcome = self.outcome
         if outcome == "error":
             return "error"
-        if outcome == "ok" and not self.error_count and not self.incomplete_allowed and not (
-                getattr(self._result, "dist_upgrade_warnings", None)
-                or getattr(self._result, "warnings", None)):
+        if outcome == "ok" and not self.error_count and not self.incomplete_allowed and not self.warnings:
             return "information"
         return "warning"
 
@@ -865,7 +866,8 @@ class TransferView(Vertical):
             "note": f"  [b $mmw-warn]⚠ Not {self.VERB_PAST.lower()}[/]  {name}",
             "ok": (f"  [b $mmw-warn]⚠ {self.VERB_PAST} with {self.error_count} error(s)[/]  "
                    f"{name}" if self.error_count else
-                   f"  [b $mmw-ok]✓ {self.VERB_PAST}[/]  {name}"),
+                   f"  [b $mmw-warn]⚠ {self.VERB_PAST}, with {len(self.warnings)} warning(s)[/]  {name}"
+                   if self.warnings else f"  [b $mmw-ok]✓ {self.VERB_PAST}[/]  {name}"),
         }[outcome]
         self.query_one(f"#{p}-title-bar", Static).update(title)
         # A bar that never learned its total animates on its own, ticker or
@@ -877,5 +879,7 @@ class TransferView(Vertical):
         if outcome == "error":
             self.query_one(f"#{p}-log", ThemedLog).write(
                 f"  [$mmw-error]✗ {escape(self._error_msg)}[/]")
+        for warning in self.warnings:               # counted in the status; what they are, here, for good
+            self.query_one(f"#{p}-log", ThemedLog).write(f"  [$mmw-warn]⚠ {escape(warning)}[/]")
         self.post_message(self.Completed(self))
         _job_ended(self.app)                  # after the done line: the sidebar is never in its way

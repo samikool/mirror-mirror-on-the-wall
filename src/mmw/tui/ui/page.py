@@ -22,7 +22,7 @@ from mmw.tui.ui.widgets import Button
 # 18-column sidebar leaves forms too little room for label + control.
 NARROW_WIDTH = 100
 
-_STATUS_KINDS = ("info", "ok", "error")
+_STATUS_KINDS = ("info", "ok", "warning", "error")
 
 
 class Page(LiveHitTest, Screen):

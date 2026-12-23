@@ -132,6 +132,17 @@ def iter_root_export_plan(home: Path, target: str, *, repos: list[str] | None, m
         yield {"end": {"repos": n}}
 
 
+def _found_signature(db: SiteDB, point) -> dict:
+    """What a mark on `point` says of its signature, as a bundle carries it:
+    the next far side is told too."""
+    from mmw.core.signatures import SENT, is_bad, problem
+    from mmw.site.adopt import unverified_key
+    mark = (db.get_meta(unverified_key(point)) or "").removesuffix(SENT)
+    if not (is_bad(mark) or mark.startswith("not checked")):       # "1": adopted here with no key
+        return {}
+    return {"signature": mark, "problems": [problem(mark)]}
+
+
 def _repo_part(db: SiteDB, rx: RepoExport, foreign: dict, network: dict[str, str]) -> dict:
     keys = {p: c for p, c in network.items() if p.startswith(f"keys/{rx.label}/")} if rx.points else {}
     # Every row's size, sent this time or before: the other side plans its
@@ -139,7 +150,7 @@ def _repo_part(db: SiteDB, rx: RepoExport, foreign: dict, network: dict[str, str
     sizes = db.blob_sizes({c for _t, _p, files in rx.points for c in files.values()} | set(keys.values()))
     return {"repo": {"key": rx.key, "label": rx.label, "bases": rx.bases, "skipped": rx.skipped,
                      "points": [{"track": t.name, "ident": p.ident, "date": p.date, "stamp": p.stamp,
-                                 "snap_label": p.snap_label,
+                                 "snap_label": p.snap_label, **_found_signature(db, p),
                                  "fields": {k: v for k, v in (("Suite", t.suite), ("Codename", t.codename)) if v},
                                  "files": files} for t, p, files in rx.points],
                      "extra_mirrors": foreign.get(rx.key, []) if rx.points else [],

@@ -114,8 +114,9 @@ class AdoptedPage(Page):
     def compose_body(self) -> ComposeResult:
         t = DataTable(cursor_type="row", zebra_stripes=True, id="adopted-table")
         t.add_columns("Tree", "Adopted", "Removing it frees")
-        for _root, o in self._rows:
-            t.add_row(str(o.path), f"{o.stamp[:4]}-{o.stamp[4:6]}-{o.stamp[6:8]}",
+        from mmw.commands.site import where_adopted
+        for root, o in self._rows:
+            t.add_row(where_adopted(root, o), f"{o.stamp[:4]}-{o.stamp[4:6]}-{o.stamp[6:8]}",
                       f"{o.files:,} files · {fmt_size(o.frees)}" if o.present else "gone already")
         yield t
         yield Static("Nothing adopted from elsewhere." if not self._rows else

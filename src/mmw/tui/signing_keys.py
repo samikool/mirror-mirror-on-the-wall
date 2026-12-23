@@ -52,7 +52,8 @@ class SigningKeysPage(Page):
 
     async def _reload(self) -> None:
         try:
-            self._key_rows = await asyncio.to_thread(self._keyring().list)
+            self._key_rows, weak = await asyncio.to_thread(
+                lambda: (self._keyring().list(), self._keyring().weaknesses()))
         except SigningError as e:
             self.set_status(str(e), "error")
             return
@@ -62,7 +63,8 @@ class SigningKeysPage(Page):
             users = self._users(k.name)
             await listing.append(ListItem(Label(
                 f"{escape(k.name)}  [dim]{k.fingerprint}  {k.created}[/]"
-                + (f"  signs {escape(', '.join(users))}" if users else ""))))
+                + (f"  signs {escape(', '.join(users))}" if users else "")
+                + "".join(f"\n  [$mmw-warn]⚠ {escape(why)}[/]" for why in weak.get(k.name, ())))))
         if not self._key_rows:
             self.set_status("No signing keys yet — type a name and Generate.")
 
@@ -101,11 +103,15 @@ class SigningKeysPage(Page):
         try:
             text = await asyncio.to_thread(disk_io.ops.read_text, Path(picked))
             key = await asyncio.to_thread(self._keyring().import_armored, text, name)
+            weak = (await asyncio.to_thread(self._keyring().weaknesses)).get(key.name)
         except (OSError, UnicodeDecodeError, SigningError) as e:
             self.set_status(str(e), "error")
             return
         await self._reload()
-        self.set_status(f"Imported {key.name}.", "ok")
+        if weak:
+            self.set_status(f"Imported {key.name}, but {'; '.join(weak)}.", "warning")
+        else:
+            self.set_status(f"Imported {key.name}.", "ok")
 
     @on(Button.Pressed, "#btn-key-export")
     def _export(self) -> None:

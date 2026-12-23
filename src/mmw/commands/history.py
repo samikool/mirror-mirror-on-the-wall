@@ -10,7 +10,7 @@ class HistoryRow:
     """One point, as both sides' history tables and `mmw history` show it.
 
     `marks` ⊆ {current, published:ROOT, sent:NETWORK, unsent:NETWORK, drops,
-    labelled, inconsistent, unverified}. `size`: the point's distinct files; `frees`:
+    labelled, inconsistent, unverified, unchecked}. `size`: the point's distinct files; `frees`:
     what deleting it alone frees (0 for a stub)."""
     repo: str
     suite: str
@@ -67,8 +67,9 @@ def carried_by(cfg) -> dict[str, set[str]]:
 
 def prepare(cfg, *, network=None, repos=None, since=None):
     from mmw.core.points import prepare_history, resolve_when, retention_plan, unsent_points
-    from mmw.core.repository_points import current_repository_points, selected_point_files, wire_draft
-    from mmw.site.tracks import content_ident, suite_names
+    from mmw.core.repository_points import current_repository_points, selected_point_files, slice_ident, wire_draft
+    from mmw.core.signatures import is_bad
+    from mmw.site.tracks import suite_names
     from mmw.core.resolve import available_mirrors, network_mirrors
     from mmw.core.repos import repository_key, repository_label, resolve_repo_refs
     prepare_history(cfg.settings.mirror_dir)
@@ -113,7 +114,7 @@ def prepare(cfg, *, network=None, repos=None, since=None):
                     files = selected_point_files(pool, point.id, mine)
                     if not files:
                         continue
-                    identity = (point.track, content_ident(files))
+                    identity = (point.track, slice_ident(pool, point.id, files, units=mine))
                     if identity in seen:
                         continue
                     seen.add(identity)
@@ -143,7 +144,7 @@ def prepare(cfg, *, network=None, repos=None, since=None):
                 if not _consistent(pool, point, track):
                     marks.append('inconsistent')
                 if point.id in unverified:
-                    marks.append('unverified')
+                    marks.append('unverified' if is_bad(unverified[point.id]) else 'unchecked')
                 suite, alias = suite_names(track.name, track.suite, track.codename)
                 rows.append(HistoryRow(repo, suite, date, point.ident,
                                        point.held, sizes.get(point.id, 0),
@@ -170,6 +171,7 @@ def mark_text(mark: str, row: HistoryRow | None = None, *, short: bool = False) 
             'drops': 'pruned next' + (f' (frees {fmt_size(row.frees)})' if row and row.frees else ''),
             'labelled': f'labelled {row.label}' if row and row.label else 'labelled',
             'unverified': "signature doesn't verify" + ('' if short else ' — see mmw verify --points'),
+            'unchecked': 'signature not checked' + ('' if short else ' — see mmw verify --points'),
             'inconsistent': 'inconsistent — see mmw verify --points'}.get(kind, mark)
 
 

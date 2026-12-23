@@ -393,9 +393,16 @@ class LocalRoot:
         from mmw.site.adopt import network_keys
         return network_keys(self.home)
 
-    def recheck_signatures(self, keyring):
-        from mmw.site.adopt import recheck_signatures
-        return recheck_signatures(self.home, keyring)
+    def check_signatures(self, key: bytes | None = None) -> list[tuple[str, str, str]] | None:
+        """`adopt.recheck_signatures` with upstream's public `key`, else the
+        keys this root serves. None: there is no key to check with."""
+        import tempfile
+        from mmw.site.adopt import keyring_from, recheck_signatures
+        keys = [key] if key is not None else self.network_keys()
+        if not keys:
+            return None
+        with tempfile.TemporaryDirectory() as tmp:
+            return recheck_signatures(self.home, keyring_from(keys, Path(tmp) / "k.gpg"))
 
     def originals(self):
         from mmw.site.adopt import originals

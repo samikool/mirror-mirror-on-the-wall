@@ -380,6 +380,8 @@ class PypiProvider(BaseProvider):
             ctx.sink.finalize_group("files.pythonhosted.org", set(), set(), set())
         if ctx.stop_event is not None and ctx.stop_event.is_set():
             return results, set(pypub.HOSTS)
+        if ctx.said is not None:
+            ctx.said.update({f"{path}#yanked": str(rec.yanked) for path, rec in recs.items() if rec.yanked})
         if ctx.files_only:
             return results, {"files.pythonhosted.org"}
         files = self._pages(rows, recs)

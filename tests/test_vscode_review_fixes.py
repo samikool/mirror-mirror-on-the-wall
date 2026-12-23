@@ -222,7 +222,7 @@ def test_universal_builds_are_fetched_by_one_unit_only(up):
     releases = []
     for u in units:
         pkgs, meta = vs.fetch_all(u, up.client())
-        releases += [m for m in meta if m.is_release]
+        releases += [m for m in meta if m.repo_path.endswith("extensions/marketplace.json")]
         for p in pkgs:
             assert p.repo_path not in seen, (p.repo_path, seen.get(p.repo_path), u.name)
             seen[p.repo_path] = u.name

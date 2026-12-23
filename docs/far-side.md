@@ -410,7 +410,9 @@ Found 3 trees of Debian bookworm:
 - Each Release's signature is checked with the keys this mirror serves, or
   `--key FILE`. With neither, the trees are adopted anyway and their points
   say "signature not checked" in `mmw site status`; a bad signature is
-  adopted too, and says "signature bad".
+  adopted too, and says "signature bad". So does a point whose signature the
+  connected side found bad: the apply that brings it says so, and
+  `mmw site verify --points` lists it.
 - Every file is checked against its Release and indexes, and the tree is
   adopted as it is: adopt warns, it doesn't refuse. A mirror apt serves
   happily often holds files apt never reads that don't match (a stale
@@ -432,10 +434,12 @@ Found 3 trees of Debian bookworm:
   updates them while adopting.
 - `mmw site adopted` lists the trees adopted from and what removing each
   frees (only files nothing else holds); `mmw site adopted --remove PATH
-  --yes` deletes one — what was adopted from it stays served.
+  --yes` deletes one — what was adopted from it stays served. Trees adopted
+  into a root over ssh are listed as `HOST:/PATH` and removed there.
 - Adopted without a key? Once you have it: `mmw site check-signatures
   --key FILE` — each point that verifies stops saying "signature not
-  checked".
+  checked". Roots over ssh are checked on their host (the key goes along);
+  that host needs this mmw or a newer one.
 - In the TUI: Mirror → **Adopt…** (`A`) — Look shows what was found and
   checked, Adopt does it.
 - Trees on another machine: `mmw site adopt lnxp005:/srv/www …` (or a
@@ -588,7 +592,9 @@ machine yet it offers to load the mirror's existing one (its `.crt` and
   days, or *expired 2026-12-01* — both with *re-sign: mmw site certs*; *off*
   when there is no certificate (plain HTTP only); or *certificate
   unreadable: …* with why.
-- Changing CA re-signs every root on the next `mmw site certs`. A key an
+- Changing CA re-signs every root on the next `mmw site certs`, also when the
+  new CA has the old one's name; until then `mmw site roots` and Serving say
+  that a root's certificate is from another CA. A key an
   older bundle carried over (made on the connected side) is replaced once
   with one made here.
 

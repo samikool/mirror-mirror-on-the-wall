@@ -379,6 +379,7 @@ class RootApply:
         # Check everything before writing anything: each repository's new
         # version is complete (or refused alone), and so are the network files.
         planned: dict[str, dict] = {}
+        signatures = self._signatures = {}      # (repository, track, ident) → what the sending side found wrong
         for repo, pmeta in sorted((header.points or {}).items() if header.format == 3 else ()):
             mine = by_repo.get(repo, [])
             point_files: list[dict] = [{} for _ in pmeta["points"]]
@@ -391,6 +392,7 @@ class RootApply:
                 drafts.append((PointDraft(pt["track"], pt["ident"], pt["date"], pt.get("fields") or {},
                                           point_files[i]),
                                pt["stamp"], pt.get("snap_label")))
+                signatures[repo, pt["track"], pt["ident"]] = pt.get("signature")
             # Its rows no point holds (a deployed repository's keys/LABEL/):
             # files no Release claims, as their own content point.
             loose = {p: c for p, c in mine if not held_by.get((p, c))}
@@ -486,6 +488,10 @@ class RootApply:
                 result.lines.extend(f"  {line}" for line in checked)
             recorded[repo] = outcomes
             label = meta["label"]
+            for (d, *_rest), o in zip(plan.get("points", ()), outcomes):
+                said = _mark_signature(db, o, self._signatures.get((repo, d.track, d.ident)))
+                if said:
+                    result.lines.append(f"  ! {label}  {o.suite or 'files'} {_day(o.date)}: {said}")
             for o in outcomes:
                 if o.point is not None and o.status != "conflict":
                     db.note_brought(o.point, header.network)
@@ -1495,6 +1501,24 @@ def _repo_meta(header) -> dict[str, dict]:
     return header.repos or {}
 
 
+def _mark_signature(db, outcome, verdict: str | None) -> str | None:
+    """Mark a point a bundle brought as the sending side found its signature
+    (`signatures.problem`), and the line to say. A mark an earlier bundle
+    left goes once one says nothing of it; what was found here stays."""
+    from mmw.core.signatures import SENT, is_bad, problem
+    from mmw.site.adopt import unverified_key
+    point = db.point(outcome.point) if outcome.point is not None and outcome.status != "conflict" else None
+    if point is None:
+        return None
+    key = unverified_key(point)
+    if verdict:
+        db.set_meta(key, verdict + SENT)
+        return problem(verdict) + ("; apt clients may refuse it" if is_bad(verdict) else "")
+    if (db.get_meta(key) or "").endswith(SENT):
+        db.delete_meta(key)
+    return None
+
+
 def changes_said(meta: dict) -> list[str]:
     """'jammy: brings 37 upgrades, 3 new packages' per suite, from what the
     connected side counted (a bundle's `changes`). An older bundle, or a
@@ -1530,6 +1554,8 @@ def _check_points(header) -> None:
                     and isinstance(pt.get("fields") or {}, dict)):
                 raise ApplyError(2, f"bundle is malformed: a point of {meta['label']!r} lacks its suite, "
                                     "identity or date")
+            if not isinstance(pt.get("signature") or "", str):
+                raise ApplyError(2, "bundle is malformed: a point's signature isn't what was found of it")
 
 
 def _points_rows(path) -> list:

@@ -153,6 +153,10 @@ class PublishContext:
     as_of: Any = None
     # Only the repository's own files: a slice skips generated pages.
     files_only: bool = False
+    # A slice's `files_only` publish puts here what its pages say of a file
+    # that the file doesn't (PyPI: that it was yanked), as {name: value}: two
+    # points that differ only in that are two (`repository_points.slice_ident`).
+    said: dict | None = None
 
     def today(self):
         from datetime import date

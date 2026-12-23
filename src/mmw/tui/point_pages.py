@@ -25,11 +25,13 @@ class PublishPickPage(Page):
     Dismisses with a `PublishChoice`, or None."""
 
     def __init__(self, net: config.NetworkConfig, status: SnapshotStatus, available_dates=(),
-                 when: str | None = None):
-        """`when`: As of this date, filled in (a history row's Publish as of this)."""
+                 when: str | None = None, warnings=()):
+        """`when`: As of this date, filled in (a history row's Publish as of this).
+        `warnings`: what is wrong with the points a publish now would lay out."""
         super().__init__()
         self.TITLE = f"Publish {net.name}"
         self._when = when
+        self._warnings = list(warnings)
         self._net = net
         self._status = status
         self._available_dates = available_dates
@@ -57,6 +59,8 @@ class PublishPickPage(Page):
                         hint="Ignore the record of the last publish (--recheck) — slow; for a "
                              "tree edited by hand."),
             id="pick-form")
+        if self._warnings:
+            yield Label("\n".join(f"[$mmw-warn]⚠ {escape(w)}[/]" for w in self._warnings), id="pick-warnings")
         serving = self._status.serving
         if serving is not None:
             yield Label(f"[dim]The root serves {escape(self._status.name(serving))} now.[/]",

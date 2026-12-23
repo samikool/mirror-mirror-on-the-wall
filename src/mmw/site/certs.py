@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
@@ -152,6 +153,16 @@ def sign_set(mset, *, password: bytes | None, days: int = 730, force: bool = Fal
     return out
 
 
+def _issued_by(leaf, ca_cert) -> bool:
+    """Whether this very CA signed `leaf`: its key, not only its name (every
+    CA mmw makes for a network has the same one)."""
+    try:
+        leaf.verify_directly_issued_by(ca_cert)
+        return True
+    except (ValueError, TypeError, InvalidSignature):
+        return False
+
+
 def _good(tls: Path, hosts: list[str], ca_cert) -> bool:
     """The certificate there still fits, covers `hosts`, isn't about to
     expire — and is the site CA's."""
@@ -162,7 +173,7 @@ def _good(tls: Path, hosts: list[str], ca_cert) -> bool:
         leaf = x509.load_pem_x509_certificates(disk_io.ops.read_bytes(tls / "mirror.crt"))[0]
     except (ValueError, OSError):
         return False                                   # unreadable: sign a good one
-    return leaf.issuer == ca_cert.subject
+    return _issued_by(leaf, ca_cert)
 
 
 def _sign_root(r, ca_cert, s, password, days, force) -> "RootCertResult":
@@ -299,7 +310,12 @@ def tls_notes(home: Path) -> list[str]:
     s = load_site(home)
     roots = [r for r in s.roots if disk_io.ops.is_dir(Path(r.path) / ".mmw" / "store")]
     signed = {r.name for r in roots if disk_io.ops.exists(Path(r.path) / ".mmw" / "tls" / "mirror.crt")}
-    in_use = bool(signed) or _ca_paths(s) is not None
+    paths = _ca_paths(s)
+    in_use = bool(signed) or paths is not None
+    try:
+        ca_cert = x509.load_pem_x509_certificate(disk_io.ops.read_bytes(paths[0])) if paths is not None else None
+    except (ValueError, OSError):
+        ca_cert = None                                 # not mounted here now: nothing to compare with
     notes = []
     for r in roots:
         root = Path(r.path)
@@ -310,6 +326,10 @@ def tls_notes(home: Path) -> list[str]:
                 if in_use and hosts:
                     notes.append(f"{r.name}: no certificate yet for {len(hosts)} hostname(s) — mmw site certs")
                 continue
+            leaf = x509.load_pem_x509_certificates(disk_io.ops.read_bytes(tls / "mirror.crt"))[0]
+            if ca_cert is not None and not _issued_by(leaf, ca_cert):
+                notes.append(f"{r.name}: its certificate is from another CA than the one loaded here "
+                             f"({paths[0]}) — clients that trust only that one refuse it: mmw site certs")
             for problem in check_cert(tls, hosts):
                 notes.append(f"{r.name}: {problem.replace('re-sign', 'mmw site certs')}")
             notes.extend(f"{r.name}: {n}" for n in https_state(str(root)) if "re-sign:" not in n)

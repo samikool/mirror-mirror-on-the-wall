@@ -440,10 +440,10 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
     net_repo = f"network:{network.name}"
 
     with Pool(mirror_dir, read_only=True) as pool:
-        from mmw.core.repository_points import files_for_settings
-        from mmw.site.tracks import content_ident
+        from mmw.core.repository_points import files_for_settings, slice_ident
         sent_points = {p for p in pool.sent_point_ids(network.name)
-                       if pool.sent_slice(network.name, p) in (None, content_ident(files_for_settings(pool, p, settings)))}
+                       if pool.sent_slice(network.name, p) in
+                       (None, slice_ident(pool, p, files_for_settings(pool, p, settings), settings))}
         tracks = {t.id: t for t in pool.network_tracks(network.name)}
         from mmw.core.transfer_ranges import point_date, select_range
         current, listing, known = select_range(
@@ -530,6 +530,7 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
                 from mmw.core.points import _reader
                 problems = check_suite(files[pid], t.name, _reader(pool, files[pid])) if t.name != 'network' else []
                 if pid in unverified:
+                    entries[-1]["signature"] = unverified[pid]       # the far side marks its point with it
                     problems = [*problems, problem(unverified[pid])]
                     result.warnings.append(f"{label} {t.suite or t.name.rsplit('/', 1)[-1]} {day(wire.date)}: "
                                            f"{problem(unverified[pid])}")
@@ -634,7 +635,7 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
     with Pool(mirror_dir) as pool:
         listed = {pid for ids in listing.values() for pid in ids} | set(current.get(net_repo, []))
         pool.record_sent(network.name, listed, sink.sent_checksums | (baseline or set()), stamp,
-                         slices={pid: content_ident(f) for pid, f in slices.items()},
+                         slices={pid: slice_ident(pool, pid, f, settings) for pid, f in slices.items()},
                          targets={known[pid].track: (repo, point_date(pool, known[pid], settings))
                                   for repo in listing for pid in current[repo]})
         pool.set_listed_tracks(network.name, {**listed_tracks, **{r: set() for r in left}})

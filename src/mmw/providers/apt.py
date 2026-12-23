@@ -358,20 +358,13 @@ class AptFlatProvider(_AptCommon):
         from one snapshot; a repository with no Release is unchanged.
         """
         base = mirror_config.fetch_url().rstrip("/")
-        files: list[MetadataFile] = []
+        from mmw.core.release_snapshots import read_release_files
+        files = read_release_files(client, base, "", required=False)
         listed: dict[str, str] = {}
-        for name in ("InRelease", "Release", "Release.gpg"):
-            try:
-                resp = client.get(f"{base}/{name}")
-            except Exception:
-                continue
-            if resp.status_code != 200:
-                continue
-            files.append(MetadataFile(url=f"{base}/{name}", repo_path=name,
-                                      content=resp.content, is_release=True))
-            if name != "Release.gpg" and not listed:
+        for mf in files:
+            if mf.repo_path != "Release.gpg" and not listed:
                 listed = {path: cs for cs, path, _ in _parse_release_files(
-                    resp.content.decode("utf-8", errors="replace"))}
+                    mf.content.decode("utf-8", errors="replace"))}
         for suffix in (".xz", ".gz", ""):
             name = f"Packages{suffix}"
             present = name in listed      # a Release naming it is as good as a HEAD

@@ -137,5 +137,7 @@ def dry_run_network(
         result.totals = network_totals(selected_names, pool, published)
         from mmw.providers import preview_all
         preview_all(network, cfg, pool, mirror_dir, result)
+    from mmw.core.points import network_signature_notes
+    result.warnings += network_signature_notes(network, cfg, mirror_dir)
 
     return result

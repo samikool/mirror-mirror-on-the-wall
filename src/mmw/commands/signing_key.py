@@ -44,6 +44,8 @@ def import_(cfg_dir: Path, name: str, file: Path | None, keyring=None) -> int:
         text = sys.stdin.read() if file is None or str(file) == "-" else disk_io.ops.read_text(file)
         key = kr.import_armored(text, name)
         typer.echo(f"imported {key.name}: {key.fingerprint}")
+        for why in kr.weaknesses().get(key.name, ()):
+            eprint(f"  ⚠ {key.name}: {why}")
     return _run(cfg_dir, act, keyring)
 
 
@@ -62,10 +64,13 @@ def list_(cfg_dir: Path, keyring=None) -> int:
         keys = kr.list()
         if not keys:
             typer.echo("No signing keys. Make one with `mmw signing-key generate NAME`.")
+        weak = kr.weaknesses() if keys else {}
         for k in keys:
             users = [s.name for s in cfg.sources if getattr(s, "key", None) == k.name] if cfg else []
             typer.echo(f"{k.name}  {k.fingerprint}  {k.created}"
                        + (f"  signs {', '.join(users)}" if users else ""))
+            for why in weak.get(k.name, ()):
+                typer.echo(f"  ⚠ {why}")
     return _run(cfg_dir, act, keyring)
 
 

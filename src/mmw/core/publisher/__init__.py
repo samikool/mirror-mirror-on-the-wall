@@ -130,6 +130,8 @@ def publish_network(
                          progress=progress, stop_event=stop_event,
                          mirror_start_callback=mirror_start_callback,
                          **({'repository_files': projection, 'point_views': views} if projection else {}))
+            from mmw.core.points import signature_notes
+            result.warnings += [n.text for n in signature_notes(pool, cfg, selected_ids)]
             if not (stop_event and stop_event.is_set()):
                 _render_derived(network.root, progress, stop_event)
                 prepare_tree(network.root, network, cfg)
@@ -378,7 +380,7 @@ def publish_as_of(
     """Lay `network` out at `root` as it was recorded at or before `when` (a
     date or stamp): each repository's points then, that day's settings.
     `moment`: `read_publish_moment`'s answer, if already read. **Blocking.**"""
-    from mmw.core.points import AS_OF, resolve_when, seeded_note
+    from mmw.core.points import AS_OF, resolve_when, seeded_note, signature_notes
 
     stamp = resolve_when(when)
     result = NetworkPublishResult(network_name=network.name, dry_run=False)
@@ -392,6 +394,7 @@ def publish_as_of(
     with Pool(mirror_dir, read_only=True) as pool:
         if note := seeded_note(pool, network.name, stamp):
             result.warnings.append(note)
+        result.warnings += [n.text for n in signature_notes(pool, cfg, getattr(moment, "point_ids", ()))]
     rows, settings = moment
     warm_for_publish(mirror_dir, progress, stop_event)
     if stop_event and stop_event.is_set():

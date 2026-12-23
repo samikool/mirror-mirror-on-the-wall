@@ -433,11 +433,10 @@ class MirrorSection(SiteSection):
             AdoptRun(root, c), lambda _: self.reload()))
 
     def action_adopted(self) -> None:
-        roots = [r for r in (self.app.mset.roots if self.app.mset else []) if r.is_local]
-        if not roots:
-            self.set_status("Adopted trees are listed where the files are: mmw site adopted there.", "warning")
+        if self.app.mset is None:
+            self.set_status(self.NO_MIRROR, "error")
             return
-        self._adopted_read(roots)
+        self._adopted_read(list(self.app.mset.roots))
 
     @work(thread=True, exclusive=True, group="site-adopted", exit_on_error=False)
     def _adopted_read(self, roots) -> None:
@@ -454,17 +453,18 @@ class MirrorSection(SiteSection):
             return
         from mmw.tui.ui.dialog import ConfirmDialog
         root, o = picked
-        every = [Path(r.info.path) for r in self.app.mset.roots if r.is_local]
+        from mmw.commands.site import roots_beside, where_adopted
+        every, where = roots_beside(root, self.app.mset.roots), where_adopted(root, o)
         refused = (f"\nNot adopted from it (refused): {', '.join(o.refused)} — removing it loses those files."
                    if o.refused else "")
         self.app.push_screen(
-            ConfirmDialog(f"Remove {o.path}?", f"It frees {fmt_size(o.frees)}; what was adopted from it stays "
+            ConfirmDialog(f"Remove {where}?", f"It frees {fmt_size(o.frees)}; what was adopted from it stays "
                                                f"served.{refused}", confirm_label="Remove", confirm_variant="error"),
             lambda ok: ok and self._run_action(
-                f"Removing {o.path}", [(str(o.path), str(o.path))],
-                lambda progress: (progress("phase", text=f"removing {o.path}"),
+                f"Removing {where}", [(where, where)],
+                lambda progress: (progress("phase", text=f"removing {where}"),
                                   root.remove_original(o.path, every))[1],
-                lambda freed: f"removed {o.path} — {fmt_size(freed)} freed"))
+                lambda freed: f"removed {where} — {fmt_size(freed)} freed"))
 
     def action_move(self) -> None:
         """Move a repository to another root: which one, then where — once
@@ -613,11 +613,10 @@ class MirrorSection(SiteSection):
                 lambda fixed: f"repaired {fixed} file(s)"))
 
     def action_check_signatures(self) -> None:
-        roots = [r for r in (self.app.mset.roots if self.app.mset else []) if r.is_local]
-        if not roots:
-            self.set_status("Checking signatures runs where the files are: mmw site check-signatures there.",
-                            "warning")
+        if self.app.mset is None:
+            self.set_status(self.NO_MIRROR, "error")
             return
+        roots = list(self.app.mset.roots)
         from mmw.tui.site.settings_flow import CheckSignaturesPage
         self.app.push_screen(CheckSignaturesPage(), lambda key: key is not None and self._run_action(
             "Checking signatures", [(r.info.name, r.info.name) for r in roots],

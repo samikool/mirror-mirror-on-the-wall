@@ -128,9 +128,9 @@ def partial_sync_note(pool, repo, current, recorded, now) -> str:
 
 def _check_signatures(pool, cfg, repo, units, recorded, mirror_dir, say) -> None:
     """Who signed each suite just recorded, by the source's key or the
-    distributions'. One that doesn't verify is said and marked: it is mirrored
-    all the same. Points marked before are checked again, so the right key
-    clears them."""
+    distributions'. One that doesn't verify, or couldn't be checked with the
+    key it has, is said and marked: it is mirrored all the same. Points marked
+    before are checked again, so the right key clears them."""
     from mmw.core import signatures
     from mmw.core.config import normalize_url
     from mmw.core.repos import repository_label
@@ -155,6 +155,8 @@ def _check_signatures(pool, cfg, repo, units, recorded, mirror_dir, say) -> None
         bad = signatures.is_bad(verdict)
         if bad or verdict == signatures.VERIFIED:
             pool.set_point_signature(pid, verdict if bad else None)
+        elif pid in new or marked.get(pid, "").startswith("not checked"):   # never over an earlier answer
+            pool.set_point_signature(pid, verdict if signatures.is_missed(verdict) else None)
         what = f"{repository_label(repo, cfg)} {track.suite or track.name.rsplit('/', 1)[-1]} {day(point.date)}"
         if bad and pid not in again:
             say(f"  ⚠ {what}: signature doesn't verify — {verdict.removeprefix('bad: ')}. Mirrored and marked; "
@@ -166,6 +168,51 @@ def _check_signatures(pool, cfg, repo, units, recorded, mirror_dir, say) -> None
                 say(f"  {what}: signature {verdict}{hint}")
             else:                                # a key is named, so someone counts on the check
                 say(f"  ⚠ {what}: signature {verdict}")
+
+
+@dataclass(frozen=True)
+class SignatureNote:
+    """A point whose upstream signature doesn't verify, or wasn't checked."""
+    repo: str
+    track: str
+    text: str
+
+
+def signature_notes(pool, cfg, point_ids) -> list[SignatureNote]:
+    """What publishing or syncing `point_ids` should say of their signatures:
+    one note per point marked (`Pool.point_signatures`), in `point_ids`' order."""
+    from mmw.core.repos import repository_label
+    from mmw.core.signatures import problem
+    from mmw.site.versionref import day
+    marked, out = pool.point_signatures(), []
+    ids = [pid for pid in dict.fromkeys(point_ids) if pid in marked]
+    points = pool.points_of(ids)
+    for pid in ids:
+        point, track = points.get(pid), pool.track_of_point(pid)
+        if point is None or track is None:
+            continue
+        suite = track.suite or track.name.rsplit("/", 1)[-1]
+        out.append(SignatureNote(track.repo, track.name,
+                                 f"{repository_label(track.repo, cfg)} {suite} {day(point.date)}: "
+                                 f"{problem(marked[pid])}"))
+    return sorted(out, key=lambda n: n.text)
+
+
+def network_signature_notes(network, cfg, mirror_dir) -> list[str]:
+    """`signature_notes` of what publishing `network` now would lay out."""
+    from mmw.core.pool import database_path
+    from mmw.core.repos import repository_key
+    from mmw.core.resolve import network_mirrors
+    from mmw.core.transfer_ranges import repository_targets
+    if not disk_io.ops.exists(database_path(Path(mirror_dir))):
+        return []
+    with Pool(mirror_dir, read_only=True) as pool:
+        if not pool.point_signatures():
+            return []
+        units = network_mirrors(network, cfg, mirror_dir)
+        suites = {f"{u.mirror_base}/dists/{u.suite}" if u.suite else u.mirror_base for u in units}
+        ids = [pid for repo in sorted({repository_key(u) for u in units}) for pid in repository_targets(pool, repo)]
+        return [n.text for n in signature_notes(pool, cfg, ids) if n.track in suites]
 
 
 def _without_older(pool, cfg, repo, recorded, say) -> list:
@@ -406,7 +453,7 @@ def record_network_points(network: NetworkConfig, cfg: Config, mirror_dir: Path,
     with shared_pool_lock(mirror_dir), Pool(mirror_dir) as pool, resolved_once(), checksums_once():
         from mmw.core.repository_points import (
             current_repository_points, selected_point_files, current_ref_projection, shared_files,
-            provider_scoped, provider_view, files_for_settings, wire_draft,
+            provider_scoped, provider_view, files_for_settings, slice_ident, wire_draft,
         )
         from mmw.core.repos import repository_key
         from mmw.core.resolve import network_mirrors
@@ -491,8 +538,10 @@ def record_network_points(network: NetworkConfig, cfg: Config, mirror_dir: Path,
                 if not files:
                     continue
                 point = pool.points_of([pid])[pid]
+                mine = slice_ident(pool, pid, files, settings)
                 unchanged = next((old.id for old in previous.values() if old.held and old.track == point.track
-                                  and files_for_settings(pool, old.id, settings) == files), None)
+                                  and files_for_settings(pool, old.id, settings) == files
+                                  and slice_ident(pool, old.id, files, settings) == mine), None)
                 if unchanged is not None and unchanged != pid:
                     del slices[pid]
                     slices[unchanged] = files
@@ -501,7 +550,7 @@ def record_network_points(network: NetworkConfig, cfg: Config, mirror_dir: Path,
                 wire = wire_draft(pool, pid, slices[pid], settings, stamp)
                 if pool.link_network_point(network.name, pid, stamp):
                     report.new.append(_say(repo, wire, cfg))
-                pool.set_network_slice(network.name, pid, content_ident(slices[pid]), date=wire.date)
+                pool.set_network_slice(network.name, pid, slice_ident(pool, pid, slices[pid], settings), date=wire.date)
             if sorted(recorded.get(repo) or []) != sorted(ids):
                 pool.record_recording(network.name, repo, stamp, ids)
         for repo, mine in sorted(repos_now.items()):

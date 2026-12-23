@@ -32,9 +32,11 @@ class SyncSection(Page):
     def compose_body(self) -> ComposeResult:
         yield Static(_IDLE, id="sync-idle", markup=False)
         yield Static("", id="sync-resolve", markup=False)
+        yield Static("", id="sync-warnings", markup=False)
 
     def on_mount(self):
         self.query_one("#sync-resolve").display = False
+        self.query_one("#sync-warnings").display = False
 
     def begin_resolution(self):
         self.resolution_errors = False
@@ -66,6 +68,7 @@ class SyncSection(Page):
         `past`: a past-point run (`commands.past_points.PastRun`)."""
         if self.view is not None:
             await self.view.remove()          # a finished session's cards
+        self.query_one("#sync-warnings").display = False
         if resolution_gen is not None and resolution_gen != self.app._resolve_gen:
             return
         self.view = SyncView(cfg, mirrors, dry_run, retry_failed=retry_failed, past=past)
@@ -89,6 +92,18 @@ class SyncSection(Page):
             summary += " Sources failed to resolve; sync is incomplete."
         failed = self.resolution_errors or getattr(event.view, "item_failures", 0)
         self.set_status(summary, "error" if failed else "info" if stopped else "ok")
+
+    @on(SyncView.PointsRecorded)
+    def _points_recorded(self, event: SyncView.PointsRecorded) -> None:
+        """Its warnings stay here, not only in a notice that goes."""
+        lines = event.view.warnings
+        if event.view is not self.view or not lines:
+            return
+        shown = self.query_one("#sync-warnings", Static)
+        shown.update("\n".join(f"⚠ {line}" for line in lines))
+        shown.display = True
+        if not (self.resolution_errors or event.view.item_failures):
+            self.set_status(f"{event.view.summary()} {len(lines)} warning(s), above.", "warning")
 
     @on(SyncView.PastRecorded)
     def _past_recorded(self, event: SyncView.PastRecorded) -> None:

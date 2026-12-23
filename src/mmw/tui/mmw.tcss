@@ -74,6 +74,7 @@ Page #page-status {
 }
 Page #page-status.-ok { color: $mmw-ok; }
 Page #page-status.-error { color: $mmw-error; }
+Page #page-status.-warning { color: $mmw-warn; }
 Page .muted { color: $text-muted; }
 
 /* ── Sidebar; a one-row tab strip below NARROW_WIDTH ────────────────── */
@@ -301,7 +302,7 @@ CertsPage .success-line, CertsPage .error-line { margin-bottom: 1; }
 CertsPage .host-entry { padding-left: 2; }
 
 /* ── Snapshots and the publish / bundle pickers ─────────────────────── */
-PublishPickPage #pick-note, BundlePickPage #pick-estimate {
+PublishPickPage #pick-note, PublishPickPage #pick-warnings, BundlePickPage #pick-estimate {
     width: 1fr;
     height: auto;
     margin-top: 1;
@@ -309,6 +310,7 @@ PublishPickPage #pick-note, BundlePickPage #pick-estimate {
 
 /* ── Sync ────────────────────────────────────────────────────────────── */
 SyncView { height: 1fr; }
+#sync-warnings { height: auto; max-height: 8; overflow-y: auto; color: $mmw-warn; }
 SyncView #cards { height: 1fr; }
 MirrorCard {
     height: auto;
@@ -331,6 +333,7 @@ MirrorCard .card-stats, MirrorCard .card-pkg, MirrorCard .card-inflight {
     text-overflow: ellipsis;
 }
 MirrorCard .card-pkg { color: $text-muted; text-style: italic; }
+MirrorCard.warn .card-pkg { color: $mmw-warn; }
 MirrorCard .card-waiting { height: 1; color: $text-muted; }
 MirrorCard #expand-panel { height: auto; }
 MirrorCard .card-inflight { color: $accent; margin-top: 1; }

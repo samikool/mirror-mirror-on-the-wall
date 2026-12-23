@@ -1,7 +1,7 @@
 """Read-only point selection shared by transfer preview and bundle writing."""
 from dataclasses import dataclass
 
-from mmw.core.repository_points import files_for_settings, wire_draft
+from mmw.core.repository_points import files_for_settings, slice_ident, wire_draft
 from mmw.core.snapshots import RecordingSink
 
 
@@ -192,7 +192,9 @@ def recorded_selection(pool, network, mirror_dir, cfg=None, *, only=None):
         # is a recorded point's of the same track is that point, already sent.
         recorded = pool.points_of(current.get(repo) or [])
         current[repo] = [next((old.id for old in recorded.values() if old.held and old.track == point.track
-                               and files_for_settings(pool, old.id, settings) == slices[point.id]), point.id)
+                               and files_for_settings(pool, old.id, settings) == slices[point.id]
+                               and slice_ident(pool, old.id, slices[point.id], settings)
+                               == slice_ident(pool, point.id, slices[point.id], settings)), point.id)
                          for point in pool.points_of(list(slices)).values()]
     # The network's own track is generated with the tree (`selected_tree`).
     current = {repo: ids for repo, ids in current.items() if repo in repos}
@@ -203,7 +205,6 @@ def recorded_selection(pool, network, mirror_dir, cfg=None, *, only=None):
 
 def retained_track_points(pool, network, track, current, settings):
     """Retained repository states, sliced by this network's selection."""
-    from mmw.site.tracks import content_ident
     points = {p.id: p for p in current.values() if p.track == track}
     for point in pool.network_points(network, track, stubs=True):
         points.setdefault(point.id, point)
@@ -221,7 +222,7 @@ def retained_track_points(pool, network, track, current, settings):
         files = files_for_settings(pool, point.id, settings)
         if not files:
             continue
-        identity = content_ident(files)
+        identity = slice_ident(pool, point.id, files, settings)
         if identity not in seen:
             seen.add(identity)
             selected.append(point)
@@ -297,7 +298,8 @@ def transferred_slice(pool, network, point, settings):
                 files = files_for_settings(pool, point, candidate, when=when)
             except (ValueError, TypeError):
                 break
-            if content_ident(files) == expected:
+            # What was sent, whatever its pages said of it (an older mmw noted the files alone).
+            if expected in (slice_ident(pool, point, files, candidate), content_ident(files)):
                 return set(files.values())
     return None
 
@@ -615,7 +617,6 @@ def preview_transfer(net, mirror_dir, *, cfg=None, since=None, until=None, full=
     from mmw.core import points
     from mmw.core.pool import Pool
     from mmw.core.publisher.bundle import _far_nginx, resolve_since
-    from mmw.site.tracks import content_ident
     import hashlib
     validate_dates(since, until)
     points.prepare_history(mirror_dir)
@@ -638,7 +639,7 @@ def preview_transfer(net, mirror_dir, *, cfg=None, since=None, until=None, full=
             source = "first transfer — send everything"
         sent_points = {p for p in pool.sent_point_ids(net.name)
                        if pool.sent_slice(net.name, p) in
-                       (None, content_ident(files_for_settings(pool, p, settings)))}
+                       (None, slice_ident(pool, p, files_for_settings(pool, p, settings), settings))}
         targets, listing, known = select_range(
             pool, net.name, settings, current, until=until,
             history=net.history if history is None else history,

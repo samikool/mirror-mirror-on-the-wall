@@ -488,8 +488,8 @@ once you're satisfied (what was adopted stays served).
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--root` |  | A root of the mirror |
-| `--remove` |  | Delete this adopted tree |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
+| `--remove` |  | Delete this adopted tree (HOST:/PATH as listed, for one over ssh) |
 | `--yes` |  | Don't ask |
 
 ### `mmw site apply`
@@ -574,11 +574,12 @@ Sign every root's certificate with the CA and turn HTTPS on.
 ### `mmw site check-signatures`
 
 Check the signatures of points adopted without a key; each that
-verifies stops saying 'signature not checked'.
+verifies stops saying 'signature not checked'. A root over ssh is
+checked on its host. Exit 1 when one doesn't verify or can't be checked.
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--root` |  | A root of the mirror |
+| `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
 | `--key` |  | Upstream's public key (default: the keys this mirror serves) |
 | `--break-lock` |  | Clear a lock a dead run left behind |
 

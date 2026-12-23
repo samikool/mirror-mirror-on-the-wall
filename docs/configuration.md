@@ -238,6 +238,12 @@ published and bundled like any other repository. One unit, named `{name}`.
 `/etc/apt/sources.list.d/`, and the same file is published beside the
 repository.
 
+Debian 13's apt refuses some keys older ones take: RSA below 2048 bits, DSA,
+brainpool and secp256k1 curves, and any key whose own signature uses SHA-1. RSA
+below 3072 bits it takes until 2030-02-01. `mmw signing-key import`, `list` and
+the Signing keys page say so of a key you bring; the ones mmw generates
+(ed25519) are fine. A key renewed elsewhere imports again under its name.
+
 ```toml
 [[sources]]
 provider = "apt-local"

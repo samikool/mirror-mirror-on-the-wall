@@ -454,6 +454,35 @@ class SshRoot:
     def forget_export(self, target: str, stamp: str) -> None:
         self._call("forget-export", input=json.dumps({"target": target, "stamp": stamp}).encode())
 
+    def _adopted(self, verb: str, *args: str, input: bytes | None = None):
+        """What was adopted there. An older mmw doesn't answer: said, never
+        taken for nothing to say."""
+        try:
+            return self._call(verb, *args, input=input)
+        except ValueError as e:
+            if "unknown verb" in str(e):
+                raise ValueError(f"{self.info.name}: its mmw is older and can't be asked over ssh — update it "
+                                 f"(mmw site open {self.info.location} --install …), or run this on "
+                                 f"{self.host}") from None
+            raise
+
+    def check_signatures(self, key: bytes | None = None) -> list[tuple[str, str, str]] | None:
+        got = self._adopted("check-signatures", input=key or b"")["checked"]
+        return None if got is None else [tuple(x) for x in got]
+
+    def _original(self, got: dict | None):
+        from mmw.site.adopt import Original
+        return None if got is None else _made(Original, {**got, "path": Path(got["path"])})
+
+    def originals(self) -> list:
+        return [self._original(x) for x in self._adopted("originals")]
+
+    def original(self, path):
+        return self._original(self._adopted("original", str(path)))
+
+    def remove_original(self, path, other_roots=()) -> int:
+        return self._adopted("remove-original", str(path), *map(str, other_roots))["freed"]
+
     def verify_points(self):
         from mmw.core.point_check import PointProblem
         return [PointProblem(**p) for p in self._call("verify", "--points")]

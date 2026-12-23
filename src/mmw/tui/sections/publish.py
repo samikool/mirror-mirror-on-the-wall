@@ -112,7 +112,7 @@ class PublishSection(Page):
         self._decision_buttons(False)
         self.query_one("#btn-transfer-stop", Button).disabled = True
         self.refresh_bindings()
-        kind = {"information": "ok", "error": "error"}.get(view.severity, "info")
+        kind = {"information": "ok", "error": "error"}.get(view.severity, "warning")
         self.set_status(view.summary(), kind)
         # A toast too: the user may be in another section, and an error or a
         # refusal must never be discovered only by coming back to look.

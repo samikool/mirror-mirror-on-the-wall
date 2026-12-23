@@ -1698,30 +1698,52 @@ def _make_mirror(at: Path, break_lock: bool = False):
     return _set(at, break_lock).roots[0]
 
 
+def recheck(roots, key: Path | None = None, *, told=lambda root: None) -> list[tuple[str, str, str]]:
+    """Every root's points adopted unverified, checked now where their files
+    are: (label, "suite date", verdict) each. `told(root)` before each. The
+    one check the CLI and the TUI run. A root that can't be asked raises: what
+    wasn't checked is never "nothing to check"."""
+    data = disk_io.ops.read_bytes(Path(key).expanduser()) if key else None
+    out = []
+    for r in roots:
+        told(r)
+        found = r.check_signatures(data)
+        if found is None:
+            raise ValueError(f"{r.info.name}: no key to check with — pass --key FILE (upstream's public key)")
+        out += found
+    return out
+
+
 def check_signatures(root: Path | None = None, key: Path | None = None, break_lock: bool = False) -> int:
     """Check the signatures of points adopted unverified, now that a key is here."""
-    import tempfile
-
-    from mmw.site.adopt import keyring_from
     try:
-        roots_here = [r for r in _set(root, break_lock).roots if r.is_local]
+        roots = _set(root, break_lock).roots
     except _ERRORS as e:
         return _fail(e)
     checked, code = 0, 0
-    for r in roots_here:
-        keys = [disk_io.ops.read_bytes(Path(key))] if key is not None else r.network_keys()
-        if not keys:
-            eprint(f"{r.info.name}: no key to check with — pass --key FILE (upstream's public key)")
-            code = 1
-            continue
-        with tempfile.TemporaryDirectory() as tmp:
-            for label, what, verdict in r.recheck_signatures(keyring_from(keys, Path(tmp) / "k.gpg")):
+    for r in roots:
+        try:
+            for label, what, verdict in recheck([r], key):
                 checked += 1
+                code = code if verdict == "verified" else 1
                 print(f"  {label}  {what}  {verdict}")
+        except _ERRORS as e:                             # said; the other roots are still checked
+            code = max(code, _fail(e))
     if not checked and not code:
         print("nothing to check — every adopted point's signature was checked when it was adopted "
               "(a tree apply.py managed came from a bundle the connected side checked)")
     return code
+
+
+def where_adopted(root, o) -> str:
+    """An adopted tree's path as this machine names it."""
+    return str(o.path) if root.is_local else f"{root.host}:{o.path}"
+
+
+def roots_beside(root, roots) -> list[Path]:
+    """The mirror's roots on `root`'s machine: removing a tree never takes one."""
+    return [Path(r.info.path) for r in roots
+            if r.is_local == root.is_local and (root.is_local or r.host == root.host)]
 
 
 def adopted(root: Path | None = None, remove: Path | None = None, yes: bool = False) -> int:
@@ -1730,26 +1752,42 @@ def adopted(root: Path | None = None, remove: Path | None = None, yes: bool = Fa
 
     from mmw.core.format import fmt_size
     try:
-        roots_here = [r for r in _set(root).roots if r.is_local]
-        every_root = [Path(r.info.path) for r in _set(root).roots if r.is_local]
+        roots = _set(root).roots
     except _ERRORS as e:
         return _fail(e)
     if remove is None:
-        listed = 0
-        for r in roots_here:
-            for o in r.originals():
+        listed, code = 0, 0
+        for r in roots:
+            try:
+                found = r.originals()
+            except _ERRORS as e:
+                code = max(code, _fail(e))
+                continue
+            for o in found:
                 listed += 1
                 state = (f"{o.files:,} files, removing it frees {fmt_size(o.frees)}" if o.present
                          else "gone already")
-                print(f"  {o.path}  adopted {o.stamp[:8]} — {state}")
-        if not listed:
+                print(f"  {where_adopted(r, o)}  adopted {o.stamp[:8]} — {state}")
+        if not listed and not code:
             print("no adopted trees left")
-        return 0
-    target = Path(remove).resolve()
-    for r in roots_here:
-        found = r.original(target)                       # this tree only: never every recorded one
+        return code
+    code = 0
+    for r in roots:
+        if r.is_local:
+            at = Path(remove).resolve()
+        else:                                            # HOST:/PATH as listed, or its path there
+            host, sep, path = str(remove).partition(":")
+            at = Path(path if sep and host == r.host else remove)
+            if not at.is_absolute():
+                continue
+        try:
+            found = r.original(at)                       # this tree only: never every recorded one
+        except _ERRORS as e:
+            code = max(code, _fail(e))
+            continue
         if found is None:
             continue
+        target = where_adopted(r, found)
         print(f"Remove {target}? It frees {fmt_size(found.frees)}; what was adopted from it stays served.")
         if found.refused:
             print(f"  ! not adopted from it (refused): {', '.join(found.refused)} — removing it loses those files")
@@ -1759,14 +1797,15 @@ def adopted(root: Path | None = None, remove: Path | None = None, yes: bool = Fa
                 return 1
             if input("Remove it? [y/N] ").strip().lower() not in ("y", "yes"):
                 return 1
-        from mmw.site.lock import LockHeld
         try:
-            freed = r.remove_original(target, every_root)
-        except (LockHeld, ValueError, OSError) as e:
+            freed = r.remove_original(at, roots_beside(r, roots))
+        except _ERRORS as e:
             return _fail(e)
         print(f"removed {target} — {fmt_size(freed)} freed")
         return 0
-    eprint(f"{target} is not an adopted tree — `mmw site adopted` lists them")
+    if code:
+        return code
+    eprint(f"{remove} is not an adopted tree — `mmw site adopted` lists them")
     return 1
 
 

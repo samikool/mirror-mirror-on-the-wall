@@ -1236,19 +1236,9 @@ class ServeBundlePage(Page):
 
 def _recheck(roots, key: str, progress) -> list:
     """**Blocking.** Every root's unverified adopted points, checked."""
-    import tempfile
-
-    from mmw.core import disk_io
-    from mmw.site.adopt import keyring_from
-    out = []
-    for r in roots:
-        progress("phase", text=f"checking {r.info.name}")
-        keys = [disk_io.ops.read_bytes(Path(key).expanduser())] if key else r.network_keys()
-        if not keys:
-            raise ValueError(f"{r.info.name}: no key to check with — give upstream's public key file")
-        with tempfile.TemporaryDirectory() as tmp:
-            out += r.recheck_signatures(keyring_from(keys, Path(tmp) / "k.gpg"))
-    return out
+    from mmw.commands.site import recheck
+    return recheck(roots, Path(key) if key else None,
+                   told=lambda r: progress("phase", text=f"checking {r.info.name}"))
 
 
 def _rechecked(results) -> str:

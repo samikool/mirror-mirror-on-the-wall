@@ -1061,9 +1061,12 @@ def verify_points(home: Path, ref: str | None = None):
     """Check all kept points using their owning root's immutable store."""
     from mmw.core.point_check import PointProblem, check_suite
     from mmw.site.versionref import day
+    from mmw.core.signatures import is_bad, problem
+    from mmw.site.adopt import unverified_key
     roots = _roots(home)
     problems = []
     with SiteDB(home) as db:
+        marked = db.metas("unverified:")
         selected = resolve_repo(db, ref) if ref is not None else None
         for state in db.repo_states():
             if selected is not None and state.repo != selected:
@@ -1081,6 +1084,8 @@ def verify_points(home: Path, ref: str | None = None):
                         except OSError:
                             return None
                     found = check_suite(files, track.name, read)
+                    if is_bad(sig := marked.get(unverified_key(point))):
+                        found.append(problem(sig))
                     if found:
                         problems.append(PointProblem(state.repo, suite_of(track), day(point.date), found))
     return problems

@@ -335,8 +335,10 @@ async def start_transfer(page, verb: str, net: "config.NetworkConfig", *, when: 
                 dates = available_transfer_dates(net, mirror_dir, cfg=page.app.cfg)
             except ValueError:
                 dates = ()  # The form's preview explains missing points.
-            return status, dates
-        status, dates = await asyncio.to_thread(read_status)
+            from mmw.core.points import network_signature_notes
+            warnings = network_signature_notes(net, page.app.cfg, mirror_dir) if verb == "publish" else []
+            return status, dates, warnings
+        status, dates, warnings = await asyncio.to_thread(read_status)
         repos, due = None, None
         if verb == "bundle":
             from mmw.core.repos import network_repos
@@ -346,7 +348,7 @@ async def start_transfer(page, verb: str, net: "config.NetworkConfig", *, when: 
                 due = await asyncio.to_thread(installer_due, net, mirror_dir)
             except Exception:  # noqa: BLE001 — a default, never a failure
                 due = status.last_bundle is None
-        pick = (PublishPickPage(net, status, available_dates=dates, when=when) if verb == "publish"
+        pick = (PublishPickPage(net, status, available_dates=dates, when=when, warnings=warnings) if verb == "publish"
                 else BundlePickPage(net, status, mirror_dir, repos=repos, installer_due=due,
                                     available_dates=dates, until=when))
         choice = await page.app.push_screen_wait(pick)

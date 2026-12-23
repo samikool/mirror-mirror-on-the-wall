@@ -103,6 +103,38 @@ def asset_repo_path(url: str) -> str | None:
     return rel
 
 
+def _malicious_ids(body: bytes) -> set[str]:
+    """The ids a malicious-extension list names. ValueError: it isn't one."""
+    data = json.loads(body)
+    ids = data.get("malicious") if isinstance(data, dict) else None
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise ValueError("the answer isn't that list")
+    return {i.lower() for i in ids}
+
+
+def _last_malicious_list(mirror_dir, source) -> bytes | None:
+    """The newest list the pool holds that is one: what the last sync stored,
+    else a kept point's (an older mmw stored whatever answered)."""
+    from mmw.core.pool import Pool
+    if mirror_dir is None:
+        return None
+    path = asset_repo_path(MALICIOUS_URL)
+    try:
+        with Pool(Path(mirror_dir), read_only=True) as pool:
+            stored = [row[4] for row in pool.mirror_files([f"{source.name}-extensions-universal"], prefix=path)]
+            for checksum in dict.fromkeys([*stored, *pool.path_history(VscodeProvider.name, path)]):
+                blob = pool.blob_file(checksum)
+                try:
+                    body = disk_io.ops.read_bytes(blob) if blob is not None else b""
+                    _malicious_ids(body)
+                    return body
+                except (OSError, ValueError):
+                    continue
+    except Exception:  # noqa: BLE001 — no pool yet, or one that can't be read: no list
+        return None
+    return None
+
+
 def _json_meta(repo_path: str, obj, url: str = "") -> MetadataFile:
     content = json.dumps(obj, sort_keys=True).encode()
     return MetadataFile(url=url, repo_path=repo_path, content=content,
@@ -163,6 +195,7 @@ class VscodeProvider(BaseProvider):
 
     def __init__(self):
         self.catalog: dict[str, dict[str, dict]] = {}
+        self.malicious: dict[str, bytes | None] = {}    # the list this sync filters by, and stores
         self._lock = threading.Lock()
 
     # ── config → units ──────────────────────────────────────────────────────
@@ -219,14 +252,17 @@ class VscodeProvider(BaseProvider):
         if not self.needs_resolving(source):
             return ResolvedSource(source, units, notes, errors)
         sel = source.extensions
+        mirror_dir = context.mirror_dir if context is not None else None
         if not (sel.all or sel.top_n or sel.ids):
             notes.append(f"{source.name}: no extensions selected (extensions.top_n / ids / all)")
+            with _client() as client:
+                self._malicious(client, source, mirror_dir, errors)
             with self._lock:
                 self.catalog[source.identity] = {}
             return ResolvedSource(source, units, notes, errors)
         try:
             with _client() as client:
-                catalog = self._select(client, source, say, notes)
+                catalog = self._select(client, source, say, notes, errors, mirror_dir)
         except Exception as e:  # noqa: BLE001 — reported; desktop/server need no gallery
             errors.append(f"{source.name}: extensions not resolved — {e}")
             return ResolvedSource(source, builds_only, notes, errors)
@@ -241,7 +277,7 @@ class VscodeProvider(BaseProvider):
             self.catalog[source.identity] = catalog
         return ResolvedSource(source, units, notes, errors)
 
-    def _select(self, client, source, say, notes) -> dict[str, dict]:
+    def _select(self, client, source, say, notes, errors, mirror_dir) -> dict[str, dict]:
         sel = source.extensions
         chosen: dict[str, dict] = {}
         if sel.all:
@@ -256,7 +292,7 @@ class VscodeProvider(BaseProvider):
             if missing:
                 notes.append(f"{source.name}: not found on the marketplace: {', '.join(missing)}")
             chosen.update(found)
-        malicious = self._malicious(client, source, notes)
+        malicious = self._malicious(client, source, mirror_dir, errors)
         self._drop_malicious(chosen, malicious, source, notes)
         direct = set(chosen)
         # A latest-only answer is the latest build per platform, so it can
@@ -301,18 +337,26 @@ class VscodeProvider(BaseProvider):
                              f": {', '.join(without[:5])}{'…' if len(without) > 5 else ''}")
         return chosen
 
-    @staticmethod
-    def _malicious(client, source, notes) -> set[str]:
+    def _malicious(self, client, source, mirror_dir, errors) -> set[str]:
         """Microsoft's list of known-malicious extension ids (as vscodeoffline
-        does, before anything is downloaded). Unreadable → noted, not fatal."""
+        does, before anything is downloaded). When it can't be read, the last
+        good one a sync stored goes on filtering and being served. Either way
+        that is an error: the sync goes on, and doesn't end as a clean one."""
+        body, why = None, None
         try:
             resp = client.get(MALICIOUS_URL)
             resp.raise_for_status()
-            return {str(i).lower() for i in resp.json().get("malicious", [])}
-        except Exception as e:  # noqa: BLE001
-            notes.append(f"{source.name}: could not read the malicious-extension list ({e}); "
-                         "nothing was filtered by it")
-            return set()
+            malicious = _malicious_ids(body := resp.content)
+        except Exception as e:  # noqa: BLE001 — said below
+            why = f"{source.name}: could not read the malicious-extension list ({e})"
+            body = _last_malicious_list(mirror_dir, source)
+            malicious = _malicious_ids(body) if body is not None else set()
+            errors.append(f"{why} — filtered by the last one that could be read" if body is not None else
+                          f"{why}, and there is no list to go by from an earlier sync — known-malicious "
+                          "extensions are not kept out; sync again before you publish or bundle")
+        with self._lock:
+            self.malicious[source.identity] = body
+        return malicious
 
     @staticmethod
     def _drop_malicious(exts: dict[str, dict], malicious: set[str], source, notes) -> None:
@@ -521,9 +565,12 @@ class VscodeProvider(BaseProvider):
             say(f"⚠ {len(refused)} file(s) can't be mirrored at their own path, so aren't offered: "
                 f"{', '.join(names[:5])}" + (f" (+{len(names) - 5} more)" if len(names) > 5 else ""))
         if platform is None:
-            # Once per source: the universal unit carries the malicious list.
-            metadata.append(MetadataFile(url=MALICIOUS_URL,
-                                         repo_path=asset_repo_path(MALICIOUS_URL), is_release=True))
+            # Once per source: the universal unit carries the malicious list,
+            # as the resolve read it. Never fetched again here: what answers
+            # then may be a login page, and would be served as the list.
+            listed = self.malicious.get(unit.source)
+            if listed is not None:
+                metadata.append(MetadataFile(url="", repo_path=asset_repo_path(MALICIOUS_URL), content=listed))
         return packages, metadata
 
     @staticmethod

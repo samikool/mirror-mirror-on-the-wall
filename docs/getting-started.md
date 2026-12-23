@@ -109,8 +109,13 @@ uses this machine's Debian and Ubuntu archive keyrings (`/usr/share/keyrings/`,
 from the packages `debian-archive-keyring` and `ubuntu-keyring`). A signature
 that doesn't verify is a warning, not a refusal: the suite is mirrored, and its
 point is marked in `mmw history`, in `mmw verify --points` and in the bundle that
-carries it. Set the right key and sync again to clear the mark. The check needs
-`gpgv`. If upstream serves an older Release than the one you have, that point is
+carries it; every publish says so, and so do the TUI's Sync and Publish pages.
+Set the right key and sync again to clear the mark. The check uses `gpgv`, or
+`sqv` where there is no `gpgv` (Debian 13); `sqv` also refuses keys and hashes
+that Debian 13's apt no longer accepts. With neither installed, or when the
+source's key couldn't be fetched, the point is marked "signature not checked" in
+the same places. A Release or signature file that upstream fails to send (as
+opposed to one it doesn't have) fails the suite, which stays as it was. If upstream serves an older Release than the one you have, that point is
 kept in history and the newer one stays published.
 
 Full key reference: [configuration.md](configuration.md).

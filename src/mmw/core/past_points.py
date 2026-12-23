@@ -395,7 +395,7 @@ def record_past_points(cfg, pool, plan: PastPlan, entries: dict[str, list[tuple[
     from datetime import datetime, timezone
 
     from mmw.core import disk_io
-    from mmw.core.points import _say
+    from mmw.core.points import _check_signatures, _say
     from mmw.core.publisher.manifest import now_stamp
 
     now = now or now_stamp()
@@ -404,7 +404,13 @@ def record_past_points(cfg, pool, plan: PastPlan, entries: dict[str, list[tuple[
     when = datetime.now(timezone.utc)
     from mmw.core.repository_points import record_repository, selected_point_files, cache_slice
     fetched = _FetchedRefs(pool, entries)
-    for pid, new, draft in record_repository(pool, plan.repo, plan.units, cfg.settings.mirror_dir, now, refs=fetched):
+    recorded = record_repository(pool, plan.repo, plan.units, cfg.settings.mirror_dir, now, refs=fetched)
+    try:
+        _check_signatures(pool, cfg, plan.repo, plan.units, recorded, cfg.settings.mirror_dir,
+                          lambda line: report.warnings.append(line.strip().removeprefix("⚠ ")))
+    except Exception as e:  # noqa: BLE001 — as after a sync: what was fetched is still recorded
+        report.warnings.append(f"signatures not checked: {e}")
+    for pid, new, draft in recorded:
         for network, units in plan.networks:
             files = selected_point_files(pool, pid, units)
             if not files:

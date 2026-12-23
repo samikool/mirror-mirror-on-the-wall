@@ -242,9 +242,15 @@ class _SliceSink:
 
 def slice_of(view) -> dict[str, str]:
     """The files `view`'s provider publishes under its own bases: the
-    network's slice of those points. Cached per pool: points don't change."""
+    network's slice of those points."""
+    return dict(_slice_and_said(view)[0])
+
+
+def _slice_and_said(view) -> tuple[dict[str, str], dict[str, str]]:
+    """(`slice_of`, what its pages say beyond the files: `PublishContext.said`).
+    Cached per pool: points don't change."""
     if view is None or not view.units:
-        return {}
+        return {}, {}
     cache = view.pool.__dict__.setdefault('_provider_slices', {})
     key = (view.repo, tuple(view.point_ids), tuple(sorted(_raw(c) for c in view._coords.values())),
            view.retention, view.as_of)
@@ -253,16 +259,31 @@ def slice_of(view) -> dict[str, str]:
         from mmw.core.publisher.results import NetworkPublishResult
         from mmw.providers import get_provider
         from mmw.providers.base import PublishContext
-        sink = _SliceSink(view.pool)
+        sink, said = _SliceSink(view.pool), {}
         ctx = PublishContext(network=SimpleNamespace(name=view.name or '', retention=view.retention or 'forever'),
                              cfg=None, mirror_dir=None, pool=view, sink=sink,
                              result=NetworkPublishResult(network_name=view.name or ''), units=view.units,
-                             as_of=view.as_of, files_only=True)
+                             as_of=view.as_of, files_only=True, said=said)
         _, bases = get_provider(view.repo).publish(ctx, view.units)
         if sink.errors:
             raise ValueError(f'{view.repo}: ' + '; '.join(sink.errors[:5]))
-        cache[key] = {p: cs for p, cs in sink.rows.items() if any(p.startswith(b + '/') for b in bases)}
-    return dict(cache[key])
+        cache[key] = {p: cs for p, cs in sink.rows.items() if any(p.startswith(b + '/') for b in bases)}, said
+    return cache[key]
+
+
+def slice_ident(pool, point_id: int, files, settings=None, *, units=None, network=None) -> str:
+    """What tells one slice (`files`, as `files_for_settings` or, with
+    `units`, `selected_point_files` gives it) from another of its track: its
+    files, and for a provider's what its pages say of them. A release yanked
+    with no file coming or going is news, so it is another slice. Equal to
+    the files' own identity when the pages say nothing more."""
+    from mmw.site.tracks import content_ident
+    point = pool.points_of([point_id]).get(point_id)
+    repo = pool.track_of_point(point_id).repo if point is not None else ''
+    if point is None or point.scoped or not provider_scoped(repo):
+        return content_ident(files)
+    view = provider_view(pool, repo, [point_id], settings=settings, units=units, network=network)
+    return content_ident({**files, **_slice_and_said(view)[1]})
 
 
 def point_pages(pool, point_id: int, settings, network, cfg, mirror_dir, sink) -> dict[str, str]:
@@ -658,11 +679,11 @@ def shared_files(pool, point_ids):
 
 
 def cache_slice(pool, network, point_id, files, units):
-    from mmw.site.tracks import content_ident
     track = pool.track_of_point(point_id)
     settings = json.dumps({'repos': {track.repo: sorted({u.mirror_base for u in units if u.source == track.repo})}})
     wire = wire_draft(pool, point_id, files, settings, pool.points_of([point_id])[point_id].stamp)
-    pool.set_network_slice(network, point_id, content_ident(files), date=wire.date)
+    pool.set_network_slice(network, point_id, slice_ident(pool, point_id, files, units=units, network=network),
+                           date=wire.date)
 
 
 class _AccumulatedRefs:

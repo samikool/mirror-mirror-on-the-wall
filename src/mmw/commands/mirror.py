@@ -218,8 +218,8 @@ async def _mirror_all_inner(cfg, mirror_dir, summaries, mirror_errors, executor)
         )
     if resolve_errors:
         typer.echo(
-            f"\n  {len(resolve_errors)} repositor(y/ies) could not be listed — "
-            "nothing was synced for them.",
+            f"\n  {len(resolve_errors)} problem(s) reading what repositories hold (⚠ above, before the "
+            "sync) — what couldn't be listed wasn't synced.",
             err=True,
         )
     if mirror_errors:

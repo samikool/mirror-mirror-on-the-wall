@@ -45,10 +45,10 @@ def test_extensions_unit(up):
     assert all(v.get("targetPlatform") in (None, "universal", "linux-x64")
                for v in stored["versions"])
     # The malicious list rides the universal unit only (once per source).
-    assert not [m for m in meta if m.is_release]
+    listed = "main.vscode-cdn.net/extensions/marketplace.json"
+    assert not [m for m in meta if m.repo_path == listed]
     universal = next(u for u in vs.expand(src) if u.name == "vscode-extensions-universal")
-    (release,) = [m for m in vs.fetch_all(universal, up.client())[1] if m.is_release]
-    assert release.repo_path == "main.vscode-cdn.net/extensions/marketplace.json"
+    assert len([m for m in vs.fetch_all(universal, up.client())[1] if m.repo_path == listed]) == 1
 
 
 def test_install_counts_moving_rewrite_one_file_not_every_description(up):

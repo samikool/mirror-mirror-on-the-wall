@@ -369,6 +369,16 @@ class MirrorCard(Static, can_focus=True):
         except Exception:
             pass
 
+    def warn(self, text: str) -> None:
+        """Something to know about what a finished card brought: it stays on
+        the card, which isn't a green one any more."""
+        self._log_history.append(f"  [$mmw-warn]⚠ {escape(text)}[/]")
+        if self.has_class("done"):
+            self.remove_class("done")
+            self.add_class("warn")
+            self.finish_line = f"  ⚠ {escape(text)}"
+            self.query_one("#pkg", Label).update(self.finish_line)
+
     def show_dry_run(self, total: int, in_pool: int, to_fetch: int, fetch_size: int, has_unknown: bool):
         self._done = True
         try:
@@ -579,6 +589,12 @@ class SyncView(Vertical):
             self.view = view
             super().__init__()
 
+    class PointsRecorded(Message):
+        """What the sync brought is recorded: `view.warnings` is all it has to say."""
+        def __init__(self, view: "SyncView"):
+            self.view = view
+            super().__init__()
+
     def __init__(self, cfg: config.Config, mirrors: list[config.MirrorConfig] | None = None,
                  dry_run: bool = False, *, retry_failed: bool = False, past=None):
         """`past`: a `commands.past_points.PastRun` — fetch each mirror (its
@@ -590,6 +606,7 @@ class SyncView(Vertical):
         self._past = past
         self._past_entries: dict[str, list] = {}
         self._point_summaries = []
+        self.warnings: list[str] = []           # what recording warned of: stays on the page
         self._past_failures: list[str] = []
         self._past_counts = [0, 0]              # fetched, already in the pool
         self._past_locked = False
@@ -963,10 +980,20 @@ class SyncView(Vertical):
     def _record_points(self) -> None:
         """Every sync is a point: each network using what synced records its
         own — said as a notice, never failing the sync."""
+        notice, notes = None, []
         try:
             notice = points_notice(self._cfg, self._mirrors, outcomes=self._point_summaries)
+            notes = _signature_notes(self._cfg, self._mirrors)
         finally:
+            self.warnings = [line.strip().removeprefix("⚠ ") for line in (notice or "").splitlines() if "⚠" in line]
             self._recording = False
+        for card in self._cards.values():
+            m = card._mirror
+            base = f"{m.mirror_base}/dists/{m.suite}" if m.suite else m.mirror_base
+            for note in notes:
+                if note.track == base:
+                    self.app.call_from_thread(card.warn, note.text)
+        self.post_message(self.PointsRecorded(self))
         if notice:
             self.app.call_from_thread(self.notify, notice, title="Points",
                                       severity="warning" if "⚠" in notice else "information",
@@ -1125,6 +1152,19 @@ class SyncView(Vertical):
             resnapshotted=summary.metadata_resnapshotted,
             stopped=summary.stopped,
         ))
+
+
+def _signature_notes(cfg, mirrors) -> list:
+    """`points.signature_notes` of the current points of what was synced."""
+    from mmw.core.points import signature_notes
+    from mmw.core.repos import repository_key
+    from mmw.core.repository_points import current_repository_points
+    try:
+        with Pool(cfg.settings.mirror_dir, read_only=True) as pool:
+            return signature_notes(pool, cfg, [pid for repo in {repository_key(m) for m in mirrors}
+                                               for pid in current_repository_points(pool, repo)])
+    except Exception:  # noqa: BLE001 — the notice already says them
+        return []
 
 
 def points_notice(cfg, mirrors, *, outcomes=None) -> str | None:

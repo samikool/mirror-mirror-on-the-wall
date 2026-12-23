@@ -234,7 +234,8 @@ CREATE TABLE IF NOT EXISTS published_points (
 -- to far sides. NULL: cleared — kept so the clear travels too.
 CREATE TABLE IF NOT EXISTS point_labels (point INTEGER PRIMARY KEY, label TEXT);
 -- What gpgv said of a point's Release when it was recorded, when it didn't
--- verify (`core/signatures.py`): "bad: why". No row: verified, or not checked.
+-- verify (`core/signatures.py`): "bad: why", or "not checked (why)" where it
+-- couldn't be checked with the key it has. No row: verified, or no key set.
 CREATE TABLE IF NOT EXISTS point_signatures (point INTEGER PRIMARY KEY, verdict TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS history_upgrades (name TEXT PRIMARY KEY);
 
@@ -2149,6 +2150,15 @@ class Pool:
                 "SELECT p.path, b.checksum FROM point_files f JOIN snapshot_paths p ON p.id = f.path "
                 "JOIN snapshot_blobs b ON b.id = f.blob WHERE f.point = ?", (point_id,)).fetchall())
 
+    def path_history(self, repo: str, path: str) -> list[str]:
+        """The checksums `path` has had in `repo`'s kept points, newest first."""
+        with self._read() as c:
+            return [r[0] for r in c.execute(
+                "SELECT b.checksum FROM points p JOIN tracks t ON t.id = p.track "
+                "JOIN point_files f ON f.point = p.id AND f.path = (SELECT id FROM snapshot_paths WHERE path = ?) "
+                "JOIN snapshot_blobs b ON b.id = f.blob WHERE t.repo = ? AND p.held = 1 "
+                "ORDER BY p.stamp DESC, p.id DESC", (path, repo))]
+
     def point_scopes(self, point_id: int) -> set[str]:
         """The networks a scoped point is served to (empty: its repository's)."""
         with self._read() as c:
@@ -2795,7 +2805,7 @@ class Pool:
         return {p: label for p, label in rows if cleared or label is not None}
 
     def set_point_signature(self, point_id: int, verdict: str | None) -> None:
-        """Mark a point whose Release doesn't verify, or (None) clear it."""
+        """Mark a point whose Release doesn't verify or wasn't checked, or (None) clear it."""
         with self._lock:
             if verdict is None:
                 self._conn.execute('DELETE FROM point_signatures WHERE point = ?', (point_id,))
@@ -2804,7 +2814,7 @@ class Pool:
             self._conn.commit()
 
     def point_signatures(self) -> dict[int, str]:
-        """Point → why its Release's signature doesn't verify."""
+        """Point → why its Release's signature doesn't verify, or wasn't checked (`signatures.is_bad`)."""
         with self._read() as c:
             try:
                 return dict(c.execute('SELECT point, verdict FROM point_signatures').fetchall())

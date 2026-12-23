@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from mmw.core.apt_index import apt_reads_index, release_body
-from mmw.core.signatures import check_release, keyring_from  # noqa: F401 — keyring_from is this module's API too
+from mmw.core.signatures import UNKNOWN_SIGNER, check_release, is_bad, keyring_from  # noqa: F401 — keyring_from is this module's API too
 from mmw.site.db import STARTED
 from mmw.site.store import ChecksumMismatch
 from mmw.site.tracks import _fields, release_date, release_ident
@@ -1075,6 +1075,8 @@ def recheck_signatures(home: Path, keyring: Path) -> list[tuple[str, str, str]]:
                     verdict = _signature(d, keyring)
                     if verdict == "verified":
                         db.delete_meta(key)
+                    elif is_bad(verdict) and not verdict.endswith(UNKNOWN_SIGNER):   # not just the wrong key given
+                        db.set_meta(key, verdict)
                     out.append((st.label, f"{suite_of(t)} {day(p.date)}", verdict))
     return out
 

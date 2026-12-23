@@ -897,19 +897,23 @@ def cmd_site_adopt(path: Path = typer.Argument(..., help="A folder holding APT t
 
 
 @site_app.command("check-signatures")
-def cmd_site_check_signatures(root: Path = typer.Option(None, "--root", help="A root of the mirror"),
+def cmd_site_check_signatures(root: Path = typer.Option(None, "--root", help="Any root of the mirror — a folder or "
+                                                        "[user@]host:/path (default: the one this machine has opened)"),
                               key: Path = typer.Option(None, "--key", help="Upstream's public key "
                                                        "(default: the keys this mirror serves)"),
                               break_lock: bool = _BREAK_LOCK):
     """Check the signatures of points adopted without a key; each that
-    verifies stops saying 'signature not checked'."""
+    verifies stops saying 'signature not checked'. A root over ssh is
+    checked on its host. Exit 1 when one doesn't verify or can't be checked."""
     from mmw.commands.site import check_signatures
     raise typer.Exit(check_signatures(root, key, break_lock))
 
 
 @site_app.command("adopted")
-def cmd_site_adopted(root: Path = typer.Option(None, "--root", help="A root of the mirror"),
-                     remove: Path = typer.Option(None, "--remove", help="Delete this adopted tree"),
+def cmd_site_adopted(root: Path = typer.Option(None, "--root", help="Any root of the mirror — a folder or "
+                                               "[user@]host:/path (default: the one this machine has opened)"),
+                     remove: Path = typer.Option(None, "--remove", help="Delete this adopted tree (HOST:/PATH as "
+                                                 "listed, for one over ssh)"),
                      yes: bool = _YES):
     """The trees adopted from, each with what removing it frees; --remove one
     once you're satisfied (what was adopted stays served)."""

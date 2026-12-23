@@ -18,6 +18,8 @@ class Left:
     dirs: list[Path] = field(default_factory=list)       # published, and nobody's now: offered for deletion
     shared: list[str] = field(default_factory=list)      # trees a repository still selected uses too
     note: str | None = None                              # the old root, when the edit moved it
+    root: Path | None = None                             # a removed network's: goes too, once it is empty
+    others: list[str] = field(default_factory=list)      # what is in it that mmw didn't put there: stays
     problems: list[str] = field(default_factory=list)
 
 
@@ -43,15 +45,53 @@ def settle_removal(cfg, net) -> Left:
     """**Blocking.** After `net` left the config: its transfer records go, its
     published files are named."""
     problem = model.clear_ledger(cfg.settings.mirror_dir, net.name)
-    return Left(dirs=[net.root] if net.root is not None and disk_io.ops.exists(net.root) else [],
-                problems=[problem] if problem else [])
+    ours, others = published_entries(cfg, net)
+    return Left(dirs=ours, others=others, root=net.root, problems=[problem] if problem else [])
 
 
-def delete_trees(dirs, on_file=lambda: None) -> int:
-    """**Blocking.** Every file under `dirs`, then the directories. How many files."""
+def published_entries(cfg, net) -> tuple[list[Path], list[str]]:
+    """**Blocking.** (what mmw put in `net`'s publish root, the names of what
+    it didn't): the folder may hold more than a mirror. Told by the publish
+    record; a tree without one (`prune` off) by its hostnames and mmw's own
+    names. A folder never published to holds nothing of mmw's."""
+    from mmw.core.publisher.manifest import RECORD_PATH, read_record
+    from mmw.core.publisher.sinks import NON_BASE_DIRS, NON_BASE_FILES
+    from mmw.core.resolve import network_mirrors
+    from mmw.core.served_tree import DERIVED, RENDERED_MARK
+    if net.root is None or not disk_io.ops.is_dir(net.root):
+        return [], []
+    entries = {p.name: p for p in sorted(disk_io.ops.iterdir(net.root))}
+    control = RECORD_PATH.split("/", 1)[0]
+    ours: set[str] = set()
+    if control in entries:
+        ours.add(control)
+        record = read_record(net.root, net.name)
+        if record is not None:
+            ours |= {rel.split("/", 1)[0] for rel in record}
+            ours |= {made for _script, made, _notes in DERIVED if disk_io.ops.is_dir(net.root / made / RENDERED_MARK)}
+        else:
+            ours |= NON_BASE_DIRS | NON_BASE_FILES
+            ours |= {m.mirror_base.split("/", 1)[0] for m in network_mirrors(net, cfg, cfg.settings.mirror_dir)}
+    mine = [p for name, p in entries.items() if name in ours and not disk_io.ops.is_symlink(p)]
+    return mine, [name for name, p in entries.items() if p not in mine]
+
+
+def others_note(left: Left) -> str:
+    shown = ", ".join(left.others[:5]) + (f" (+{len(left.others) - 5} more)" if len(left.others) > 5 else "")
+    return f"{left.root} holds more than mmw put there, which stays: {shown}"
+
+
+def delete_trees(dirs, on_file=lambda: None, root: Path | None = None) -> int:
+    """**Blocking.** Every file under `dirs` (one may be a file itself), then
+    the directories — and `root`, if that leaves it empty. How many files."""
     n = 0
     with disk_io.DiskJob("delete") as job:
         for d in dirs:
+            if disk_io.ops.is_file(d):
+                disk_io.ops.unlink(d, missing_ok=True)
+                n += 1
+                on_file()
+                continue
             walked = list(disk_io.ops.walk(d, topdown=False))      # deepest directories first
             files = (Path(dirpath, f) for dirpath, _, filenames in walked for f in filenames)
             for _path, _result in job.remove(files):
@@ -62,6 +102,11 @@ def delete_trees(dirs, on_file=lambda: None) -> int:
                     disk_io.ops.rmdir(Path(dirpath))
                 except OSError:
                     pass
+    if root is not None:
+        try:
+            disk_io.ops.rmdir(root)
+        except OSError:
+            pass                                          # something else is in it
     return n
 
 
@@ -186,12 +231,14 @@ def _say_left(left: Left, net, delete: bool, yes: bool) -> int:
         print(shared_note(left, net))
     for d in left.dirs:
         print(f"{'delete' if delete else 'no longer published by it, still there'}: {d}")
+    if left.others and left.dirs:
+        print(others_note(left))
     if not left.dirs:
         return int(bool(left.problems))
     if not delete:
         print("delete them yourself, or answer with --delete-files next time")
     elif _confirmed("Delete these published files?", yes, "delete them"):
-        print(f"{delete_trees(left.dirs):,} file(s) deleted")
+        print(f"{delete_trees(left.dirs, root=left.root):,} file(s) deleted")
     else:
         return 1
     return int(bool(left.problems))

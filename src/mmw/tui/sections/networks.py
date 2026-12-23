@@ -346,17 +346,18 @@ class NetworksPage(Page):
             self.set_status(f"Not removed: {words(e)}", "error")
             return
         await self.refresh_rows()
-        from mmw.commands.network import settle_removal
+        from mmw.commands.network import others_note, settle_removal
         left = await asyncio.to_thread(settle_removal, self.app.cfg, net)
         for problem in left.problems:
             self.notify(problem, severity="warning")
         if left.dirs:
             if await self.app.push_screen_wait(ConfirmDialog(
                     "Delete published files?",
-                    f"Also delete all published files?\n  [dim]{escape(str(net.root))}[/dim]",
+                    f"Also delete all published files?\n  [dim]{escape(str(net.root))}[/dim]"
+                    + (f"\n{escape(others_note(left))}" if left.others else ""),
                     confirm_label="Yes", cancel_label="No")):
                 await self.app.push_screen_wait(
-                    DeleteProgressModal(f"Deleting — {net.name}", left.dirs))
+                    DeleteProgressModal(f"Deleting — {net.name}", left.dirs, left.root))
 
 
 async def start_transfer(page, verb: str, net: "config.NetworkConfig", *, when: str | None = None) -> None:

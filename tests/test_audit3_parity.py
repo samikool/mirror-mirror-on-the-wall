@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from debs import make_deb
 from mmw import cli
 from mmw.core import config
+from mmw.core.publisher.manifest import ManifestHeader, write_manifest
 from mmw.core.pool import Pool
 from mmw.site.mset import open_set, root_at
 from site_jobs import job_done, to_section, wait_job
@@ -211,11 +212,36 @@ def test_a_wrong_network_is_refused_and_nothing_is_written(conf, args, said):
 def test_removing_a_network_can_delete_what_it_published(conf, tmp_path):
     (tmp_path / "pub" / "u").mkdir(parents=True)
     (tmp_path / "pub" / "u" / "f").write_text("x")
+    write_manifest(tmp_path / "pub" / ".mmw/manifest.jsonl", ManifestHeader("lab", "20261101T000000Z", None, True), [("u/f", "0")])
     said = _mmw(conf, "network", "remove", "lab", "--yes")
     assert str(tmp_path / "pub") in said and (tmp_path / "pub" / "u" / "f").exists()
     _mmw(conf, "network", "add", "lab", "--select", "ubuntu", "--root", tmp_path / "pub")
-    assert "1 file(s) deleted" in _mmw(conf, "network", "remove", "lab", "--yes", "--delete-files")
+    assert "2 file(s) deleted" in _mmw(conf, "network", "remove", "lab", "--yes", "--delete-files")
     assert not (tmp_path / "pub").exists()
+
+
+@pytest.mark.parametrize("record", [True, False])
+def test_removing_a_network_never_deletes_what_mmw_did_not_publish(conf, tmp_path, record):
+    pub = tmp_path / "pub"
+    for rel in ("u/f", "UPGRADE.md", "my-site/index.html", "notes.txt"):
+        (pub / rel).parent.mkdir(parents=True, exist_ok=True)
+        (pub / rel).write_text("x")
+    if record:
+        write_manifest(pub / ".mmw/manifest.jsonl", ManifestHeader("lab", "20261101T000000Z", None, True),
+                       [("UPGRADE.md", "0"), ("u/f", "0")])
+    else:                                       # prune off: no record, only mmw's own names are known
+        (pub / ".mmw").mkdir()
+    said = _mmw(conf, "network", "remove", "lab", "--yes", "--delete-files")
+    assert "which stays:" in said and "my-site" in said and "notes.txt" in said
+    assert (pub / "my-site/index.html").exists() and (pub / "notes.txt").exists()
+    assert not (pub / "UPGRADE.md").exists() and not (pub / ".mmw").exists() and (pub / "u").exists() is not record
+
+
+def test_a_root_never_published_to_is_left_alone(conf, tmp_path):
+    (tmp_path / "pub").mkdir()
+    (tmp_path / "pub" / "thesis.odt").write_text("x")
+    _mmw(conf, "network", "remove", "lab", "--yes", "--delete-files")
+    assert (tmp_path / "pub" / "thesis.odt").exists()
 
 
 def test_settings_show_and_change(conf, tmp_path):

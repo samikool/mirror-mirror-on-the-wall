@@ -129,7 +129,7 @@ def test_edit_rename_moves_state_and_the_list_follows(tmp_path, monkeypatch):
 
 def test_remove_clears_the_ledger_and_declining_keeps_the_published_files(tmp_path, monkeypatch):
     root = tmp_path / "srv" / "lab"
-    root.mkdir(parents=True)
+    (root / ".mmw").mkdir(parents=True)                      # published to
     cleared = []
     monkeypatch.setattr(N, "clear_ledger", lambda d, name: cleared.append(name))
 

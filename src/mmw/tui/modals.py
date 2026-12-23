@@ -18,8 +18,10 @@ from mmw.tui.ui.widgets import Button
 class DeleteProgressModal(LiveHitTest, ModalScreen[None]):
     BINDINGS = [Binding("escape", "noop", "", show=False)]
 
-    def __init__(self, title: str, dirs: list[Path]):
+    def __init__(self, title: str, dirs: list[Path], root: Path | None = None):
+        """`root`: a folder that goes too, if that leaves it empty."""
         super().__init__()
+        self._root = root
         self._title = title
         self._dirs = [d for d in dirs if disk_io.ops.exists(d)]
         self._deleted = 0
@@ -56,7 +58,7 @@ class DeleteProgressModal(LiveHitTest, ModalScreen[None]):
 
     def _count_files(self) -> int:
         return sum(
-            sum(len(files) for _, _, files in disk_io.ops.walk(d))
+            1 if disk_io.ops.is_file(d) else sum(len(files) for _, _, files in disk_io.ops.walk(d))
             for d in self._dirs
         )
 
@@ -66,7 +68,7 @@ class DeleteProgressModal(LiveHitTest, ModalScreen[None]):
         def one() -> None:
             with self._lock:
                 self._deleted += 1
-        delete_trees(self._dirs, one)
+        delete_trees(self._dirs, one, self._root)
 
     def _tick(self) -> None:
         with self._lock:

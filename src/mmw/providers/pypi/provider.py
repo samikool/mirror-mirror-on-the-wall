@@ -12,14 +12,17 @@ import threading
 import zipfile
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
 from mmw.core import disk_io
-from mmw.core.format import fmt_size
+from mmw.core.format import failure_reason, fmt_size
 from mmw.core.history import UnitHistory
 from mmw.providers.base import (BaseProvider, Dimension, MetadataFile, PackageInfo, ProgressUnit,
                                 ResolveContext, Site, SourceDescription, SourceField)
+from mmw.providers.absent import dump as absent_json
+from mmw.providers.absent import some, source_candidates, still_gone
 from mmw.providers.pypi import build
 from mmw.providers.pypi import history as hist
 from mmw.providers.pypi import index, records, simple
@@ -30,6 +33,7 @@ from mmw.providers.pypi.requirements import resolve_requirements
 from mmw.providers.pypi.targets import ARCHES, PLATFORMS, PYTHONS, Target, targets
 
 REPORT_PATH = ".pypi-meta/report.json"
+ABSENT_PATH = ".pypi-meta/absent.json"      # `providers.absent`: kept by the flow's universal unit
 
 
 class _Universe:
@@ -38,6 +42,7 @@ class _Universe:
     def __init__(self, cache: index.IndexCache, context: ResolveContext, say=None):
         self.cache, self.context, self.say = cache, context, say
         self.failures: list[str] = []
+        self.unreadable: set[tuple[str, str]] = set()
 
     def names(self):
         return self.cache.names()
@@ -51,7 +56,7 @@ class _Universe:
     def prefetch(self, files):
         self.failures += index.fetch_metadata(self.cache, files, index._client,
                                               threads=self.context.max_connections, say=self.say,
-                                              stop_event=self.context.stop_event)
+                                              stop_event=self.context.stop_event, unreadable=self.unreadable)
 
     def metadata(self, file):
         return self.cache.requires(file.metadata_sha256) if file.metadata_sha256 else None
@@ -72,6 +77,17 @@ class _PinnedUniverse:
             self.cache.unread.update(result.failed)
             self.fresh.add(name)
         return self.cache.files(name)
+
+    def lacks(self, name, version):
+        """Did the page list a file of this release that isn't there?"""
+        left_out = self.cache.absent
+        if not left_out:
+            return False
+        self.cache.absent = set()
+        try:
+            return any(f.version == version and f.url in left_out for f in self.cache.files(name))
+        finally:
+            self.cache.absent = left_out
 
 
 class _Catalog:
@@ -143,6 +159,7 @@ class PypiProvider(BaseProvider):
     retries_failures = True
     site_per_base = False
     private_prefixes = (pypub.META_PREFIX,)
+    drifting_prefixes = (ABSENT_PATH,)
     fields = (
         SourceField("name", "Name", "text"),
         SourceField("label", "Label", "text"),
@@ -269,14 +286,19 @@ class PypiProvider(BaseProvider):
                 errors.append(f"{source.name}: requirements not read — {e}")
         cache = index.IndexCache(context.mirror_dir)
         catalog = _Catalog(cache)
+        absent = self._absent(source, context)
         # Without the config (tests, previews) nothing is trimmed.
         catalog.window_days = (records.widest_window(context.cfg, source.identity)
                                if context.cfg is not None else None)
         units: list = []
         if source.all:
-            if not self._resolve_all(source, cache, catalog, context, say, notes, errors):
+            if not self._resolve_all(source, cache, catalog, context, say, notes, errors, absent):
                 return ResolvedSource(source, [], notes, errors)
             units += self._flow_units(source, "all")
+        cache.absent = absent           # (_resolve_all sets it too: never before its refresh)
+        if absent:
+            notes.append(f"⚠ {source.name}: {len(absent)} file(s) PyPI lists but doesn't have, left out until it "
+                         f"does: {some(urlsplit(u).path.rsplit('/', 1)[1] for u in absent)}")
         if lines_read and not lines:
             # Emptied on purpose: the requirements units sync to empty (and
             # retention gives lockfiles their grace), never to their old set.
@@ -298,6 +320,14 @@ class PypiProvider(BaseProvider):
             self.catalog[source.identity] = catalog
         return ResolvedSource(source, units, notes, errors)
 
+    def _absent(self, source, context) -> set[str]:
+        """What the source's last sync was told isn't there, and still isn't."""
+        asked = source_candidates(context.mirror_dir, [u.name for u in self.expand(source)], ABSENT_PATH)
+        if not asked:
+            return set()
+        with index._client() as client:
+            return still_gone(client, asked, stop_event=context.stop_event)
+
     def _resolve_requirements(self, source, lines, cache, catalog, context, say, notes, errors) -> bool:
         ts = targets(source.pythons, source.platforms, source.arches)
         if context.mirror_dir:
@@ -310,8 +340,8 @@ class PypiProvider(BaseProvider):
         say(f"{source.name}: resolving the requirements list ({len(lines)} lines) for {len(ts)} target(s)…")
         result = resolve_requirements(
             lines, ts, source.floors, sdists=source.sdists, universe=universe,
-            compile_fn=lambda reqs, t: uvmod.compile_for(reqs, t, source.floors, index_url=uvmod.INDEX_URL,
-                                                         cache_dir=uv_cache),
+            compile_fn=lambda reqs, t, exclude=(): uvmod.compile_for(
+                reqs, t, source.floors, index_url=uvmod.INDEX_URL, cache_dir=uv_cache, exclude=exclude),
             build_fn=lambda f: _build_requires(f, cache), stop_event=context.stop_event, progress=say)
         if context.stop_event is not None and context.stop_event.is_set():
             errors.append(f"{source.name}: stopped while resolving the requirements list")
@@ -327,7 +357,7 @@ class PypiProvider(BaseProvider):
                      f"{len(ts) - len(result.failed)} target(s); {result.report.summary()}")
         return True
 
-    def _resolve_all(self, source, cache, catalog, context, say, notes, errors) -> bool:
+    def _resolve_all(self, source, cache, catalog, context, say, notes, errors, absent) -> bool:
         say(f"{source.name}: reading the PyPI index…")
         refreshed = index.refresh(cache, index._client, threads=context.max_connections, say=say,
                                   stop_event=context.stop_event)
@@ -340,9 +370,15 @@ class PypiProvider(BaseProvider):
             return False
         cache.unread.update(refreshed.failed)
         if refreshed.failed:
-            notes.append(f"{source.name}: {len(refreshed.failed)} project page(s) could not be read; "
-                         f"their previous state is used: {', '.join(refreshed.failed[:5])}"
-                         f"{'…' if len(refreshed.failed) > 5 else ''}")
+            errors.append(f"{source.name}: {len(refreshed.failed)} project page(s) could not be read; "
+                          f"their previous state is used: {some(refreshed.failed)}")
+        if refreshed.stale:
+            notes.append(f"⚠ {source.name}: PyPI answered with an older page than its listing names for "
+                         f"{len(refreshed.stale)} project(s); the next sync asks again: {some(refreshed.stale)}")
+        if refreshed.gone:
+            notes.append(f"⚠ {source.name}: {len(refreshed.gone)} project(s) PyPI lists but has no page for, taken "
+                         f"as removed until it does: {some(refreshed.gone)}")
+        cache.absent = absent
         if not cache.backfill_requires(say=say, stop_event=context.stop_event):
             errors.append(f"{source.name}: stopped while indexing the cached core metadata")
             return False
@@ -354,9 +390,10 @@ class PypiProvider(BaseProvider):
         if context.stop_event is not None and context.stop_event.is_set():
             errors.append(f"{source.name}: stopped while resolving dependencies")
             return False
-        if universe.failures:
-            notes.append(f"{source.name}: core metadata unreadable for {len(universe.failures)} file(s); "
-                         f"their dependencies are reported unknown: {universe.failures[0]}")
+        if universe.unreadable:
+            errors.append(f"{source.name}: {len(universe.unreadable)} release(s) left for the next sync, what they "
+                          f"need could not be read: {some(f'{n}=={v}' for n, v in universe.unreadable)} — "
+                          f"{failure_reason(universe.failures[0].split(': ', 1)[-1])}")
         catalog.keep, catalog.report = keep, report
         files = {f.filename: f for unit in keep.files.values() for f in unit.values()}
         notes.append(f"{source.name}: {len(cache.names())} projects → {len(files)} files, "
@@ -457,7 +494,10 @@ class PypiProvider(BaseProvider):
         kept = sorted(keep.files.get(key, {}).values(), key=lambda f: f.repo_path)
         current = [_package(f) for f in kept]
         held = {p.repo_path for p in current}
-        before = hist.load(history.read(hist.HISTORY_PATH))
+        before, never = self._obtainable(cat, hist.load(history.read(hist.HISTORY_PATH)), history, held)
+        if never and status_callback:
+            status_callback(f"⚠ {len(never)} file(s) removed from PyPI before they could be downloaded, "
+                            f"no longer asked for: {some(never)}")
         carried = []
         if key == UNIVERSAL and mirror_config.options.get("flow") == "req" and cat.failed:
             # A failed target's pure files are not in this resolve; whatever the
@@ -493,6 +533,8 @@ class PypiProvider(BaseProvider):
         unit_records, removed = self._records(cat, kept, [*retained, *carried], history)
         if removed and status_callback:
             status_callback(f"{len(removed)} retained file(s) removed from PyPI")
+        if key == UNIVERSAL and cat.cache.absent:
+            metadata.append(MetadataFile(url="", repo_path=ABSENT_PATH, content=absent_json(cat.cache.absent)))
         metadata.append(MetadataFile(url="", repo_path=REPORT_PATH, content=report.to_json(removed)))
         metadata.append(MetadataFile(url="", repo_path=hist.HISTORY_PATH, content=hist.dump(advanced)))
         metadata.append(MetadataFile(url="", repo_path=records.RECORDS_PATH,
@@ -500,7 +542,31 @@ class PypiProvider(BaseProvider):
         return packages, metadata
 
     @staticmethod
-    def _records(cat, kept, older, history):
+    def _universe(cat):
+        return cat.cache if cat.keep is not None or cat.pinned is None else cat.pinned
+
+    @classmethod
+    def _obtainable(cls, cat, before, history, current):
+        """(the history without what can't be had, its release names): history
+        lists what was wanted, so a file that never came would be asked for
+        until its retention ends. It stays while PyPI lists it."""
+        older = {path: e for path, e in before.items() if path not in current}
+        pooled = history.pooled({e.sha256 for e in older.values()})
+        listed: dict[str, set[str]] = {}
+        out, never = dict(before), []
+        for path, e in older.items():
+            project = e.item_id.split("==", 1)[0]
+            if e.sha256 in pooled or project in cat.cache.unread:
+                continue
+            if project not in listed:
+                listed[project] = {f.repo_path for f in cls._universe(cat).files(project)}
+            if path not in listed[project] and project not in cat.cache.unread:     # (reading it may have failed)
+                del out[path]
+                never.append(e.item_id)
+        return out, never
+
+    @classmethod
+    def _records(cls, cat, kept, older, history):
         """Current files from the index; retained/carried ones from the last
         records, their yank state refreshed from the index. A unit synced
         before records existed has none: those come from the index outright.
@@ -512,7 +578,7 @@ class PypiProvider(BaseProvider):
             project = p.item_id.split("==", 1)[0]
             by_project.setdefault(project, []).append(p)
         removed = []
-        universe = cat.cache if cat.keep is not None or cat.pinned is None else cat.pinned
+        universe = cls._universe(cat)
         for project, packages in by_project.items():
             now = {f.repo_path: f for f in universe.files(project)}
             for p in packages:

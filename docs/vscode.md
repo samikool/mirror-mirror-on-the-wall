@@ -25,8 +25,9 @@ always included.
 
 Which extensions: the **top N** most-installed, an explicit **list of ids**
 (their dependencies and extension-pack members come along), or **all** of
-them (over 100,000 — run `mmw dry-run` first). Latest release only;
-prereleases only if you ask.
+them (over 100,000 — run `mmw dry-run` first). Latest release only. With
+`prerelease = true` a newer prerelease comes beside the release, as VS Code
+installs the release unless told otherwise.
 
 Only the Microsoft Marketplace. Copilot, Settings Sync and telemetry are not
 mirrored, and extensions are licensed for use with Microsoft's VS Code
@@ -81,6 +82,17 @@ and bundle stay on the last complete point. Sync again, or fetch just the
 missing files with `mmw retry-failed` (**Retry missing** in the TUI). Install
 counts and ratings change daily: they make no point of their own, and the
 gallery shows them as they were when its point was recorded.
+
+What Microsoft itself doesn't have doesn't hold the rest back for good. A file
+that is listed but answered with 404 fails that sync. If the next sync gets the
+same answer, it is left out and named (⚠): the version or build before it stays
+in its place, and every sync asks for it again. A build the update API stops
+naming stays too, with a warning. When Microsoft pulls a build and names an
+older one the latest, so does the mirror.
+
+A package is checked against the SHA-256 the Marketplace states. Files with
+none stated must at least be what they claim to be: a login page or half a
+package is refused, and fetched again.
 
 Sync progress counts extensions, not individual assets. An extension finishes
 when all its selected assets are downloaded or already pooled; a failed asset

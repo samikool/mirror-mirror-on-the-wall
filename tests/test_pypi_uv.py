@@ -74,7 +74,9 @@ def test_macos_floor_is_passed_as_deployment_target(tmp_path, monkeypatch):
     monkeypatch.setattr(uvmod, "_run_uv", lambda cmd, text, env, timeout, cancelled: seen.append(env) or Done())
     uvmod.compile_for(["x"], Target("3.12", "macos", "arm64"), Floors(), index_url="http://x", cache_dir=tmp_path)
     uvmod.compile_for(["x"], T, Floors(), index_url="http://x", cache_dir=tmp_path)
-    assert seen[0]["MACOSX_DEPLOYMENT_TARGET"] == "11.0" and "MACOSX_DEPLOYMENT_TARGET" not in seen[1]
+    assert len(seen) == 4                       # each for its first and its last patch release
+    assert all(env["MACOSX_DEPLOYMENT_TARGET"] == "11.0" for env in seen[:2])
+    assert not any("MACOSX_DEPLOYMENT_TARGET" in env for env in seen[2:])
 
 
 @pytest.mark.parametrize("raised", [__import__("subprocess").TimeoutExpired(["uv"], 5), OSError("no uv")])

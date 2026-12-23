@@ -51,12 +51,12 @@ def _throttled(echo, every: float = 10.0):
     return say
 
 
-def resolve_and_report(cfg: config.Config, echo=typer.echo):
+def resolve_and_report(cfg: config.Config, echo=typer.echo, warnings: list[str] | None = None):
     """Expand any "all" dimensions, telling the user what they expanded to.
 
     A blank suites/components/arches list means "everything upstream serves";
     it must never quietly become a hundred mirrors, so what it resolved to is
-    printed before anything is fetched.
+    printed before anything is fetched. Notes that warn are added to `warnings`.
     """
     from mmw.providers.base import ResolveContext
     stop = threading.Event()
@@ -76,6 +76,8 @@ def resolve_and_report(cfg: config.Config, echo=typer.echo):
         raise KeyboardInterrupt
     for note in notes:
         echo(f"  {note}")
+        if warnings is not None and note.startswith("⚠"):
+            warnings.append(note.removeprefix("⚠").strip())
     for err in errors:
         echo(f"  ⚠  {err}")
     return mirrors, errors
@@ -115,7 +117,8 @@ async def _mirror_all_inner(cfg, mirror_dir, summaries, mirror_errors, executor)
     releases = ReleaseSnapshots()
     keys_coord = KeySyncCoordinator(mirror_dir)
 
-    mirrors, resolve_errors = resolve_and_report(cfg)
+    left_out: list[str] = []        # said again at the end: not a failure, and easily missed above
+    mirrors, resolve_errors = resolve_and_report(cfg, warnings=left_out)
     from mmw.core.item_progress import ItemProgressSession
     items = ItemProgressSession(mirrors)
 
@@ -176,6 +179,9 @@ async def _mirror_all_inner(cfg, mirror_dir, summaries, mirror_errors, executor)
                 typer.echo("  ⚠ metadata NOT updated — mirror serves the previous index", err=True)
             for err in summary.key_errors:
                 typer.echo(f"  ⚠ GPG key: {err}", err=True)
+            for warning in summary.warnings:
+                typer.echo(f"  ⚠ {warning}", err=True)
+                left_out.append(f"{mirror.name}: {warning}")
 
     if keys_coord.results:
         typer.echo("\nGPG keys:")
@@ -205,6 +211,8 @@ async def _mirror_all_inner(cfg, mirror_dir, summaries, mirror_errors, executor)
                    f"={counts.pooled:,} from pool  ✗{counts.failed:,} failed")
     typer.echo(f"\n  Transferred: {_fmt_size(total_bytes)}")
 
+    if left_out:
+        typer.echo("\n" + "\n".join(f"  ⚠ {line}" for line in left_out), err=True)
     if total_key_errors:
         typer.echo(
             f"\n  ⚠ {total_key_errors} GPG key fetch failure(s) — airgapped clients may be unable to verify.",

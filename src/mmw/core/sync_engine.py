@@ -287,9 +287,17 @@ async def sync_mirror(
     from mmw.core.history import UnitHistory
     history = (await loop.run_in_executor(executor, UnitHistory, pool, mirror.name)
                if commit_refs else None)
+    warnings: list[str] = []
+
+    def said(text: str) -> None:
+        # A status line is gone in a moment. One that warns stays with the outcome.
+        if text.startswith("⚠"):
+            warnings.append(text.removeprefix("⚠").strip())
+        if events.phase:
+            events.phase(text)
     packages, metadata = await loop.run_in_executor(
         executor,
-        lambda: fetch_all_threaded(provider, mirror, status_callback=events.phase,
+        lambda: fetch_all_threaded(provider, mirror, status_callback=said,
                                    history=history, stop_event=stop_event,
                                    **({"releases": releases} if releases is not None else {})),
     )
@@ -352,6 +360,7 @@ async def sync_mirror(
         commit_refs=commit_refs,
     )
     summary.items = tracker.counts
+    summary.warnings = warnings
 
     if keys is not None and not (stop_event and stop_event.is_set()):
         if events.phase:

@@ -216,7 +216,9 @@ def catalog_files(pool, units, cache_dir: Path, *, recheck: bool = False,
 
 def updates(pool, units) -> dict:
     """{identity: {quality: {"latest": commit, "builds": {commit: json}}}}."""
+    from mmw.providers.vscode.updates import latest_path, newest
     out: dict = {}
+    named: dict = {}
     for unit in units:
         if unit.dims.get("kind") not in ("desktop", "server"):
             continue
@@ -230,10 +232,12 @@ def updates(pool, units) -> dict:
             ident, quality = parts[2], parts[3]
             entry = out.setdefault(ident, {}).setdefault(quality, {"latest": "", "builds": {}})
             entry["builds"][build["version"]] = build
-    for qualities in out.values():
-        for entry in qualities.values():
-            entry["latest"] = max(entry["builds"].values(),
-                                  key=lambda b: b.get("timestamp") or 0)["version"]
+            if (ident, quality) not in named:
+                named[ident, quality] = (_read_json(pool, unit.name, latest_path(ident, quality)) or {}).get("version")
+    for ident, qualities in out.items():
+        for quality, entry in qualities.items():
+            commit = named.get((ident, quality))
+            entry["latest"] = commit if commit in entry["builds"] else newest(entry["builds"].values())["version"]
     return out
 
 

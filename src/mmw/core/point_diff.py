@@ -11,6 +11,7 @@ import bz2
 import gzip
 import io
 import lzma
+import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from threading import Lock
@@ -125,7 +126,9 @@ def packages_of(files: dict[str, str], read) -> dict[tuple[str, str], str]:
     first variant present of each). `read(path)` gives a path's bytes. The
     result is shared with the cache: read it, never change it. An index that
     can't be read is left out."""
-    parts = [p for path in _indexes(files) if (p := _cached(files[path], path, read)) is not None]
+    if not (indexes := _indexes(files)):
+        return _by_path(files)
+    parts = [p for path in indexes if (p := _cached(files[path], path, read)) is not None]
     if len(parts) == 1:
         return parts[0]
     out: dict[tuple[str, str], str] = {}
@@ -134,6 +137,53 @@ def packages_of(files: dict[str, str], read) -> dict[tuple[str, str], str]:
             old = out.get(key)
             if old is None or version_cmp(v, old) > 0:
                 out[key] = v
+    return out
+
+
+class _Pep440(str):
+    """A PyPI version: `1.0rc1` comes before `1.0`, which Debian's order has
+    the other way round."""
+
+
+def _order(a: str, b: str) -> int:
+    if isinstance(a, _Pep440) and isinstance(b, _Pep440):
+        from packaging.version import Version
+        va, vb = Version(a), Version(b)
+        return (va > vb) - (va < vb)
+    return version_cmp(a, b)
+
+
+_VSIX = "/Microsoft.VisualStudio.Services.VSIXPackage"
+_BUILD = re.compile(r"vscode\.download\.prss\.microsoft\.com/(?:.*/)?([^/]+)/([0-9a-f]{40})/([^/]+)")
+
+
+def _named_by_path(path: str) -> "tuple[str, str] | None":
+    """(package, version) a PyPI or VS Code file is: these have no index, and
+    the path says it. A build has no version there, so its commit names it."""
+    if path.startswith("files.pythonhosted.org/packages/"):
+        from packaging.utils import InvalidSdistFilename, InvalidWheelFilename, parse_sdist_filename, parse_wheel_filename
+        from packaging.version import InvalidVersion
+        name = path.rsplit("/", 1)[1]
+        try:
+            found = parse_wheel_filename(name) if name.endswith(".whl") else parse_sdist_filename(name)
+        except (InvalidWheelFilename, InvalidSdistFilename, InvalidVersion):    # `.metadata`, an egg
+            return None
+        return found[0], _Pep440(found[1])
+    if path.endswith(_VSIX):
+        parts = path.split("/")                 # host/extensions/publisher/name/version/stamp/asset
+        return (f"{parts[2]}.{parts[3]}".lower(), parts[4]) if len(parts) == 7 and parts[1] == "extensions" else None
+    if m := _BUILD.fullmatch(path):
+        return f"{m[3]} {m[1]} {m[2][:7]}", ""
+    return None
+
+
+def _by_path(files) -> dict[tuple[str, str], str]:
+    out: dict[tuple[str, str], str] = {}
+    for path in files:
+        if (named := _named_by_path(path)) is not None:
+            key = (named[0], "")
+            if key not in out or _order(named[1], out[key]) > 0:
+                out[key] = named[1]
     return out
 
 
@@ -154,7 +204,7 @@ def diff(a: dict, b: dict) -> PointDiff:
         elif new is None:
             removed.append((*key, old, None))
         elif old != new:
-            order = version_cmp(new, old)
+            order = _order(new, old)
             if order > 0:
                 upgraded.append((*key, old, new))
             elif order < 0:
@@ -196,10 +246,12 @@ def brings_counts(counts) -> str:
 def lines(d: PointDiff, limit: int | None = None) -> list[str]:
     """Each change on its own line, upgrades first:
     `~ alpha 1.0 → 1.1 (amd64)`, `+ gamma 2.0 (all)`, `− delta 0.5 (amd64)`."""
-    out = [f"~ {p} {o} → {n} ({a})" for p, a, o, n in d.upgraded]
-    out += [f"↓ {p} {o} → {n} ({a})" for p, a, o, n in d.downgraded]
-    out += [f"+ {p} {n} ({a})" for p, a, _o, n in d.added]
-    out += [f"− {p} {o} ({a})" for p, a, o, _n in d.removed]
+    def line(sign, package, arch, version):
+        return " ".join(x for x in (sign, package, version, f"({arch})" if arch else "") if x)
+    out = [line("~", p, a, f"{o} → {n}") for p, a, o, n in d.upgraded]
+    out += [line("↓", p, a, f"{o} → {n}") for p, a, o, n in d.downgraded]
+    out += [line("+", p, a, n) for p, a, _o, n in d.added]
+    out += [line("−", p, a, o) for p, a, o, _n in d.removed]
     if limit is not None and len(out) > limit:
         return [*out[:limit], f"… and {len(out) - limit} more"]
     return out
@@ -258,7 +310,7 @@ def version_in(name: str, packages: dict) -> "str | None":
     """`name`'s version in one `packages_of` — the highest across its arches."""
     best = None
     for (package, _arch), v in packages.items():
-        if package == name and (best is None or version_cmp(v, best) > 0):
+        if package == name and (best is None or _order(v, best) > 0):
             best = v
     return best
 

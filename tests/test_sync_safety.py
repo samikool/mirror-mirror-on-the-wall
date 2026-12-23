@@ -199,6 +199,8 @@ def test_by_hash_backoff_is_interruptible(monkeypatch):
 # ── 4. package retry policy ──────────────────────────────────────────────────
 
 class _StreamResp:
+    headers = {}
+
     def __init__(self, status, body=b"", ):
         self.status_code = status
         self._body = body
@@ -325,6 +327,7 @@ def test_concurrent_downloads_of_one_url_never_pool_a_partial(pool, monkeypatch)
 
     class _Resp:
         status_code = 200
+        headers = {}
 
         def __init__(self, started, go):
             self._started, self._go = started, go

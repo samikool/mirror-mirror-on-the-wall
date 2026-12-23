@@ -15,6 +15,8 @@ import httpx
 UPDATE_URL = "https://update.code.visualstudio.com/api/update/{ident}/{quality}/{commit}"
 OLD_COMMIT = "7c4205b5c6e52a53b81c69d2b2dc8a627abaa0ba"
 RETAIN_PREVIOUS = 2
+LATEST = ".vscode-meta/latest/"
+PREVIOUS = ".vscode-meta/previous/"
 ATTEMPTS = 6
 BACKOFF = 1.0                      # seconds, doubled per retry; tests set 0
 _REQUIRED = ("url", "version", "sha256hash")
@@ -61,19 +63,45 @@ def latest(client, ident: str, quality: str, *, on_wait=None) -> dict | None:
     return data
 
 
-def retained(current: dict, history, ident: str, quality: str) -> list[dict]:
-    """`current` first, then up to RETAIN_PREVIOUS earlier commits this unit
-    already holds, newest first."""
-    keep = [current]
-    previous = []
-    for path in history.paths(f".vscode-meta/update/{ident}/{quality}/"):
-        raw = history.read(path)
-        try:
-            data = json.loads(raw) if raw else None
-        except ValueError:
-            data = None
-        if data and data.get("version") != current["version"] and \
-                all(data.get(k) for k in _REQUIRED):
-            previous.append(data)
-    previous.sort(key=lambda d: d.get("timestamp") or 0, reverse=True)
-    return keep + previous[:RETAIN_PREVIOUS]
+def latest_path(ident: str, quality: str) -> str:
+    """{"version": commit}: the build upstream names the latest, stored only
+    while that isn't the newest one kept (upstream pulled a newer one)."""
+    return f"{LATEST}{ident}/{quality}.json"
+
+
+def previous_path(ident: str, quality: str) -> str:
+    """The builds held before one that hasn't been fetched yet: should it turn
+    out not to exist, they are what there is."""
+    return f"{PREVIOUS}{ident}/{quality}.json"
+
+
+def _read(history, path):
+    raw = history.read(path)
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError:
+        return None
+
+
+def _age(build: dict):
+    return build.get("timestamp") or 0
+
+
+def held(history, ident: str, quality: str) -> list[dict]:
+    """The builds of this unit whose file the pool has, newest first. (Its
+    refs also name what it wanted and never got.)"""
+    known = [_read(history, path) for path in history.paths(f".vscode-meta/update/{ident}/{quality}/")]
+    known += _read(history, previous_path(ident, quality)) or []
+    builds = {b["version"]: b for b in known if isinstance(b, dict) and all(b.get(k) for k in _REQUIRED)}
+    pooled = history.pooled({b["sha256hash"] for b in builds.values()})
+    return sorted((b for b in builds.values() if b["sha256hash"] in pooled), key=_age, reverse=True)
+
+
+def last_named(history, builds: list[dict], ident: str, quality: str) -> dict:
+    """Of `builds`, the one upstream last named the latest."""
+    named = (_read(history, latest_path(ident, quality)) or {}).get("version")
+    return next((b for b in builds if b["version"] == named), builds[0])
+
+
+def newest(builds) -> dict:
+    return max(builds, key=_age)

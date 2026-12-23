@@ -69,7 +69,7 @@ def test_pick_prefers_the_platform_build_and_skips_prereleases():
                         _v("1.9.0", "win32-x64"), _v("1.9.0")]}
     assert mp.pick_versions(ext, "linux-x64", prerelease=False) == [ext["versions"][1]]
     assert mp.pick_versions(ext, "darwin-arm64", prerelease=False) == [ext["versions"][3]]
-    assert mp.pick_versions(ext, "linux-x64", prerelease=True) == [ext["versions"][0]]
+    assert mp.pick_versions(ext, "linux-x64", prerelease=True) == ext["versions"][:2]
 
 
 def test_pick_returns_nothing_without_a_build_for_the_platform():

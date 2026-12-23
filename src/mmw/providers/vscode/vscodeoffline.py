@@ -91,6 +91,7 @@ class _Reading:
     unfetched: int = 0                    # versions a description lists that are not on disk
     statistics: dict = field(default_factory=dict)
     unfetched_in: set[str] = field(default_factory=set)
+    malicious: set[str] = field(default_factory=set)      # what the mirrors' own lists name
 
     def name(self, path: Path) -> str:
         return path.relative_to(self.root).as_posix()
@@ -194,6 +195,9 @@ def _read_extension(r: _Reading, d: Path, statistics: dict) -> None:
             r.warnings.append(f"{r.name(d)}: no readable description — not adopted")
         return
     ident, top = objects[0]
+    if ident in r.malicious:            # fetched before it was listed
+        r.warnings.append(f"{ident}: this mirror's own list calls it malicious — not adopted")
+        return
     kept: dict[tuple, dict] = {}
     named: set[str] = set()             # version folders some description names
     tried: set[tuple] = set()
@@ -345,9 +349,9 @@ def _stamp(r: _Reading) -> str:
     return datetime.fromtimestamp(mtime, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
-def _gallery(r: _Reading) -> dict[str, bytes]:
+def _gallery(r: _Reading, lacking=frozenset()) -> dict[str, bytes]:
     """`vscode-gallery/…` as VscodeProvider._gallery makes it, from the
-    synthesized descriptions."""
+    synthesized descriptions. `lacking`: served paths of builds not to offer."""
     from types import SimpleNamespace
 
     from mmw.providers.vscode import image as gallery_image
@@ -355,7 +359,10 @@ def _gallery(r: _Reading) -> dict[str, bytes]:
     from mmw.resources import gallery_script_bytes
     units = [SimpleNamespace(name=UNIT, dims={"kind": "extensions"}),
              SimpleNamespace(name=UNIT, dims={"kind": "server"})]
-    with RowsPool(UNIT, r.files, r.meta) as pool:
+    from mmw.providers.vscode.provider import asset_repo_path
+    meta = {rel: raw for rel, raw in r.meta.items() if not (
+        lacking and rel.startswith(".vscode-meta/update/") and asset_repo_path(json.loads(raw)["url"]) in lacking)}
+    with RowsPool(UNIT, r.files, meta) as pool:
         updates = vpub.updates(pool, units)
         catalog_json, hosts = vpub.catalog_files(pool, units, pool.dir / "cache", recheck=True)
     d = vpub.GALLERY_DIR
@@ -402,9 +409,16 @@ def _short(part: Path, folder: Path) -> str:
 
 
 def _tree(path: Path, mirrors) -> ProviderTree:
-    from mmw.providers.vscode.provider import MALICIOUS_URL, asset_repo_path
+    from mmw.providers.vscode.provider import MALICIOUS_URL, _malicious_ids, asset_repo_path
     r = _Reading(mirrors[0][1])
     stamps = []
+    for _part, root in mirrors:         # every list first: one mirror's names what another still has
+        listed = root / "malicious.json"
+        if disk_io.ops.is_file(listed) and not disk_io.ops.is_symlink(listed):
+            try:
+                r.malicious |= _malicious_ids(disk_io.ops.read_bytes(listed))
+            except (OSError, ValueError) as exc:
+                r.warnings.append(f"{listed}: unreadable ({exc}) — nothing kept out by it")
     for part, root in mirrors:
         r.root = root
         before = len(r.warnings)
@@ -423,5 +437,6 @@ def _tree(path: Path, mirrors) -> ProviderTree:
     return ProviderTree(repo="vscode", source="vscodeoffline", path=mirrors[0][1] if not many else path,
                         stamp=max(stamps), files=r.files, expected=r.expected, generated=_gallery(r),
                         missing=sorted(set(r.missing) - set(r.files)), warnings=r.warnings,
+                        without=lambda lacking: _gallery(r, lacking),
                         parts=[root for _p, root in mirrors] if many else [],
                         data_parts=[root for _p, root in mirrors] if many else [])

@@ -51,6 +51,9 @@ class _History:
     def checksum(self, path):
         return self.checksums.get(path)
 
+    def pooled(self, checksums):
+        return set(checksums)                   # every file these tests retain was downloaded
+
 
 def _fetch(prov, unit, history=None):
     return prov.fetch_all(unit, None, history=history or _History())
@@ -422,6 +425,9 @@ def test_removed_wheel_is_yanked(tmp_path, up, status):
         up.status["app"] = status
     app["serial"] += 1
     records, report = sync()
+    if status == 404:                           # still listed: once is a failed read, twice is gone
+        assert not report.get("removed")
+        records, report = sync()
     record, = records.values()
     if status == 503:
         assert not record.yanked and not report.get("removed")

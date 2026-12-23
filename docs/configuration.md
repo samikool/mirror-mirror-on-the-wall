@@ -189,7 +189,7 @@ ids   = ["golang.go", "ms-python.python"]
 | `top_n` | int | *(unset)* | The N most-installed extensions, re-evaluated every sync. |
 | `ids` | list of string | `[]` | Extension ids, `publisher.name` (case-insensitive). Their dependencies and extension-pack members are added automatically; an id that does not exist is reported, not fatal. |
 | `all` | bool | `false` | Every extension on the marketplace — over 100,000. Very large; check `mmw dry-run` first. |
-| `prerelease` | bool | `false` | Mirror prerelease versions too. Off: the newest release per platform, even when the newest build is a prerelease. |
+| `prerelease` | bool | `false` | Mirror a newer prerelease beside the newest release. Off: the newest release per platform, even when the newest build is a prerelease. |
 
 
 ### PyPI: `provider = "pypi"`

@@ -470,10 +470,13 @@ mmw site adopt /srv/vscodeoffline --yes    # artifacts/ with extensions/ or inst
 - A **vscodeoffline** artifacts folder becomes a point of the VS Code
   repository: every extension version and build on disk, the malicious list,
   and the gallery data. Versions the descriptions list but vscodeoffline
-  never downloaded are counted in one line, not adopted.
+  never downloaded are counted in one line, not adopted. An extension that
+  the mirror's own malicious list names is left out, and said.
 - Several mirrors of one kind in the folder given (two bandersnatch mirrors,
   say) are read as **one** point, so all their packages are served — not one
   point each, of which only the newest would be.
+- A file an index names and the folder lacks is left off the pages, and the
+  rest is served; adopt says how many. Put it back and adopt again to serve it.
 - Files that differ from their index are adopted and marked; links inside
   the tree are never followed. A top folder that is a link (`web/packages`
   on another disk) is followed as part of the mirror, and adopt says where
@@ -786,7 +789,8 @@ many dated trees that is.
 mmw site verify                 # hashes every served file; exit 4 on a mismatch
 ```
 
-`mmw site verify --repair` puts wrong or missing files back from the store.
+`mmw site verify --repair` puts wrong or missing files back from the store,
+and makes PyPI's pages again where a stopped command left them half written.
 
 Never edit a served file in place: most are hardlinks into the store, and
 an edit would change every copy. nginx's generated files are the exception

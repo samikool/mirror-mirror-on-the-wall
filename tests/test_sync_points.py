@@ -103,7 +103,7 @@ def test_the_cli_sync_records_points_for_what_synced(tmp_path, monkeypatch):
     transport(monkeypatch, lambda request: httpx.Response(200, content=BODY))
     units = [config.MirrorConfig(name="one", provider="apt", source="https://one.test/apt",
                                  source_url="https://one.test/apt")]
-    monkeypatch.setattr(command, "resolve_and_report", lambda cfg: (units, []))
+    monkeypatch.setattr(command, "resolve_and_report", lambda cfg, **_: (units, []))
     monkeypatch.setattr(sync_engine, "fetch_all_threaded", lambda provider, unit, **kwargs: (
         [replace(package("asset", "https://one.test/asset", known=False), repo_path="one/asset")], []))
     seen = []
@@ -128,7 +128,7 @@ def test_ctrl_c_while_recording_points_keeps_the_sync(tmp_path, monkeypatch, cap
     transport(monkeypatch, lambda request: httpx.Response(200, content=BODY))
     units = [config.MirrorConfig(name="one", provider="apt", source="https://one.test/apt",
                                  source_url="https://one.test/apt")]
-    monkeypatch.setattr(command, "resolve_and_report", lambda cfg: (units, []))
+    monkeypatch.setattr(command, "resolve_and_report", lambda cfg, **_: (units, []))
     monkeypatch.setattr(sync_engine, "fetch_all_threaded", lambda provider, unit, **kwargs: (
         [replace(package("asset", "https://one.test/asset", known=False), repo_path="one/asset")], []))
 

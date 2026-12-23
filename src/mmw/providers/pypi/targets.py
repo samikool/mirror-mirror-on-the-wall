@@ -113,21 +113,38 @@ def is_universal(tags: frozenset[Tag]) -> bool:
 
 
 def requires_python_ok(spec: str | None, target: Target) -> bool:
-    """Does `Requires-Python` admit the target? Unparseable counts as yes, as
-    pip ignores a specifier it cannot read."""
+    """Does `Requires-Python` admit any patch release of the target's Python?
+    `!=3.9.0,!=3.9.1` is a release for 3.9. Unparseable counts as yes, as pip
+    ignores a specifier it cannot read."""
     return True if not spec else _requires_python_ok(spec, target.minor)
+
+
+# Past every patch release a Python gets (3.9 ended at 25).
+LAST_PATCH = 99
+
+
+@lru_cache
+def _patches(minor: int) -> list[Version]:
+    return [Version(f"3.{minor}.{patch}") for patch in range(LAST_PATCH + 1)]
 
 
 @lru_cache(maxsize=1 << 14)
 def _requires_python_ok(spec: str, minor: int) -> bool:
     # A few thousand distinct specifiers across all of PyPI, asked millions of times.
     try:
-        return SpecifierSet(spec).contains(Version(f"3.{minor}.0"), prereleases=True)
+        wanted = SpecifierSet(spec)
+        return any(wanted.contains(v, prereleases=True) for v in _patches(minor))
     except InvalidSpecifier:
         return True
 
 
-def marker_env(target: Target) -> dict[str, str]:
+def marker_envs(target: Target) -> list[dict[str, str]]:
+    """The target's first and last patch release: a dependency only early
+    ones need, and one only late ones need, are both the target's."""
+    return [marker_env(target), marker_env(target, LAST_PATCH)]
+
+
+def marker_env(target: Target, patch: int = 0) -> dict[str, str]:
     linux = target.platform.startswith("linux")
     if linux:
         system, sys_platform, machine = "Linux", "linux", _LINUX_ARCH[target.arch]
@@ -135,7 +152,7 @@ def marker_env(target: Target) -> dict[str, str]:
         system, sys_platform, machine = "Windows", "win32", target.arch.upper()
     else:
         system, sys_platform, machine = "Darwin", "darwin", _MAC_ARCH[target.arch]
-    full = f"3.{target.minor}.0"
+    full = f"3.{target.minor}.{patch}"
     return {
         "python_version": target.python, "python_full_version": full,
         "implementation_name": "cpython", "implementation_version": full,

@@ -24,6 +24,9 @@ Everything is per **target**: a Python version × platform × arch.
 - **OS floors** (`glibc`, `musl`, `macos`; defaults `2.31` = Ubuntu 20.04,
   `1.2`, `11.0`) name the oldest far-side systems. A release only counts as
   installable if a machine that old can install it.
+- **Python patch releases:** a release counts for 3.9 if any 3.9.x can install
+  it, so one that excludes only 3.9.0 is mirrored. Dependencies that only early
+  or only late patch releases need both come.
 
 Anything that can't be guaranteed is listed in each unit's report, never
 dropped silently. That includes a dependency with no compatible file, or an
@@ -87,6 +90,16 @@ A sync is recorded as a point only when every part of the source synced: a
 wheel that couldn't be fetched may be what another one needs. Until then sync
 says so and exits 1, and publish and bundle stay on the last complete point.
 Sync again, or `mmw retry-failed` for the missing files alone.
+
+What PyPI itself doesn't have doesn't hold the rest back for good:
+
+- A file PyPI lists but answers with 404 fails that sync. If the next sync gets
+  the same answer, the file is left out, sync names it (⚠) and the newest
+  release that does exist is taken instead. Every sync asks for it again.
+- A release whose dependencies can't be read is left for the next sync, and a
+  project page that can't be read stays as it was. Both are said, and sync
+  exits 1.
+- A project page older than PyPI's own listing is said and read again next time.
 
 ## The far side
 

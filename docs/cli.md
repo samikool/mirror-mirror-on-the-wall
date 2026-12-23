@@ -180,7 +180,8 @@ the next bundle — given or cleared, sent before or not — where
 
 `mmw history diff REPO A [B] [--suite S]` lists the packages added (`+`),
 upgraded (`~`), downgraded (`↓`) and removed (`−`) from point A to point B,
-read from both points' Packages indexes; B defaults to the next kept point
+read from both points' Packages indexes (PyPI and VS Code: from the files
+themselves, a VS Code build by its commit); B defaults to the next kept point
 after A. A and B are dates or stamps, as for `delete`. Each suite's heading
 sums the changes up (`+3 ~37 −1`). The TUI's Changes shows what the row's
 point changed since the point before it; `mmw site diff REPO A [B] [--track S]`

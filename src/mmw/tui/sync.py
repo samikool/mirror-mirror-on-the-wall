@@ -50,7 +50,8 @@ class MirrorStarted(Message):
 class MirrorFinished(Message):
     def __init__(self, mirror_name: str, downloaded: int, pooled: int, failed: int, elapsed: float,
                  metadata_ok: bool = True, metadata_errors: tuple[str, ...] = (), stopped: bool = False,
-                 resnapshotted: bool = False):
+                 resnapshotted: bool = False, warnings: tuple[str, ...] = ()):
+        self.warnings = warnings
         self.mirror_name = mirror_name
         self.downloaded = downloaded
         self.pooled = pooled
@@ -906,6 +907,8 @@ class SyncView(Vertical):
         if card := self._cards.get(msg.mirror_name):
             card.finish(metadata_ok=msg.metadata_ok, metadata_errors=msg.metadata_errors,
                         stopped=msg.stopped, resnapshotted=msg.resnapshotted)
+            for warning in msg.warnings:
+                card.warn(warning)
         self._check_all_done()
 
     @on(MirrorError)
@@ -1156,6 +1159,7 @@ class SyncView(Vertical):
             metadata_ok=summary.metadata_ok,
             metadata_errors=tuple(summary.metadata_errors),
             resnapshotted=summary.metadata_resnapshotted,
+            warnings=tuple(summary.warnings),
             stopped=summary.stopped,
         ))
 

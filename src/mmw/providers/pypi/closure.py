@@ -20,7 +20,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from mmw.providers.pypi.index import DistFile
-from mmw.providers.pypi.targets import (Floors, TagMatcher, Target, is_universal, marker_env,
+from mmw.providers.pypi.targets import (Floors, TagMatcher, Target, is_universal, marker_envs,
                                         requires_python_ok)
 
 UNIVERSAL = "universal"
@@ -32,6 +32,9 @@ class Universe(Protocol):
     def scan(self) -> Iterable[tuple[str, list[DistFile]]]: ...   # every project, storage order
     def prefetch(self, files: list[DistFile]) -> None: ...
     def metadata(self, file: DistFile) -> tuple[list[str], list[str]] | None: ...
+    # {(project, version)} whose metadata `prefetch` couldn't read, if it keeps
+    # one: resolved as if not out yet, so what the release before needs stays.
+    unreadable: set[tuple[str, str]]
 
 
 @dataclass
@@ -116,10 +119,11 @@ class _TargetClosure:
                  report: Report, keep: KeepSet, requirements: _Requirements, stop_event=None,
                  progress=None):
         self.u, self.t, self.sdists = universe, target, sdists
+        self.unreadable = getattr(universe, "unreadable", frozenset())
         self.stop_event, self.say = stop_event, progress or (lambda _m: None)
         self.report, self.keep, self._requirements = report, keep, requirements
         self.matcher = TagMatcher(target, floors)
-        self.env = marker_env(target)
+        self.envs = marker_envs(target)
         self._installable: dict[str, list[Version]] = {}
         # Recently read projects' release tables (bounded), and the files of
         # every release reached — so a project is read about once per target.
@@ -144,7 +148,7 @@ class _TargetClosure:
         table = {}
         for f in self.u.files(name) if files is None else files:
             v = _ver(f.version)
-            if v is not None:
+            if v is not None and (f.project, f.version) not in self.unreadable:
                 table.setdefault(v, []).append(f)
         self._tables[name] = table
         if len(self._tables) > self.TABLES:
@@ -232,7 +236,8 @@ class _TargetClosure:
         key = (str(req.marker), extras)
         if key not in self._markers:
             try:
-                self._markers[key] = any(req.marker.evaluate({**self.env, "extra": x}) for x in ("", *extras))
+                self._markers[key] = any(req.marker.evaluate({**env, "extra": x})
+                                         for env in self.envs for x in ("", *extras))
             except (InvalidMarker, UndefinedComparison, UndefinedEnvironmentName):
                 self._markers[key] = False
         return self._markers[key]
@@ -245,7 +250,30 @@ class _TargetClosure:
             self._seeds.append((name, v, frozenset(), "wheel"))
 
     def run(self) -> None:
-        """The fixpoint from the seeds added so far."""
+        """The fixpoint from the seeds added so far — begun again without a
+        release whose metadata turns out unreadable, which costs no request:
+        what was read is cached."""
+        report, seeds = self.report, self._seeds
+        while True:
+            self.report = Report()              # a round given up leaves nothing in the report
+            self._seeds = [s for s in map(self._still_seed, seeds) if s is not None]
+            if self._fixpoint():
+                break
+            for table in (self._tables, self._installable, self._release_files, self._picks):
+                table.clear()
+        for name in (*Report._TARGETED, "invalid"):
+            getattr(report, name).extend(getattr(self.report, name))
+        self.report = report
+
+    def _still_seed(self, seed):
+        name, v, extras, how = seed
+        if (name, str(v)) not in self.unreadable:
+            return seed
+        v = self.seed(name)
+        return None if v is None else (name, v, extras, how)
+
+    def _fixpoint(self) -> bool:
+        """False: a release it reached can't be read; begin again without it."""
         key = self.t.key
         kept: dict[tuple[str, Version], str] = {}      # release -> how it was reached
         frontier, self._seeds = self._seeds, []
@@ -259,7 +287,7 @@ class _TargetClosure:
         waves = 0
         while frontier:
             if self.stop_event is not None and self.stop_event.is_set():
-                return
+                return True
             wave = self._merge(frontier, expanded)
             waves += 1
             # A wave is one round of following requirements: the first reads
@@ -273,6 +301,8 @@ class _TargetClosure:
                 if how != "sdist" and (name, v) not in chosen:
                     chosen[(name, v)] = self.chosen_wheel(name, v, allow_yanked=how == "yanked")
             self.u.prefetch([f for f in chosen.values() if f is not None])
+            if any((f.project, f.version) in self.unreadable for f in chosen.values() if f is not None):
+                return False
             frontier = []
             for name, v, extras, how in wave:
                 release = f"{name}=={v}"
@@ -306,6 +336,7 @@ class _TargetClosure:
                  f"{waves} round(s)")
         self._extras_gaps(seed_meta, kept)
         self._collect(kept)
+        return True
 
     _RANK = {"sdist": 0, "yanked": 1, "wheel": 2}
 

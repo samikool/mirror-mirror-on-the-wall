@@ -5,6 +5,7 @@ criteria (Target 8 + ExcludeWithFlags 12), flags (914 latest-only, 403 when
 every version is needed), headers and paging by ResultCount.
 """
 import random
+import re
 import time
 import uuid
 
@@ -16,6 +17,7 @@ FLAGS_LATEST = 914                 # Files|VersionProperties|AssetUri|Statistics
 FLAGS_ALL_VERSIONS = 403           # Versions|Files|VersionProperties|AssetUri|Statistics
 PRERELEASE_KEY = "Microsoft.VisualStudio.Code.PreRelease"
 DEPENDENCIES_KEY = "Microsoft.VisualStudio.Code.ExtensionDependencies"
+HASH_KEY = "Microsoft.VisualStudio.Services.VsixSha256"
 PACK_KEY = "Microsoft.VisualStudio.Code.ExtensionPack"
 BATCH = 50
 BATCH_ALL_VERSIONS = 10
@@ -160,11 +162,13 @@ def is_prerelease(version: dict) -> bool:
     return _props(version).get(PRERELEASE_KEY) == "true"
 
 
-def pick_versions(ext: dict, platform: str, *, prerelease: bool) -> list[dict]:
-    """The version entries a `platform` client should get: the newest version
-    (newest first, as the gallery lists them) that is not a prerelease unless
-    asked, with its build for `platform` — or its universal build."""
-    candidates = [v for v in ext.get("versions", []) if prerelease or not is_prerelease(v)]
+def package_hash(version: dict) -> str:
+    """The sha256 the gallery states for this version's VSIX, or ""."""
+    stated = str(_props(version).get(HASH_KEY, "")).strip().lower()
+    return stated if re.fullmatch(r"[0-9a-f]{64}", stated) else ""
+
+
+def _newest(candidates: list[dict], platform: str) -> list[dict]:
     for v in candidates:
         target = v.get("targetPlatform")
         if target in (None, "universal", platform):
@@ -177,12 +181,29 @@ def pick_versions(ext: dict, platform: str, *, prerelease: bool) -> list[dict]:
     return []
 
 
-def dependencies(ext: dict, *, prerelease: bool) -> set[str]:
-    """`extensionDependencies` + `extensionPack` of the release that would be
-    mirrored (any platform's build of it declares the same)."""
-    for v in ext.get("versions", []):
-        if prerelease or not is_prerelease(v):
+def pick_versions(ext: dict, platform: str, *, prerelease: bool) -> list[dict]:
+    """The version entries a `platform` client should get: the newest release
+    (newest first, as the gallery lists them), with its build for `platform` —
+    or its universal build. With `prerelease`, a newer prerelease comes before
+    it: a client asks for the release unless told otherwise, so never alone."""
+    versions = ext.get("versions", [])
+    release = _newest([v for v in versions if not is_prerelease(v)], platform)
+    if not prerelease:
+        return release
+    newest = _newest(versions, platform)
+    return newest + [v for v in release if v not in newest]
+
+
+def dependencies(ext: dict, platforms=None, *, prerelease: bool) -> set[str]:
+    """`extensionDependencies` + `extensionPack` of every version one of
+    `platforms` is given (None: every platform it has a build for): a platform
+    still on an older release needs what that one names."""
+    if platforms is None:
+        platforms = {v.get("targetPlatform") or "universal" for v in ext.get("versions", [])}
+    found: set[str] = set()
+    for platform in platforms:
+        for v in pick_versions(ext, platform, prerelease=prerelease):
             props = _props(v)
             ids = ",".join(props.get(k, "") for k in (DEPENDENCIES_KEY, PACK_KEY))
-            return {i.strip().lower() for i in ids.split(",") if i.strip()}
-    return set()
+            found |= {i.strip().lower() for i in ids.split(",") if i.strip()}
+    return found

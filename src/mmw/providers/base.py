@@ -23,6 +23,9 @@ class PackageInfo:
     # What upstream gives instead when `checksum` isn't known: (algorithm, hex
     # digest) the download must match.
     digest: tuple[str, str] | None = None
+    # With neither, what the file must at least read as: "zip", "json", "no web
+    # page" (a login page answered with 200), or "text": judged by its type alone.
+    reads_as: str = ""
 
 
 @dataclass(frozen=True)

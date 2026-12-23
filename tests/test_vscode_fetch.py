@@ -36,7 +36,9 @@ def test_extensions_unit(up):
     vs = get_provider("vscode")
     vs.resolve(src)
     pkgs, meta = vs.fetch_all(unit, up.client())
-    assert pkgs and all(not p.checksum_known and p.checksum == "" for p in pkgs)
+    package = [p for p in pkgs if p.repo_path.endswith(".VSIXPackage")]
+    assert package and all(p.checksum_known and len(p.checksum) == 64 for p in package)     # the gallery states it
+    assert all(not p.checksum_known and p.checksum == "" for p in pkgs if p not in package)
     assert all(p.repo_path.split("/", 1)[0].endswith(".vsassets.io") for p in pkgs)
     ext_meta = [m for m in meta if m.repo_path.startswith(".vscode-meta/extensions/linux-x64/")]
     assert ext_meta and all(m.expected_sha256 == hashlib.sha256(m.content).hexdigest()
@@ -113,6 +115,12 @@ class _History:
 
     def read(self, path):
         return self.files.get(path)
+
+    def pooled(self, checksums):
+        return set(checksums)
+
+    def absent(self, path):
+        return set()
 
 
 def _update(commit, ts, ident="server-linux-x64"):

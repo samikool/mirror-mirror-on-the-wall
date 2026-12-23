@@ -455,6 +455,7 @@ class AdoptResult:
     lines: list[str] = field(default_factory=list)
     refused: dict[str, str] = field(default_factory=dict)      # suite → why
     incomplete: dict[str, int] = field(default_factory=dict)   # suite → files missing
+    left_out: dict[str, int] = field(default_factory=dict)     # PyPI, VS Code: files the index names and the tree lacks
     unverified: list[str] = field(default_factory=list)        # suites adopted with no signature check
     signature_bad: dict[str, str] = field(default_factory=dict)   # suite → why its signature is bad
     differs: dict[str, int] = field(default_factory=dict)      # suite → files marked as differing from its Release

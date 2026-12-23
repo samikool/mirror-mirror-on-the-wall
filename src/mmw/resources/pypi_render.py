@@ -129,7 +129,11 @@ def render(root, say=None, write_pages=write_pages, stop=None):
 
     `stop()` is asked after each shard. Once true, the shard just written is
     recorded as unfinished (it re-renders next time, its old project names
-    kept so vanished ones still go) and nothing after it is touched."""
+    kept so vanished ones still go) and nothing after it is touched.
+
+    Before its first page is written every shard that changes is recorded as
+    unfinished, with the names it had and will have: a run killed on the way is
+    then finished, or undone, by the next, whichever point that one renders."""
     root = str(root)
     out = os.path.join(root, OUT)
     state_dir = os.path.join(out, STATE)
@@ -141,6 +145,17 @@ def render(root, say=None, write_pages=write_pages, stop=None):
         previous = {}
     shard_dir = os.path.join(root, SHARDS)
     names = sorted(n for n in os.listdir(shard_dir) if n.endswith(".json.gz")) if os.path.isdir(shard_dir) else []
+    pending = {}
+    for shard in names:
+        with open(os.path.join(shard_dir, shard), "rb") as fh:
+            blob = fh.read()
+        known = previous.get(shard)
+        if not (known and known[0] == hashlib.sha256(blob).hexdigest()):
+            projects = json.loads(gzip.decompress(blob))["projects"]
+            pending[shard] = ["", sorted(set(projects) | set(known[1] if known else []))]
+    if pending:
+        previous = {**previous, **pending}
+        _save_state(state_dir, state_path, previous)
     current, written, removed, changed = {}, 0, 0, False
     for i, shard in enumerate(names, start=1):
         with open(os.path.join(shard_dir, shard), "rb") as fh:
@@ -168,18 +183,58 @@ def render(root, say=None, write_pages=write_pages, stop=None):
             current[shard] = [digest, sorted(projects)]
         if say and (i % 16 == 0 or i == len(names)):
             say("PyPI pages: %d/%d shards rendered" % (i, len(names)))
+    everyone = {n for _digest, projects in current.values() for n in projects}
     for shard in set(previous) - set(current):
-        for gone in previous[shard][1]:
+        for gone in set(previous[shard][1]) - everyone:
             _remove_project(out, gone)
             removed += 1
         changed = True
     if changed or not os.path.exists(os.path.join(out, "simple", "index.html")):
-        everyone = [n for _digest, projects in current.values() for n in projects]
         written += write_pages([(os.path.join(out, rel), data) for rel, data in root_pages(everyone).items()])
     _save_state(state_dir, state_path, current)
     if say:
         say("PyPI pages: %d written, %d projects removed" % (written, removed))
     return written, removed
+
+
+def _read_state(root):
+    try:
+        with open(os.path.join(str(root), OUT, STATE, "shards.json")) as fh:
+            state = json.load(fh)
+        return {shard: (digest, projects) for shard, (digest, projects) in state.items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def _projects_there(root):
+    try:
+        with os.scandir(os.path.join(str(root), OUT, "simple")) as found:
+            return {e.name for e in found if e.is_dir()}
+    except OSError:
+        return set()
+
+
+def unfinished(root):
+    """Are the pages those of another render than the shards beside them — one
+    that was killed, or never ran?"""
+    shard_dir, state = os.path.join(str(root), SHARDS), _read_state(root)
+    names = [n for n in os.listdir(shard_dir) if n.endswith(".json.gz")] if os.path.isdir(shard_dir) else []
+    for shard in names:
+        with open(os.path.join(shard_dir, shard), "rb") as fh:
+            if hashlib.sha256(fh.read()).hexdigest() != state.get(shard, ("",))[0]:
+                return True
+    projects = {name for _digest, held in state.values() for name in held}
+    return set(state) != set(names) or bool(names) and projects != _projects_there(root)
+
+
+def forget(root):
+    """Have the next render write every page again, and take away those of no shard."""
+    state = _read_state(root)
+    held = {name for _digest, projects in state.values() for name in projects}
+    marked = {shard: ["", list(projects)] for shard, (_digest, projects) in state.items()}
+    marked["strays"] = ["", sorted(_projects_there(root) - held)]
+    state_dir = os.path.join(str(root), OUT, STATE)
+    _save_state(state_dir, os.path.join(state_dir, "shards.json"), marked)
 
 
 def _save_state(state_dir, state_path, current):

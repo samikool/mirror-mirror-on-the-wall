@@ -221,6 +221,7 @@ def _tree(path: Path, mirrors) -> ProviderTree:
     return ProviderTree(repo="pypi", source="bandersnatch", path=path, stamp=max(stamps),
                         files=acc.files, expected=acc.expected, generated=point_pages(published, acc.recs),
                         missing=sorted(set(acc.missing) - set(acc.files)), warnings=acc.warnings,
+                        without=lambda lacking: point_pages(published - lacking, acc.recs),
                         data=datas[0] if len(datas) == 1 else None,
                         parts=[m[0] for m in mirrors] if len(mirrors) > 1 else [],
                         data_parts=datas if len(datas) > 1 else [])

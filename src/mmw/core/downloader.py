@@ -5,10 +5,13 @@ import functools
 import hashlib
 import os
 import posixpath
+import re
 import shutil
 import threading
 import time
 import uuid
+import zipfile
+import zlib
 from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from pathlib import Path
@@ -21,7 +24,7 @@ if TYPE_CHECKING:
 import httpx
 
 from mmw.core import disk_io
-from mmw.core.format import fmt_timings
+from mmw.core.format import failure_reason, fmt_timings  # noqa: F401 — failure_reason is read from here too
 from mmw.core.http import request_scope, retrying_client
 
 from mmw.core.pool import (
@@ -100,6 +103,7 @@ class MirrorSummary:
     # while packages were downloading.  Informational, not a failure.
     metadata_resnapshotted: bool = False
     key_errors: list[str] = field(default_factory=list)  # GPG key sync failures
+    warnings: list[str] = field(default_factory=list)    # what was left out, said to the end; not a failure
     # Deferred-writer failures (ENOSPC, `database is locked`, a corrupt DB).
     # `_DeferredWriter._commit_rows` swallows these so one bad batch cannot kill the
     # writer thread mid-sync, and for a long time nothing read the list it put
@@ -372,19 +376,6 @@ class PermanentFetchError(Exception):
 _PERMANENT = {403: "forbidden", 404: "not on the server", 410: "gone from the server"}
 
 
-def failure_reason(error: str) -> str:
-    """A failed download's error, short enough to group and show on one
-    line: the first line, without the URL httpx puts in it (the file name
-    is shown beside it already). `Server error '503 Service Unavailable'
-    for url '…'` → `503 Service Unavailable`."""
-    line = (error or "unknown error").strip().splitlines()[0]
-    line = line.split(" for url ", 1)[0]
-    for prefix in ("Client error ", "Server error ", "Redirect response "):
-        if line.startswith(prefix):
-            line = line[len(prefix):].strip("'")
-    return line if len(line) <= 80 else line[:79] + "…"
-
-
 def reason_summary(reasons: "collections.Counter[str]", top: int = 3) -> str:
     """`10 × http 404 (not on the server), 2 × checksum mismatch` — the
     commonest first, the rest folded into `+N more`."""
@@ -421,6 +412,7 @@ def _download_sync(
     resume: bool = False,
     *,
     partial: Path | None = None,
+    validator: dict | None = None,
 ) -> DownloadResult:
     """Stream pkg from network into the pool. Runs in executor thread.
 
@@ -432,7 +424,10 @@ def _download_sync(
     Resuming is safe because the checksum is verified over the *whole* file
     before anything is pooled: if the server ignores the Range (answering 200),
     we start over; if it serves the wrong bytes, the digest catches it and the
-    partial is discarded. No trust is placed in the range machinery itself.
+    partial is discarded. A file with no digest (an extension's assets) resumes
+    only by its ETag, which `validator` carries from one attempt to the next:
+    replaced meanwhile, it comes whole. Whatever resumes must go on at the byte
+    asked for and end where the server says the file does.
 
     `partial` is the resume file `_do_one` made for this package; a call
     without one (a single attempt) gets a fresh one of its own.
@@ -445,8 +440,11 @@ def _download_sync(
     client = _thread_client()
     h = hashlib.new(pkg.checksum_type)
 
+    validator = {} if validator is None else validator
+    verifiable = pkg.checksum_known or pkg.digest is not None
+    etag = validator.get("etag")
     offset = 0
-    if resume and disk_io.ops.exists(tmp):
+    if resume and disk_io.ops.exists(tmp) and (verifiable or etag):
         try:
             for block in disk_io.ops.iter_chunks(tmp):
                 h.update(block)
@@ -458,7 +456,8 @@ def _download_sync(
         disk_io.ops.unlink(tmp, missing_ok=True)
 
     bytes_written = offset
-    headers = {"Range": f"bytes={offset}-"} if offset else None
+    headers = {"Range": f"bytes={offset}-", **({"If-Range": etag} if etag and not verifiable else {})} if offset else None
+    total = None
     try:
         with request_scope(stop_event), client.stream("GET", pkg.url, headers=headers) as resp:
             if resp.status_code in (403, 404, 410):
@@ -471,6 +470,16 @@ def _download_sync(
                 bytes_written = 0
                 offset = 0
             resp.raise_for_status()
+            if offset:
+                start, total = _content_range(resp.headers.get("content-range", ""))
+                if start != offset and not (start is None and verifiable):
+                    disk_io.ops.unlink(tmp, missing_ok=True)
+                    raise httpx.RemoteProtocolError(f"asked to go on at byte {offset}, answered from {start}")
+            else:
+                tag = resp.headers.get("etag", "")
+                validator["etag"] = tag if tag and not tag.startswith("W/") else None
+            if pkg.reads_as and not verifiable and resp.headers.get("content-type", "").startswith("text/html"):
+                raise httpx.RemoteProtocolError("a web page came instead of the file")
             with disk_io.ops.open_append(tmp, offset) as f:
                 for chunk in resp.iter_bytes(65536):
                     if stop_event and stop_event.is_set():
@@ -480,6 +489,9 @@ def _download_sync(
                     bytes_written += len(chunk)
                     if chunk_callback:
                         chunk_callback(len(chunk))
+        if total is not None and bytes_written != total:
+            disk_io.ops.unlink(tmp, missing_ok=True)
+            raise httpx.RemoteProtocolError(f"{bytes_written} of {total} bytes came")
         return _pool_verified(pkg, pool, tmp, h.hexdigest(), bytes_written)
     except (PermanentFetchError, InterruptedError):
         disk_io.ops.unlink(tmp, missing_ok=True)
@@ -489,6 +501,32 @@ def _download_sync(
         # resumes from. Only a clean finish, a permanent answer or a bad digest
         # discards it; anything left behind is swept by the tmp reaper.
         raise
+
+
+def _content_range(value: str) -> tuple[int | None, int | None]:
+    """(first byte, the file's size) of a Content-Range; None where unsaid."""
+    m = re.match(r"bytes (\d+)-\d+/(\d+|\*)", value.strip())
+    return (int(m[1]), None if m[2] == "*" else int(m[2])) if m else (None, None)
+
+
+def _misread(path: Path, reads_as: str, size: int) -> str | None:
+    """Why the file isn't what it should read as (`PackageInfo.reads_as`)."""
+    if reads_as == "zip":
+        try:
+            with disk_io.ops.open_rb(path) as f, zipfile.ZipFile(f) as z:
+                broken = z.testzip()
+        except (NotImplementedError, RuntimeError):         # packed in a way this Python can't unpack
+            broken = None
+        except (zipfile.BadZipFile, zlib.error, EOFError, ValueError):
+            broken = "it"
+        return f"not a whole package ({size:,} bytes)" if broken else None
+    if reads_as == "text":
+        return None
+    with disk_io.ops.open_rb(path) as f:
+        body = f.read().removeprefix(b"\xef\xbb\xbf").strip()
+    if reads_as == "json":
+        return None if body.startswith(b"{") and body.endswith(b"}") else f"not a manifest ({size:,} bytes)"
+    return "a web page came instead of the file" if body[:15].lower().startswith((b"<!doctype html", b"<html")) else None
 
 
 def _pool_verified(pkg: PackageInfo, pool: Pool, tmp: Path, checksum: str,
@@ -504,6 +542,9 @@ def _pool_verified(pkg: PackageInfo, pool: Pool, tmp: Path, checksum: str,
         if other.hexdigest() != expected.lower():
             disk_io.ops.unlink(tmp, missing_ok=True)
             return DownloadResult(status=Status.FAILED, path=tmp, error=f"checksum mismatch ({algorithm})")
+    elif not pkg.checksum_known and pkg.reads_as and (why := _misread(tmp, pkg.reads_as, size)):
+        disk_io.ops.unlink(tmp, missing_ok=True)
+        return DownloadResult(status=Status.FAILED, path=tmp, error=why)
     pool_path = pool.add(tmp, checksum, pkg.checksum_type, pkg.filename, size,
                          source_url=pkg.url if not pkg.checksum_known else "")
     return DownloadResult(status=Status.DOWNLOADED, path=pool_path,
@@ -860,6 +901,7 @@ async def download_mirror(
                     result = DownloadResult(Status.FAILED, Path(pkg.filename), error="not attempted")
                     delay = _PKG_BACKOFF
                     partial = _partial_path(pool, candidate)  # private to this URL and its retries
+                    validator: dict = {}
                     for attempt in range(_PKG_RETRIES):
                         if stop_event and stop_event.is_set():
                             return None  # teardown — not a download failure
@@ -868,7 +910,7 @@ async def download_mirror(
                                 _download_sync, candidate, pool,
                                 chunk_callback, _started if attempt == 0 else None,
                                 stop_event, attempt > 0,     # resume after the first try
-                                partial=partial,
+                                partial=partial, validator=validator,
                             )
                             result = await loop.run_in_executor(executor, fn)
                         except InterruptedError:

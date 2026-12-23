@@ -4,7 +4,8 @@ them at, what the tree's index promises is checked (a mismatch is marked, not
 refused), and the pages mmw derives come with the point."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from mmw.core import disk_io
@@ -54,6 +55,8 @@ class ProviderTree:
     generated: dict[str, bytes]  # served path → bytes mmw makes (shards, renderer, gallery data)
     missing: list[str]           # served paths the index names that the tree lacks
     warnings: list[str] = field(default_factory=list)
+    # Those pages again without the files `missing` names that adopting can't bring.
+    without: "Callable[[set[str]], dict[str, bytes]] | None" = None
     data: Path | None = None     # the folder its files and indexes are in (None: path) — an APT walk skips it
     parts: list[Path] = field(default_factory=list)       # several mirrors read as one: each one's folder
     data_parts: list[Path] = field(default_factory=list)  # … and where each keeps its files
@@ -264,8 +267,9 @@ def link_lines(base: Path, tops) -> list[str]:
 def adopt_provider_tree(home: Path, tree: ProviderTree, *, progress=None) -> AdoptResult:
     """Adopt `tree` as one point on its provider's repository, then serve
     what the timeline chooses. Files that differ from what the tree's index
-    promises are adopted and marked on the point; files it names but lacks
-    store the point incomplete. The tree is not touched."""
+    promises are adopted and marked on the point. Files it names but lacks are
+    left off the pages, unless this mirror already has them: one lost file never
+    takes the rest down. The tree is not touched."""
     from mmw.site.adopt import _note_original
     from mmw.site.ops import _render, _reserve, _session
     from mmw.site.timeline import import_points, import_rows
@@ -278,6 +282,11 @@ def adopt_provider_tree(home: Path, tree: ProviderTree, *, progress=None) -> Ado
         root_cfg = roots.of(state)
         roots.check_mounted(root_cfg)
         store = roots.store(root_cfg)
+        lacking = {p for p in tree.missing if not (p in tree.expected and store.has(tree.expected[p]))}
+        if lacking and tree.without is not None:
+            result.left_out[repo] = len(lacking)
+            tree = replace(tree, missing=[p for p in tree.missing if p not in lacking],
+                           generated=tree.without(lacking))
         rows, sizes = _store_files(tree, store, Path(root_cfg.path), result, progress)
         bases = provider_bases(repo, [*rows, *tree.missing])
         promised = {p: want for p, want in tree.expected.items() if p in rows}

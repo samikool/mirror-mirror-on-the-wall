@@ -1546,9 +1546,9 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
                 unchecked.append(id(t))
                 continue
             notes = []
-            lacking = [m for m in t.missing if m in t.expected]      # what adopting stores the point without
+            lacking = t.missing                                      # what adopting serves the point without
             if lacking:
-                notes.append(f"{len(lacking)} file(s) its index names are missing — stored incomplete")
+                notes.append(f"{len(lacking)} file(s) its index names are missing — left out, the rest is served")
             if differs:
                 notes.append(f"{_files(len(differs))} {'differs' if len(differs) == 1 else 'differ'} from its "
                              "index — adopted as they are, marked")
@@ -1627,6 +1627,9 @@ def adopt(path: Path, root: Path | None = None, repo: str | None = None, as_base
                 say(f"  {label} refused: {why}")
             for _repo, n in r.incomplete.items():
                 say(f"  {label} stored incomplete: {n} file(s) missing")
+            for _repo, n in r.left_out.items():
+                say(f"  {label}: {n} file(s) its index names are missing — not offered; put them back and adopt "
+                    "again to serve them")
             for _repo, n in r.differs.items():
                 say(f"  {label} differs from its index: {_files(n)}")
     if moved:

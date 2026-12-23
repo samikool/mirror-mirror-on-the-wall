@@ -27,6 +27,16 @@ class UnitHistory:
     def checksum(self, repo_path: str) -> str | None:
         return self._refs.get(repo_path)
 
+    def pooled(self, checksums) -> set[str]:
+        """Which of these files the pool holds: a unit's refs also list what
+        it wanted and never got."""
+        return self._pool.batch_contains(list(checksums)) if self._pool is not None else set()
+
+    def absent(self, path: str) -> set[str]:
+        """`providers.absent.candidates` of this unit."""
+        from mmw.providers.absent import candidates
+        return candidates(self._pool, self._name, path) if self._pool is not None else set()
+
     def paths(self, prefix: str) -> list[str]:
         return sorted(p for p in self._refs if p.startswith(prefix))
 

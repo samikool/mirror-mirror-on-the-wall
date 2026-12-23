@@ -162,6 +162,8 @@ def _published_of(db, store, repo: str) -> tuple[str, dict, dict]:
     state = db.repo_state(repo)
     if state is None or state.serving is None:
         raise core.PackagesError(f"{repo} serves nothing yet — apply a bundle first")
+    if repo == "vscode":
+        raise core.PackagesError(NO_EXTENSIONS)
     files = db.version_files(state.serving.id)
     base = max((b for b in (state.bases or [repo]) if any(p.startswith(b + "/dists/") for p in files)),
                key=len, default=None)
@@ -170,6 +172,18 @@ def _published_of(db, store, repo: str) -> tuple[str, dict, dict]:
     rows = {p[len(base) + 1:]: (p[len(base) + 1:], str(store.path(cs)), 0, "", cs)
             for p, cs in files.items() if p.startswith(base + "/")}
     return base, rows, core._published(rows)
+
+
+def check_addable(db, repo: str, paths) -> None:
+    """Refused before any question: what can't go into this repository at all."""
+    from mmw.core import layers as core
+    if repo == "vscode" or any(str(p).lower().endswith(".vsix") for p in paths):
+        raise core.PackagesError(NO_EXTENSIONS)
+    core.collect_debs(paths)
+
+
+NO_EXTENSIONS = ("VS Code extensions can't be added on this side: they come with a bundle — select them on the "
+                 "connected side (extensions.ids), then sync and bundle")
 
 
 def check_site_clashes(home: Path, db, store, repo: str, paths, suite: str | None,
@@ -191,6 +205,7 @@ def add_site_packages(home: Path, db, store, repo: str, paths, *, suite=None, co
     """Copy debs into the site layer of `repo` (setting its signing when it
     has none) — the caller relayers. Returns lines to tell."""
     from mmw.core import layers as core
+    check_addable(db, repo, paths)
     layer = db.layer(repo)
     if layer is None or layer.signing == "upstream":
         if signing not in ("resign", "unsigned"):

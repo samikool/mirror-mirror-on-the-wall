@@ -99,12 +99,16 @@ def test_refresh_failure_keeps_old_row(tmp_path):
     assert cache.serials()["p0"] == 1   # retried next time
 
 
-def test_refresh_404_page_is_an_empty_project(tmp_path):
+def test_refresh_404_page_is_an_empty_project_the_second_time(tmp_path):
     fake = _fake(1)
-    fake.status["p0"] = 404
     cache = IndexCache(tmp_path)
+    refresh(cache, fake.client, threads=1)
+    fake.projects["p0"]["serial"] += 1
+    fake.status["p0"] = 404
     r = refresh(cache, fake.client, threads=1)
-    assert r.fetched == 1 and not r.failed and cache.files("p0") == []
+    assert r.failed == ["p0"] and cache.files("p0")
+    r = refresh(cache, fake.client, threads=1)
+    assert r.gone == ["p0"] and not r.failed and cache.files("p0") == []
 
 
 def test_fetch_metadata_dedups_and_verifies(tmp_path):

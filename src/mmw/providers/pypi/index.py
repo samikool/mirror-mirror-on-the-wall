@@ -11,8 +11,10 @@ RAM where the bodies (about 4 GB for all of PyPI) would be read from disk.
 import json
 import posixpath
 import sqlite3
+import tempfile
 import threading
 import time
+import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -168,7 +170,8 @@ class IndexCache:
         # One connection behind one lock, as for the pool database: its reads
         # measured fastest on a single connection (4 connections 0.54x, 8
         # connections 0.31x on the HDD).
-        self.unread: set[str] = set()
+        self.unread: set[str] = set()       # projects whose page this resolve couldn't read
+        self.absent: set[str] = set()       # file URLs PyPI lists and doesn't have (`providers.absent`)
         self._used = {"requires": set(), "build_requires": set()}
         self._lock = threading.Lock()
         self._db = sqlite3.connect(target, check_same_thread=False)
@@ -208,6 +211,11 @@ class IndexCache:
     def serials(self) -> dict[str, int]:
         with self._lock:
             return dict(self._db.execute("SELECT name, serial FROM projects"))
+
+    def serial(self, name: str) -> int:
+        with self._lock:
+            row = self._db.execute("SELECT serial FROM projects WHERE name = ?", (name,)).fetchone()
+        return (row[0] or 0) if row else 0
 
     def put_projects(self, rows: list[tuple[str, int, list[DistFile]]]) -> None:
         self._commit([("project", row) for row in rows])
@@ -254,9 +262,9 @@ class IndexCache:
             row = self._db.execute("SELECT files FROM projects WHERE name = ?", (name,)).fetchone()
         return [] if row is None else self._decode(name, row[0])
 
-    @staticmethod
-    def _decode(name: str, blob: bytes) -> list[DistFile]:
-        return [DistFile(name, *r) for r in json.loads(zlib.decompress(blob))]
+    def _decode(self, name: str, blob: bytes) -> list[DistFile]:
+        files = [DistFile(name, *r) for r in json.loads(zlib.decompress(blob))]
+        return [f for f in files if f.url not in self.absent] if self.absent else files
 
     def scan(self, batch: int = 500):
         """Every project with its files, in storage order: one front-to-back
@@ -377,25 +385,37 @@ class RefreshResult:
     fetched: int = 0
     removed: int = 0
     failed: list[str] = field(default_factory=list)
+    stale: list[str] = field(default_factory=list)      # answered with a page older than the listing
+    gone: list[str] = field(default_factory=list)       # listed, and answered with 404 twice running
     skipped_files: int = 0
     stopped: bool = False
     refused: str | None = None     # the listing looked broken; nothing was changed
 
 
 def _fetch_page(client: httpx.Client, name: str):
-    """(files, skipped) for a project page; ([], 0) for one that is gone."""
+    """(files, skipped, the page's own serial or 0) for a project page; None
+    for one that isn't there."""
     resp = client.get(f"{SIMPLE_URL}{name}/", headers={"Accept": ACCEPT})
     if resp.status_code == 404:
-        return [], 0
+        return None
     resp.raise_for_status()
-    return parse_project(name, resp.json())
+    body = resp.json()
+    if not isinstance(body, dict) or not isinstance(body.get("files"), list):
+        raise ValueError("the answer isn't a project page")
+    meta = body.get("meta")
+    return (*parse_project(name, body), int((meta if isinstance(meta, dict) else {}).get("_last-serial") or 0))
 
 
 def refresh(cache: IndexCache, client_factory, *, threads: int, say=None, stop_event=None,
             batch: int = 1000) -> RefreshResult:
     """Bring the cache up to PyPI's current serials. Unchanged projects are
     not requested; a failed page keeps its previous row (and old serial, so
-    the next refresh retries it)."""
+    the next refresh retries it).
+
+    A row's serial is the one its page states, not the listing's: a page that
+    a cache served late is read again next time. A listed project whose page
+    is a 404 has failed, once; the second time running it is believed, and the
+    project has no files. Its serial, negative meanwhile, keeps it asked for."""
     result = RefreshResult()
     with client_factory() as client:
         resp = client.get(SIMPLE_URL, headers={"Accept": ACCEPT})
@@ -413,7 +433,8 @@ def refresh(cache: IndexCache, client_factory, *, threads: int, say=None, stop_e
         if gone:
             cache.drop_projects(gone)
             result.removed = len(gone)
-        todo = sorted(n for n, serial in listed.items() if have.get(n) != serial)
+        # (A page newer than the listing, read last time, is no reason to read it again.)
+        todo = sorted(n for n, serial in listed.items() if have.get(n, -1) < max(serial, 0))
 
         def one(name):
             try:
@@ -430,9 +451,19 @@ def refresh(cache: IndexCache, client_factory, *, threads: int, say=None, stop_e
                     if error is not None:
                         result.failed.append(name)
                         continue
-                    files, skipped = page
+                    before = have.get(name, 0)
+                    if page is None:
+                        again = before < 0
+                        (result.gone if again else result.failed).append(name)
+                        writer.submit(("project", (name, -max(1, listed[name]), [] if again else cache.files(name))))
+                        continue
+                    files, skipped, serial = page
+                    if 0 < serial < listed[name]:
+                        result.stale.append(name)
+                        if serial < before:         # older even than what is here
+                            continue
                     result.skipped_files += skipped
-                    writer.submit(("project", (name, listed[name], files)))
+                    writer.submit(("project", (name, serial or listed[name], files)))
                     result.fetched += 1
                 if say:
                     say(f"PyPI index: {start + len(todo[start:start + batch])}/{len(todo)} changed projects")
@@ -452,13 +483,7 @@ def refresh_projects(cache: IndexCache, names, client_factory, *, threads: int,
             if stop_event is not None and stop_event.is_set():
                 return name, None, "stopped"
             try:
-                resp = client.get(f"{SIMPLE_URL}{name}/", headers={"Accept": ACCEPT})
-                if resp.status_code == 404:
-                    return name, ([], 0, 0), None
-                resp.raise_for_status()
-                body = resp.json()
-                serial = int(((body.get("meta") or {}) if isinstance(body, dict) else {}).get("_last-serial") or 0)
-                return name, (*parse_project(name, body), serial), None
+                return name, _fetch_page(client, name) or ([], 0, 0), None
             except (httpx.HTTPError, ValueError) as e:
                 return name, None, e
 
@@ -470,6 +495,9 @@ def refresh_projects(cache: IndexCache, names, client_factory, *, threads: int,
                     result.stopped = result.stopped or error == "stopped"
                     continue
                 files, skipped, serial = page
+                if 0 < serial < cache.serial(name):         # a cache served an older page than the one here
+                    result.stale.append(name)
+                    continue
                 result.skipped_files += skipped
                 rows.append((name, serial, files))
         cache.put_projects(rows)
@@ -477,10 +505,36 @@ def refresh_projects(cache: IndexCache, names, client_factory, *, threads: int,
     return result
 
 
+# At most this many wheels are read for metadata the server doesn't have: more
+# is a proxy that passes no `.metadata` on, and would download PyPI twice.
+WHEELS_READ = 100
+
+
+def _metadata_in_wheel(client: httpx.Client, f: DistFile) -> bytes | None:
+    """The METADATA of the wheel itself, when it is the one PyPI states."""
+    try:
+        with tempfile.TemporaryFile() as tmp:
+            with client.stream("GET", f.url) as resp:
+                resp.raise_for_status()
+                for chunk in resp.iter_bytes(1 << 16):
+                    tmp.write(chunk)
+            with zipfile.ZipFile(tmp) as wheel:
+                for name in wheel.namelist():
+                    if name.count("/") == 1 and name.endswith(".dist-info/METADATA"):
+                        body = wheel.read(name)
+                        if sha256(body).hexdigest() == f.metadata_sha256:
+                            return body
+    except (httpx.HTTPError, OSError, ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile, zlib.error):
+        pass
+    return None
+
+
 def fetch_metadata(cache: IndexCache, files: list[DistFile], client_factory, *, threads: int,
-                   say=None, stop_event=None) -> list[str]:
+                   say=None, stop_event=None, unreadable: set | None = None) -> list[str]:
     """Cache the PEP 658 core metadata of `files` (one request per distinct,
-    not-yet-cached hash). Returns one line per failure."""
+    not-yet-cached hash). What the server doesn't have is read from the wheel.
+    Returns one line per failure, and adds the (project, version) of every
+    file whose metadata is still missing to `unreadable`."""
     missing = cache.missing_metadata(f.metadata_sha256 for f in files)
     wanted: dict[str, DistFile] = {}
     for f in files:
@@ -491,11 +545,16 @@ def fetch_metadata(cache: IndexCache, files: list[DistFile], client_factory, *, 
         return failures
     with client_factory() as client:
 
+        wheels = threading.BoundedSemaphore(WHEELS_READ)        # a count, never given back
+
         def one(f: DistFile):
             if stop_event is not None and stop_event.is_set():
                 return f, None, "stopped"
             try:
                 resp = client.get(f.url + ".metadata")
+                if resp.status_code in (404, 410) and wheels.acquire(blocking=False) \
+                        and (body := _metadata_in_wheel(client, f)) is not None:
+                    return f, body, None
                 resp.raise_for_status()
             except httpx.HTTPError as e:
                 return f, None, str(e)
@@ -524,6 +583,9 @@ def fetch_metadata(cache: IndexCache, files: list[DistFile], client_factory, *, 
                     writer.submit(("metadata", (f.metadata_sha256, body)))
         finally:
             lane.close()
+    if unreadable is not None and failures:
+        missing = cache.missing_metadata(wanted)
+        unreadable.update((f.project, f.version) for f in files if f.metadata_sha256 in missing)
     if say:
         say(f"PyPI metadata: {len(wanted) - len(failures):,} fetched"
             + (f", {len(failures):,} failed" if failures else ""))

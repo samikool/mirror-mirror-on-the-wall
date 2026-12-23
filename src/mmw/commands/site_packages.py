@@ -156,9 +156,13 @@ def add_pypi(paths, *, root, yes: bool = False) -> int:
 
 def add(paths, *, repo, suite, component, resign, unsigned, on_clash, root, yes: bool = False) -> int:
     from mmw.site.db import SiteDB
-    from mmw.site.layers import add_site_packages, check_site_clashes
+    from mmw.site.layers import add_site_packages, check_addable, check_site_clashes
 
     if repo is None:
+        if any(str(p).lower().endswith(".vsix") for p in paths):
+            from mmw.site.layers import NO_EXTENSIONS
+            eprint(NO_EXTENSIONS)
+            return 1
         kinds = _kinds(paths)
         if kinds == {"dist"}:
             repo = "pypi"
@@ -176,6 +180,7 @@ def add(paths, *, repo, suite, component, resign, unsigned, on_clash, root, yes:
         home, store, key = _local(root, repo)
         signing = "resign" if resign else "unsigned" if unsigned else None
         with SiteDB(home) as db:
+            check_addable(db, key, paths)
             layer = db.layer(key)
             if signing is None and (layer is None or layer.signing == "upstream"):
                 from mmw.core.layers import PackagesError, needs_signing

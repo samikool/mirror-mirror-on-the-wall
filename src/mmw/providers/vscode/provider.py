@@ -12,7 +12,7 @@ import posixpath
 import threading
 from pathlib import Path
 from time import perf_counter
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -22,6 +22,8 @@ from mmw.core.http import retrying_client
 from mmw.core.config import ExtensionSelection
 from mmw.core.history import UnitHistory
 from mmw.core.pool import KIND_PKG
+from mmw.providers.absent import dump as absent_json
+from mmw.providers.absent import some, source_candidates, still_gone
 from mmw.providers.base import BaseProvider, Dimension, MetadataFile, PackageInfo, ProgressUnit, Site, SourceDescription, SourceField
 from mmw.providers.vscode import marketplace as mp
 from mmw.providers.vscode import image as gallery_image
@@ -42,6 +44,7 @@ MALICIOUS_URL = "https://main.vscode-cdn.net/extensions/marketplace.json"
 WORKBENCH_URLS = tuple(f"https://main.vscode-cdn.net/{p}" for p in (
     "core/stable.json", "extensions/chat.json", "core/profile-templates.json",
     "mcp/servers.json"))
+ABSENT_PATH = ".vscode-meta/absent.json"  # `providers.absent`: each builds unit's own; the extensions' universal unit's
 IMAGE_CACHE = "vscode-gallery-image"      # under mirror_dir: the saved python image
 
 
@@ -82,8 +85,26 @@ def _save_witness_memo(path: Path, named: dict[str, list[str]]) -> None:
         pass                    # an optimisation; the check stands without it
 
 
+_PACKAGE = "Microsoft.VisualStudio.Services.VSIXPackage"
+# What an asset the gallery states no checksum for must read as
+# (`PackageInfo.reads_as`): a login page answered with 200 isn't one of these.
+_READS_AS = {
+    _PACKAGE: "zip", "Microsoft.VisualStudio.Services.VsixSignature": "zip",
+    "Microsoft.VisualStudio.Code.Manifest": "json",
+    **{f"Microsoft.VisualStudio.Services.{name}": "no web page" for name in (
+        "VsixManifest", "Icons.Default", "Icons.Small")},
+    # Markdown may begin with <html>: only what the server calls it tells.
+    **{f"Microsoft.VisualStudio.Services.Content.{name}": "text" for name in ("Details", "Changelog")},
+}
+
+
+def _build_name(build: dict) -> str:
+    return f"{build.get('productVersion', '')} ({build['version'][:7]})".strip()
+
+
 def asset_repo_path(url: str) -> str | None:
-    """`{host}/{path}` of an upstream URL — where it is published (stage 4) —
+    """`{host}/{path}` of an upstream URL — where it is published (stage 4),
+    with its escapes undone, as nginx looks a request's path up —
     or None when it is not a plain https/http file URL a tree can hold at
     exactly one path: no query, fragment, port, credentials or backslash, and
     a path already in normal form (`a/./b`, `a//b`, `a/../b` and a trailing
@@ -94,7 +115,12 @@ def asset_repo_path(url: str) -> str | None:
             or parts.fragment or parts.port or parts.username or parts.password \
             or "\\" in url:
         return None
-    path = parts.path.lstrip("/")
+    try:
+        path = unquote(parts.path, errors="strict").lstrip("/")
+    except UnicodeDecodeError:
+        return None
+    if path.count("/") != parts.path.lstrip("/").count("/") or any(ord(c) < 32 or ord(c) == 127 for c in path):
+        return None                 # an escaped separator or control character
     if not path or path.endswith("/") or posixpath.normpath(path) != path:
         return None
     rel = f"{parts.hostname.lower()}/{path}"
@@ -169,7 +195,7 @@ class VscodeProvider(BaseProvider):
     retries_failures = True
     site_per_base = False
     private_prefixes = (".vscode-meta/",)
-    drifting_prefixes = (vpub.STATISTICS,)
+    drifting_prefixes = (vpub.STATISTICS, ABSENT_PATH, updates.PREVIOUS)
     fields = (
         SourceField("name", "Name", "text"),
         SourceField("label", "Label", "text"),
@@ -179,7 +205,7 @@ class VscodeProvider(BaseProvider):
         SourceField("extensions.top_n", "Top N", "optional-positive-int", hint="Most-installed extensions; blank disables."),
         SourceField("extensions.ids", "Extension IDs", "textarea", hint="publisher.name, one per line; # comments allowed."),
         SourceField("extensions.all", "All extensions", "toggle", hint="Very large: may take substantial disk space and time."),
-        SourceField("extensions.prerelease", "Prerelease", "toggle", hint="Allow prerelease extension versions."),
+        SourceField("extensions.prerelease", "Prerelease", "toggle", hint="Also mirror a newer prerelease, beside the release."),
     )
 
     def group(self, source):
@@ -198,6 +224,7 @@ class VscodeProvider(BaseProvider):
         self.catalog: dict[str, dict[str, dict]] = {}
         self.unresolved: dict[str, str] = {}        # source → why the gallery's answer couldn't be read
         self.malicious: dict[str, bytes | None] = {}    # the list this sync filters by, and stores
+        self.absent: dict[str, set[str]] = {}       # source → the files left out (`providers.absent`)
         self._lock = threading.Lock()
 
     # ── config → units ──────────────────────────────────────────────────────
@@ -261,6 +288,7 @@ class VscodeProvider(BaseProvider):
                 self._malicious(client, source, mirror_dir, errors)
             with self._lock:
                 self.catalog[source.identity] = {}
+                self.absent.pop(source.identity, None)
             return ResolvedSource(source, units, notes, errors)
         try:
             with _client() as client:
@@ -300,17 +328,22 @@ class VscodeProvider(BaseProvider):
             if missing:
                 notes.append(f"{source.name}: not found on the marketplace: {', '.join(missing)}")
             chosen.update(found)
+        absent = still_gone(client, source_candidates(
+            mirror_dir, [u.name for u in self.expand(source) if u.dims["kind"] == "extensions"], ABSENT_PATH))
+        left_out: dict[str, str] = {}
         malicious = self._malicious(client, source, mirror_dir, errors)
         self._drop_malicious(chosen, malicious, source, notes)
         direct = set(chosen)
         # A latest-only answer is the latest build per platform, so it can
         # hide the release a client should get: re-ask with every version.
-        self._refresh_prereleases(client, chosen, sel.prerelease, say)
+        self._refresh_prereleases(client, chosen, say)
+        self._leave_out(client, chosen, absent, left_out, say)
+        platforms = self._effective(source)[1]
         frontier = set(chosen)
         while frontier:
             wanted = set()
             for i in frontier:
-                wanted |= mp.dependencies(chosen[i], prerelease=sel.prerelease)
+                wanted |= mp.dependencies(chosen[i], platforms, prerelease=sel.prerelease)
             wanted -= set(chosen)
             wanted -= malicious
             invalid = set()
@@ -330,14 +363,20 @@ class VscodeProvider(BaseProvider):
             if missing:
                 notes.append(f"{source.name}: {len(missing)} dependencies not on the marketplace: "
                              + ", ".join(missing[:5]) + ("…" if len(missing) > 5 else ""))
-            self._refresh_prereleases(client, found, sel.prerelease, say)
+            self._refresh_prereleases(client, found, say)
+            self._leave_out(client, found, absent, left_out, say)
             chosen.update(found)
             frontier = set(found)
         added = len(chosen) - len(direct)
         notes.append(f"{source.name}: {_selection_text(sel)} → {len(chosen)} extensions"
                      f" ({added} added as dependencies / pack members); sizes are known "
                      "once downloaded")
-        for platform in self._effective(source)[1]:
+        if left_out:
+            notes.append(f"⚠ {source.name}: {len(left_out)} file(s) the marketplace lists but doesn't have, left out "
+                         f"until it does: {some(left_out.values())}")
+        with self._lock:
+            self.absent[source.identity] = set(left_out)
+        for platform in platforms:
             without = sorted(i for i, e in chosen.items()
                              if not mp.pick_versions(e, platform, prerelease=sel.prerelease))
             if without:
@@ -375,9 +414,27 @@ class VscodeProvider(BaseProvider):
             notes.append(f"{source.name}: skipped known-malicious extension(s): {', '.join(flagged)}")
 
     @staticmethod
-    def _refresh_prereleases(client, exts: dict[str, dict], prerelease: bool, say) -> None:
-        if prerelease:
+    def _leave_out(client, exts: dict[str, dict], absent: set[str], left_out: dict[str, str], say) -> None:
+        """Take the files that aren't there out of the answers. A version whose
+        package is one goes whole, and the version before it is asked for."""
+        def lacks(v):
+            return any(f.get("assetType") == _PACKAGE and f.get("source") in absent for f in v.get("files", []))
+        if not absent:
             return
+        older = [i for i, e in exts.items() if any(map(lacks, e.get("versions", [])))]
+        if older:
+            exts.update(mp.by_names(client, older, flags=mp.FLAGS_ALL_VERSIONS, on_wait=say))
+        for ident, ext in list(exts.items()):
+            gone = {f["source"]: f"{ident}@{v['version']} {f.get('assetType', '').rsplit('.', 1)[-1]}"
+                    for v in ext.get("versions", []) for f in v.get("files", []) if f.get("source") in absent}
+            if gone:
+                left_out.update(gone)
+                exts[ident] = {**ext, "versions": [
+                    {**v, "files": [f for f in v.get("files", []) if f.get("source") not in absent]}
+                    for v in ext["versions"] if not lacks(v)]}
+
+    @staticmethod
+    def _refresh_prereleases(client, exts: dict[str, dict], say) -> None:
         stale = [i for i, e in exts.items() if any(mp.is_prerelease(v) for v in e.get("versions", []))]
         if stale:
             exts.update(mp.by_names(client, stale, flags=mp.FLAGS_ALL_VERSIONS, on_wait=say))
@@ -388,8 +445,10 @@ class VscodeProvider(BaseProvider):
         """Every payload at its upstream host/path, grouped by host (each host
         is a base); provider JSON under `.vscode-meta/` is never published."""
         from mmw.core.publisher.links import _dedup_rows, publish_by_host
-        rows = [r for r in _dedup_rows(ctx.pool.mirror_files([u.name for u in units]))
-                if not r[0].startswith(self.private_prefixes)]
+        held = _dedup_rows(ctx.pool.mirror_files([u.name for u in units]))
+        if ctx.said is not None:            # which build is the latest, where the files don't tell
+            ctx.said.update({row[0]: row[4] for row in held if row[0].startswith(updates.LATEST)})
+        rows = [r for r in held if not r[0].startswith(self.private_prefixes)]
         return publish_by_host(ctx, rows)
 
     def _gallery(self, ctx, units, say=None) -> dict[str, bytes]:
@@ -555,11 +614,13 @@ class VscodeProvider(BaseProvider):
                     if rel is None:
                         refused.append(ident)
                         continue
+                    kind = f.get("assetType", "")
+                    stated = mp.package_hash(v) if kind == _PACKAGE else ""
                     packages.append(PackageInfo(
-                        name=f"{ident}@{v['version']} {f.get('assetType', '')}",
-                        url=f["source"], checksum="", checksum_type="sha256", size=0,
-                        repo_path=rel, filename=rel.rsplit("/", 1)[-1], checksum_known=False,
-                        item_id=ident))
+                        name=f"{ident}@{v['version']} {kind}",
+                        url=f["source"], checksum=stated, checksum_type="sha256", size=0,
+                        repo_path=rel, filename=rel.rsplit("/", 1)[-1], checksum_known=bool(stated),
+                        item_id=ident, reads_as="" if stated else _READS_AS.get(kind, "")))
             stored = copy.deepcopy(ext)
             stored["versions"] = versions
             # One file for every extension's stats (see vpub.STATISTICS): in
@@ -581,6 +642,9 @@ class VscodeProvider(BaseProvider):
             listed = self.malicious.get(unit.source)
             if listed is not None:
                 metadata.append(MetadataFile(url="", repo_path=asset_repo_path(MALICIOUS_URL), content=listed))
+            if self.absent.get(unit.source):
+                metadata.append(MetadataFile(url="", repo_path=ABSENT_PATH,
+                                             content=absent_json(self.absent[unit.source])))
         return packages, metadata
 
     @staticmethod
@@ -604,26 +668,40 @@ class VscodeProvider(BaseProvider):
                                    unit.dims["quality"])
         packages: list[PackageInfo] = []
         metadata: list[MetadataFile] = []
+        say = say or (lambda _m: None)
+        asked, left_out = history.absent(ABSENT_PATH), set()
         for ident in builds(kind, platform):
             current = updates.latest(client, ident, quality, on_wait=say)
-            if current is None:
-                if say:
-                    say(f"no {ident} {quality} build upstream")
+            held = updates.held(history, ident, quality)
+            if current is not None and current["url"] in asked and still_gone(client, {current["url"]}):
+                left_out.add(current["url"])
+                say(f"⚠ {ident} {quality}: upstream names {_build_name(current)} and doesn't have its file — left out "
+                    "until it does" + (f"; {_build_name(held[0])} stays" if held else ""))
+                current = None
+            elif current is None:
+                say(f"⚠ {ident} {quality}: the update API names no build any more — {_build_name(held[0])} stays"
+                    if held else f"no {ident} {quality} build upstream")
+            if current is not None and asset_repo_path(current["url"]) is None:
+                say(f"⚠ {ident} {quality}: refused build URL {current['url']}")
+                current = None
+            named = current or (updates.last_named(history, held, ident, quality) if held else None)
+            if named is None:
                 continue
-            keep = updates.retained(current, history, ident, quality) if kind == "server" \
-                else [current]
+            before = [b for b in held if b["version"] != named["version"] and asset_repo_path(b["url"])]
+            keep = [named, *(before[:updates.RETAIN_PREVIOUS] if kind == "server" else [])]
             for build in keep:
                 rel = asset_repo_path(build["url"])
-                if rel is None:
-                    if say:
-                        say(f"refused build URL {build['url']}")
-                    continue
                 packages.append(PackageInfo(
-                    name=f"{ident} {build.get('productVersion', '')} ({build['version'][:7]})",
+                    name=f"{ident} {_build_name(build)}",
                     url=build["url"], checksum=build["sha256hash"], checksum_type="sha256",
                     size=0, repo_path=rel, filename=rel.rsplit("/", 1)[-1]))
-                metadata.append(_json_meta(updates.meta_path(ident, quality, build["version"]),
-                                           build))
+                metadata.append(_json_meta(updates.meta_path(ident, quality, build["version"]), build))
+            if updates.newest(keep)["version"] != named["version"]:
+                metadata.append(_json_meta(updates.latest_path(ident, quality), {"version": named["version"]}))
+            if before and all(b["version"] != named["version"] for b in held):
+                metadata.append(_json_meta(updates.previous_path(ident, quality), before))
+        if left_out:
+            metadata.append(MetadataFile(url="", repo_path=ABSENT_PATH, content=absent_json(left_out)))
         if kind == "desktop" and quality == "stable":
             metadata.extend(MetadataFile(url=url, repo_path=asset_repo_path(url),
                                          is_release=True) for url in WORKBENCH_URLS)
@@ -655,13 +733,14 @@ class VscodeProvider(BaseProvider):
                 if not isinstance(data, dict):
                     raise ValueError("expected a JSON object")
                 if path.startswith(".vscode-meta/extensions/"):
-                    assets = [(f["source"], "", data.get("extensionName", path))
+                    assets = [(f["source"], mp.package_hash(v) if f.get("assetType") == _PACKAGE else "",
+                               data.get("extensionName", path), _READS_AS.get(f.get("assetType"), ""))
                               for v in data["versions"] for f in v["files"]]
                 elif "url" in data:
-                    assets = [(data["url"], data["sha256hash"], path)]
+                    assets = [(data["url"], data["sha256hash"], path, "")]
                 else:
                     continue  # malicious-extension list has no package URLs
-                for url, checksum, name in assets:
+                for url, checksum, name, reads_as in assets:
                     rel = asset_repo_path(url)
                     if rel is None:
                         raise ValueError(f"unsafe asset URL: {url!r}")
@@ -671,7 +750,8 @@ class VscodeProvider(BaseProvider):
                     packages[rel] = PackageInfo(
                         name=f"{name}: {rel}", url=url, checksum=checksum,
                         checksum_type="sha256", size=0, repo_path=rel,
-                        filename=rel.rsplit("/", 1)[-1], checksum_known=bool(checksum))
+                        filename=rel.rsplit("/", 1)[-1], checksum_known=bool(checksum),
+                        reads_as="" if checksum else reads_as)
             except (KeyError, OSError, ValueError, TypeError) as exc:
                 raise RuntimeError(f"cannot repair from {path}: {exc}") from exc
         return list(packages.values()), witness

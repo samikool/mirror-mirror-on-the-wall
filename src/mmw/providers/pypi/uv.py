@@ -9,6 +9,7 @@ mmw.toml can point it at another index.
 """
 import os
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,10 +17,12 @@ from pathlib import Path
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
+from mmw.core import disk_io
 from mmw.providers.pypi.index import CACHE_DIR, SIMPLE_URL
-from mmw.providers.pypi.targets import Floors, Target
+from mmw.providers.pypi.targets import LAST_PATCH, Floors, Target
 
 INDEX_URL = SIMPLE_URL.rstrip("/")
+CANCELLED = "cancelled"
 
 
 def cache_dir(mirror_dir) -> Path:
@@ -119,20 +122,43 @@ def _tail(text: str, limit: int = 4000) -> str:
 
 
 def compile_for(lines: list[str], target: Target, floors: Floors, *, index_url: str = INDEX_URL,
-                cache_dir: Path, timeout: float = 1800, cancelled=None) -> Compiled:
+                cache_dir: Path, timeout: float = 1800, cancelled=None, exclude=()) -> Compiled:
+    """The list's pins on the target's Python: on its first patch release and
+    on its last, together. uv judges one version at a time, and `Requires-Python:
+    !=3.9.0` or a `python_full_version` marker answers differently for the two.
+    One of them is enough. `exclude`: (name, version) releases not to pick."""
+    found: list[Compiled] = []
+    errors: list[Compiled] = []
+    for python in (target.python, f"{target.python}.{LAST_PATCH}"):
+        got = _compile(lines, target, floors, python, index_url, cache_dir, timeout, cancelled, exclude)
+        if got.error == CANCELLED:
+            return got
+        (found if got.error is None else errors).append(got)
+    if not found:
+        return errors[0]
+    return Compiled(list(dict.fromkeys(pin for got in found for pin in got.pins)), None,
+                    any(got.built for got in found))
+
+
+def _compile(lines, target, floors, python, index_url, cache_dir, timeout, cancelled, exclude) -> Compiled:
     from uv import find_uv_bin
     base = [find_uv_bin(), "--no-config", "pip", "compile", "-",
-            "--python-version", target.python, "--python-platform", platform_triple(target, floors),
+            "--python-version", python, "--python-platform", platform_triple(target, floors),
             "--no-header", "--no-annotate", "--default-index", index_url, "--cache-dir", str(cache_dir)]
     env = _env(target, floors)
     text = "\n".join(lines) + "\n"
     try:
-        wheels = _run_uv([*base, "--only-binary", ":all:"], text, env, timeout, cancelled)
-        if wheels.returncode == 0:
-            return Compiled(_pins(wheels.stdout), None, False)
-        any_dist = _run_uv(base, text, env, timeout, cancelled)
+        with tempfile.TemporaryDirectory(prefix="mmw-uv-") as scratch:
+            if exclude:
+                without = Path(scratch) / "without.txt"
+                disk_io.ops.write_text(without, "".join(f"{name}!={version}\n" for name, version in sorted(exclude)))
+                base += ["--constraints", str(without)]
+            wheels = _run_uv([*base, "--only-binary", ":all:"], text, env, timeout, cancelled)
+            if wheels.returncode == 0:
+                return Compiled(_pins(wheels.stdout), None, False)
+            any_dist = _run_uv(base, text, env, timeout, cancelled)
     except Cancelled:
-        return Compiled([], "cancelled", False)
+        return Compiled([], CANCELLED, False)
     except subprocess.TimeoutExpired:
         # One target's failure, never the source's: the straight mirror
         # resolved in the same pass must still ship.

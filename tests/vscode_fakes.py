@@ -1,6 +1,8 @@
 """Replay recorded VS Code upstream answers through httpx.MockTransport."""
 import hashlib
+import io
 import json
+import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -18,8 +20,27 @@ def _names_in(body: dict) -> list[str]:
 
 
 def fake_asset_bytes(url: str) -> bytes:
-    """Deterministic stand-in for a VSIX / asset / build: its own URL."""
-    return f"bytes of {url}".encode()
+    """Deterministic stand-in for a VSIX / asset / build: its own URL, in a
+    zip or a manifest where upstream has one."""
+    text = f"bytes of {url}"
+    if url.endswith((".VSIXPackage", ".VsixSignature")):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(zipfile.ZipInfo("content", (2026, 1, 1, 0, 0, 0)), text)
+        return buf.getvalue()
+    return json.dumps({"stands for": text}).encode() if url.endswith(".Code.Manifest") else text.encode()
+
+
+def answers(name: str) -> list[dict]:
+    """A recorded answer's extensions. The hash the gallery states is of the
+    real package; this fake serves a stand-in, so it states the stand-in's."""
+    exts = load(name)["results"][0]["extensions"]
+    for v in (v for e in exts for v in e["versions"]):
+        package = next((f["source"] for f in v["files"] if f["assetType"].endswith(".VSIXPackage")), None)
+        for p in v.get("properties", []):
+            if p["key"].endswith(".VsixSha256") and package:
+                p["value"] = hashlib.sha256(fake_asset_bytes(package)).hexdigest()
+    return exts
 
 
 class FakeUpstream:
@@ -29,13 +50,13 @@ class FakeUpstream:
         self.status_queue: list[int] = []
         catalog = {}
         for f in ("top3.json", "names-python.json", "names-deps.json"):
-            for ext in load(f)["results"][0]["extensions"]:
+            for ext in answers(f):
                 ident = f"{ext['publisher']['publisherName']}.{ext['extensionName']}".lower()
                 catalog[ident] = ext
         self.catalog = catalog
         # What a flags-403 (every version) query answers, where recorded.
         self.all_versions = {}
-        for ext in load("names-python-all.json")["results"][0]["extensions"]:
+        for ext in answers("names-python-all.json"):
             ident = f"{ext['publisher']['publisherName']}.{ext['extensionName']}".lower()
             self.all_versions[ident] = ext
 
@@ -53,7 +74,7 @@ class FakeUpstream:
                 exts = [pool[n] for n in wanted if n in pool]
             else:
                 size = body["filters"][0]["pageSize"]
-                exts = load("top3.json")["results"][0]["extensions"][:size]
+                exts = answers("top3.json")[:size]
             total = len(exts)
             return httpx.Response(200, json={"results": [{
                 "extensions": exts,

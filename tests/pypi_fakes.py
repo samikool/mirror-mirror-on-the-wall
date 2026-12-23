@@ -45,6 +45,7 @@ class FakePyPI:
         self.status: dict[str, int] = {}        # project name -> forced status for its page
         self.stop_after: tuple | None = None    # (threading.Event, n project requests)
         self.bad_metadata: set[str] = set()     # file urls whose .metadata body is corrupted
+        self.answer: dict[str, tuple[int, bytes]] = {}      # path -> what it answers instead
 
     def add(self, name: str, files: list[dict], serial: int = 1) -> None:
         self.projects[name] = {"serial": serial, "files": files}
@@ -60,6 +61,9 @@ class FakePyPI:
         self.requests.append(request)
         url = str(request.url)
         path = urlsplit(url).path
+        if path in self.answer:
+            status, body = self.answer[path]
+            return httpx.Response(status, content=body)
         if path == "/simple/":
             return httpx.Response(200, json={"meta": {"api-version": "1.4"}, "projects": [
                 {"name": n, "_last-serial": p["serial"]} for n, p in self.projects.items()]})

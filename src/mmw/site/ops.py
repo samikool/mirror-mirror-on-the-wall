@@ -8,6 +8,7 @@ from pathlib import Path
 from mmw.core import disk_io
 from mmw.core.repos import resolve_repo_refs
 from mmw.core.served_tree import render_derived
+from mmw.resources import pypi_render
 from mmw.site.db import PointInfo, SiteDB, TrackInfo, VersionInfo
 
 if TYPE_CHECKING:
@@ -978,6 +979,8 @@ def point_rows(home: Path, ref: str) -> dict[int, dict]:
     roots = _roots(home)
     with SiteDB(home) as db:
         repo = resolve_repo(db, ref)
+        # (Up to 1.5.14 "changes:" of these two held zeros, whatever had changed.)
+        word = "changed" if repo in ("pypi", "vscode") else "changes"
         root = roots.of(db.repo_state(repo))
         store = roots.store(root)
         packages = _packages_reader(db, store)
@@ -1008,7 +1011,7 @@ def point_rows(home: Path, ref: str) -> dict[int, dict]:
                 if dated:
                     row["dated"] = dated
                 if before is not None:
-                    key = f"changes:{before.id}:{p.id}"
+                    key = f"{word}:{before.id}:{p.id}"
                     said = db.get_meta(key)
                     if said:
                         row["changes"] = _json.loads(said)
@@ -1124,6 +1127,9 @@ def verify(home: Path) -> list[str]:
     for r in roots.all:
         for rel, _cs, why in _wrong(Path(r.path), roots.store(r), expected[r.name]):
             problems.append(f"{r.name}: {rel}: {why}" if multi else f"{rel}: {why}")
+        if pypi_render.unfinished(r.path):
+            why = "PyPI's pages (pypi.org/) aren't those of the point served: a command was stopped while writing them"
+            problems.append(f"{r.name}: {why}" if multi else why)
     return problems
 
 
@@ -1145,6 +1151,11 @@ def repair(home: Path) -> int:
         from mmw.site.apply import generates_nginx, write_root_nginx
         if generates_nginx(db, roots) and write_root_nginx(db, roots):     # generated, so not in the store
             fixed += 1
+        for r in roots.all:                       # derived, so not in the store either
+            if pypi_render.unfinished(r.path):
+                pypi_render.forget(r.path)
+                render_derived(str(r.path))
+                fixed += 1
     return fixed
 
 

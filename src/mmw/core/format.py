@@ -39,3 +39,16 @@ def fmt_eta(secs) -> str:
 def fmt_timings(timings: dict[str, float]) -> str:
     """`phase 1.23s · other 0.40s` — every result's timing line."""
     return " · ".join(f"{phase} {seconds:.2f}s" for phase, seconds in timings.items())
+
+
+def failure_reason(error: str) -> str:
+    """A failed download's error, short enough to group and show on one
+    line: the first line, without the URL httpx puts in it (the file name
+    is shown beside it already). `Server error '503 Service Unavailable'
+    for url '…'` → `503 Service Unavailable`."""
+    line = (error or "unknown error").strip().splitlines()[0]
+    line = line.split(" for url ", 1)[0]
+    for prefix in ("Client error ", "Server error ", "Redirect response "):
+        if line.startswith(prefix):
+            line = line[len(prefix):].strip("'")
+    return line if len(line) <= 80 else line[:79] + "…"

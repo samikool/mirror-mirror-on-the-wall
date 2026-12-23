@@ -147,7 +147,7 @@ def test_stopped_render_redoes_what_it_did_not_finish(tmp_path, up):
     render(root, write_pages=write_pages, stop=lambda: bool(calls))
     assert len(calls) == 1
     state = json.loads((root / "pypi.org" / ".mmw-rendered" / "shards.json").read_text())
-    assert [entry[0] for entry in state.values()] == [""]     # marked unfinished
+    assert len(state) > 1 and {digest for digest, _projects in state.values()} == {""}     # all marked unfinished
     render(root)
     assert pages(root) == live
 

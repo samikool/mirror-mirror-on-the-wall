@@ -317,7 +317,7 @@ def test_headless_sync_shares_unknown_url_cache_across_units(tmp_path, monkeypat
     transport(monkeypatch, lambda request: gets.append(request) or httpx.Response(200, content=BODY))
     units = [config.MirrorConfig(name=name, provider='apt', source='https://one.test/apt',
                                 source_url='https://one.test/apt') for name in ['one', 'two']]
-    monkeypatch.setattr(command, 'resolve_and_report', lambda cfg: (units, []))
+    monkeypatch.setattr(command, 'resolve_and_report', lambda cfg, **_: (units, []))
     monkeypatch.setattr(sync_engine, 'fetch_all_threaded', lambda provider, unit, **kwargs: (
         [replace(package('asset', 'https://one.test/asset', known=False), repo_path=unit.name+'/asset')], []))
     cfg = config.Config(settings=config.Settings(mirror_dir=tmp_path/'mirror'))

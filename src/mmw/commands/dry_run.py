@@ -9,7 +9,7 @@ from mmw.core import config
 from mmw.core.format import fmt_size as _fmt_size
 from mmw.core.http import NetworkExecutor
 from mmw.core.pool import Pool
-from mmw.commands.mirror import resolve_and_report
+from mmw.commands.mirror import resolve_and_report, selected
 from mmw.core.sync_engine import classify_mirror
 from mmw.core.item_progress import ItemProgressSession
 
@@ -34,17 +34,17 @@ def _rule(char: str = "─") -> str:
     return char * W
 
 
-async def _check_all(cfg: config.Config, stop) -> int:
+async def _check_all(cfg: config.Config, stop, selection=None) -> int:
     """Report what a sync would fetch. Returns a process exit code."""
     executor = NetworkExecutor(cfg.settings.max_connections)
     try:
-        return await _check_all_inner(cfg, executor, stop)
+        return await _check_all_inner(cfg, executor, stop, selection)
     finally:
         # `finally`, so an exception or a Ctrl-C can't strand the workers.
         executor.shutdown(wait=False)
 
 
-async def _check_all_inner(cfg: config.Config, executor, stop) -> int:
+async def _check_all_inner(cfg: config.Config, executor, stop, selection=None) -> int:
     mirror_dir = cfg.settings.mirror_dir
 
     # Counted, not merely printed. Before this only `resolve_errors` reached
@@ -57,7 +57,7 @@ async def _check_all_inner(cfg: config.Config, executor, stop) -> int:
 
     typer.echo()
     typer.echo(_rule("═"))
-    mirrors, resolve_errors = resolve_and_report(cfg, stop=stop)
+    mirrors, resolve_errors = resolve_and_report(cfg, stop=stop, selection=selection)
     items = ItemProgressSession(mirrors)
     typer.echo(f"  mmw dry-run  —  {len(mirrors)} mirror(s)")
     typer.echo(f"  mirror dir : {mirror_dir}")
@@ -148,11 +148,11 @@ async def _check_all_inner(cfg: config.Config, executor, stop) -> int:
 
 
 @interruptible
-def run(cfg_dir: Path = Path(".")) -> int:
-    """Show what would be downloaded without fetching anything."""
+def run(cfg_dir: Path = Path("."), repos=None) -> int:
+    """Show what would be downloaded (of `repos` only, when given) without fetching anything."""
     cfg = load_config_or_none(cfg_dir)
-    if cfg is None:
+    if cfg is None or (selection := selected(cfg, repos)) is None:
         return 1
 
     with stop_on_interrupt() as stop:
-        return asyncio.run(_check_all(cfg, stop))
+        return asyncio.run(_check_all(cfg, stop, selection))

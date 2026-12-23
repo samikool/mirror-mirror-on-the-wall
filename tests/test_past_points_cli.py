@@ -62,9 +62,15 @@ def test_as_of_needs_a_repo(setup):
     assert "--repo" in result.output
 
 
-def test_repo_alone_is_a_usage_error(setup):
-    result = _invoke(setup, "--quiet", "--repo", setup.repo)
-    assert result.exit_code == 2
+def test_repo_alone_syncs_only_that_repository(setup, monkeypatch):
+    got = []
+    monkeypatch.setattr("mmw.commands.mirror.run", lambda _dir, repos=None: got.append(repos) or 0)
+    assert _invoke(setup, "--quiet", "--repo", setup.repo).exit_code == 0
+    assert got == [[setup.repo]]
+
+
+def test_a_past_point_is_for_one_repository(setup):
+    assert _invoke(setup, "--quiet", "--as-of", "2026-10-15", "--repo", "a", "--repo", "b").exit_code == 2
 
 
 def test_third_party_repo_names_the_archives(setup, monkeypatch):

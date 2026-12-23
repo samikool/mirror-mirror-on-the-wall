@@ -314,7 +314,8 @@ def test_pypi_and_vscode_use_provider_repository_keys(configured, tmp_path):
     repos = complete('bundle', '--repo', '')
     assert 'pypi' in repos and 'vscode' in repos
     assert not any('pypi.org' in r or 'visualstudio.com' in r for r in repos)
-    assert complete('sync', '--repo', '') == ['Debian', 'Ubuntu', 'https://apt.test/debian', 'https://apt.test/ubuntu']
+    assert 'vscode' in complete('sync', '--repo', '')              # a past point has only APT ones
+    assert complete('sync', '--as-of', '2026-01-01', '--repo', '') == ['Debian', 'Ubuntu', 'https://apt.test/debian', 'https://apt.test/ubuntu']
 
 
 def test_provider_inputs_reuse_configured_values(configured, tmp_path):

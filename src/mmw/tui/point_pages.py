@@ -186,6 +186,9 @@ class BundlePickPage(Page):
             ChoiceField("mmw installer", [("Include mmw installer", "yes"), ("Not this time", "no")],
                         "yes" if self._installer_due() else "no", id="pick-installer",
                         hint="Written beside it: the far side installs mmw from it, offline."),
+            PathField("Write to", "", id="pick-out", browse_title="Write the transfer to",
+                      placeholder=str(self._net.bundle_dir or "a folder, or a .tar file"),
+                      hint="Empty: the network's transfer output. This time only (--out)."),
             id="pick-form")
         if self._repos:
             yield Label("[dim]Repositories · space toggles · ctrl+a toggles all[/]")
@@ -343,6 +346,12 @@ class BundlePickPage(Page):
                 self.set_status(f"Date: {exc}", "error")
                 self.query_one(f"#{field}", Input).focus()
                 return
+        out = self.query_one(Form).values()["pick-out"]
+        if out == "-" or (not out and self._net.bundle_dir is None):
+            self.set_status("Write to a folder or a .tar file." if out else
+                            f"{self._net.name} has no transfer output — say where to write this one.", "error")
+            self.query_one("#pick-out", Input).focus()
+            return
         if self._picked_repos() == ():
             self.set_status("Tick at least one repository.", "error")
             return
@@ -365,4 +374,5 @@ class BundlePickPage(Page):
                             repos=self._picked_repos(), whole=self._whole(),
                             stage=bool(self._repos) and values["pick-as"] == "stage",
                             installer=self._installer(),
+                            out=Path(values["pick-out"]).expanduser() if values["pick-out"] else None,
                             history=(values["pick-points"] == "history") if "pick-points" in values else None)

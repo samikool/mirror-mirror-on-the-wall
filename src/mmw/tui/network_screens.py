@@ -384,11 +384,6 @@ class NetworkForm(Vertical):
         }), None, None
 
 
-def _widens(old: str, new: str) -> bool:
-    before, after = config.retention_days(old), config.retention_days(new)
-    return before is not None and (after is None or after > before)
-
-
 class EditNetworkPage(Page):
     """Edit an existing network. Dismisses the edited NetworkConfig, or None."""
 
@@ -427,9 +422,8 @@ class EditNetworkPage(Page):
             self.notify(problem, severity="warning")
             self.query_one(f"#{focus}").focus()
             return
-        if _widens(self._network.retention, net.retention):
-            self.notify(f"Retention widened to {net.retention}: not retroactive — releases already "
-                        "pruned from the pool do not come back.", timeout=10)
+        if networks.widens(self._network.retention, net.retention):
+            self.notify(networks.WIDENED.format(net.retention), timeout=10)
         self.dismiss(net)
 
 

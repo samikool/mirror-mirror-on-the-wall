@@ -268,7 +268,8 @@ class BundlesSection(SiteSection):
             self.set_status("")
             self.app.push_screen(PlacePage(placing, path, self.app.mset),
                                  lambda c: c and self.app.push_screen(
-                                     ApplyReviewPage(plan, path, said, placing.foreign, picked=c.only, back=back),
+                                     ApplyReviewPage(plan, path, said, placing.foreign, picked=c.only, back=back,
+                                                     older=placing.older),
                                      lambda r: self._chosen(r, c.place)))
             return
         banner = self.query_one("#bundles-banner", Static)
@@ -276,7 +277,8 @@ class BundlesSection(SiteSection):
                       f"{sum(1 for r in plan.rows if not r.unchanged)} repositories change")
         banner.display = True
         self.set_status("")
-        self.app.push_screen(ApplyReviewPage(plan, path, said, placing is not None and placing.foreign), self._chosen)
+        self.app.push_screen(ApplyReviewPage(plan, path, said, placing is not None and placing.foreign,
+                                             older=placing is not None and placing.older), self._chosen)
 
     def _chosen(self, choice, place=None) -> None:
         self.query_one("#bundles-banner").display = False       # its review is over: applied, or not
@@ -303,7 +305,8 @@ class MirrorSection(SiteSection):
             "m: move a repository to another root (mmw site move); v: verify served files, and repair;\n"
             "o: trees adopted from; t: tidy moved repositories' old copies; g: check adopted signatures;\n"
             "i: local instances — other mmw instances this site serves (mmw site local);\n"
-            "B: break lock — clear the lock a run that is gone left (mmw site verify --break-lock).")
+            "B: break lock — clear the lock a run that is gone left (mmw site verify --break-lock);\n"
+            "O: another mirror this machine has opened (--root on the command line).")
     BINDINGS = [
         Binding("A", "adopt", "Adopt"),
         Binding("r", "add_root", "Add root"),
@@ -314,8 +317,9 @@ class MirrorSection(SiteSection):
         Binding("g", "check_signatures", "Check signatures", show=False),
         Binding("i", "local_instances", "Local instances", show=False),
         Binding("B", "break_lock", "Break lock…", show=False),
+        Binding("O", "another_mirror", "Another mirror…", show=False),
     ]
-    MORE = ("adopted", "tidy", "check_signatures", "break_lock")
+    MORE = ("adopted", "tidy", "check_signatures", "break_lock", "another_mirror")
 
     def __init__(self):
         super().__init__()
@@ -434,19 +438,24 @@ class MirrorSection(SiteSection):
 
     def action_adopt(self) -> None:
         """Take over APT trees mmw didn't make (or a tree apply.py manages)."""
-        from mmw.tui.site.adopt_flow import AdoptPage, AdoptRun
         if self.app.mset is None:
             self.query_one(WaysIn).adopt()                     # no mirror yet: the folder you have becomes it
             return
+        self._when_read(self._adopt)                           # it offers the repositories there are
+
+    def _adopt(self) -> None:
+        from mmw.tui.site.adopt_flow import AdoptPage, AdoptRun
         every = list(self.app.mset.roots)
-        roots = [r for r in every if r.is_local] or every      # one over ssh adopts there, over ssh
+        roots = sorted(every, key=lambda r: not r.is_local)     # one over ssh adopts there, over ssh
         if not roots:
             self.set_status("Adopt into a mirror — open or apply one first "
                             "(or convert an apply.py tree in place: mmw site adopt PATH).", "error")
             return
         root = str(roots[0].info.location)
-        self.app.push_screen(AdoptPage(root), lambda c: c and self.app.start_job(
-            AdoptRun(root, c), lambda _: self.reload()))
+        # Into which repository: an APT one; PyPI and VS Code trees know theirs.
+        repos = [(s.label, s.repo) for s in self._states if s.repo not in ("pypi", "vscode")]
+        self.app.push_screen(AdoptPage(root, [(r.info.name, str(r.info.location)) for r in roots], repos),
+                             lambda c: c and self.app.start_job(AdoptRun(c.root or root, c), lambda _: self.reload()))
 
     def action_adopted(self) -> None:
         if self.app.mset is None:
@@ -495,8 +504,8 @@ class MirrorSection(SiteSection):
         if self._rootless():
             return
         if len(self.app.mset.roots) < 2:
-            self.set_status("This mirror has one root here — add another (r), or a bundle's new hostnames can "
-                            "go to another (mmw site apply … --root HOST=PATH).", "error")
+            self.set_status("This mirror has one root here — add another (r), or place a bundle's new hostnames in "
+                            "another as it is applied (Bundles).", "error")
             return
         if not self._states:
             self.set_status("No repository to move yet.", "error")
@@ -574,6 +583,9 @@ class MirrorSection(SiteSection):
             return
         from mmw.tui.site.local_flow import LocalInstancesPage, pick_local_root
         pick_local_root(self, lambda root: self.app.push_screen(LocalInstancesPage(root)))
+
+    def action_another_mirror(self) -> None:
+        self.app.pick_mirror()
 
     def action_break_lock(self) -> None:
         if self.app.mset is None:
@@ -666,13 +678,17 @@ class ServingSection(SiteSection):
             "container — recreate nginx if it hasn't been since), and its HTTPS: signed by which CA and until\n"
             "when, expiring (within 30 days) or expired — re-sign with c — or off (mmw site roots).\n"
             "c: sign certificates for every root (sets up a CA first if there is none; mmw site certs);\n"
+            "w: the same, for another time than two years, also ones that are fine, or collected in a folder;\n"
+            "a: load or make another CA (mmw site ca load, ca make);\n"
             "K: a root's signing keys; u: bring in the local mmw instances it serves (mmw site local update).")
     BINDINGS = [
         Binding("c", "certs", "Certificates"),
         Binding("K", "signing_keys", "Signing keys"),
+        Binding("w", "certs_with", "Sign certificates with…", show=False),
+        Binding("a", "another_ca", "Another CA…", show=False),
         Binding("u", "local_update", "Update local", show=False),
     ]
-    MORE = ("local_update",)
+    MORE = ("certs_with", "another_ca", "local_update")
     _BUTTONS = {"btn-serving-certs": "certs", "btn-serving-keys": "signing_keys"}
 
     def compose_body(self) -> ComposeResult:
@@ -736,14 +752,56 @@ class ServingSection(SiteSection):
             return
         try:
             none = password is None and show_ca() is None
-        except Exception as e:  # noqa: BLE001 — its files gone (a drive unplugged), unreadable: said
-            self.set_status(error_words(e), "error")
+        except Exception as e:  # noqa: BLE001 — its files gone (a drive unplugged), unreadable: said, and another offered
+            self.app.push_screen(CaSetupPage(f"The CA can't be read: {error_words(e)}\n\nMount or put back what is "
+                                             "missing and try again — or load the CA from where it is now."),
+                                 self._ca_chosen)
             return
         if none:
             # No CA yet: set one up here, rather than send the person to the CLI.
             self.app.push_screen(CaSetupPage(), self._ca_chosen)
             return
         self._sign(password)
+
+    _how: dict = {"days": 730, "force": False, "out": ""}      # Sign certificates with…: for one signing
+
+    def action_certs_with(self) -> None:
+        """`mmw site certs --days N --force --out DIR`."""
+        if self.app.mset is None:
+            self.set_status(self.no_mirror_text(), "error")
+            return
+        if self._rootless():
+            return
+        from mmw.tui.ui.form import PathField
+        from mmw.tui.ui.form_page import FormPage
+
+        def chosen(v) -> None:
+            if v is not None:
+                self._how = {"days": v["certs-days"], "force": v["certs-force"], "out": v["certs-out"]}
+                self.action_certs()
+        self.app.push_screen(FormPage(
+            "Sign certificates",
+            [TextField("Valid for (days)", "730", id="certs-days", integer_min=1, integer_max=36500,
+                       hint="How long each certificate is good for."),
+             ToggleField("Re-sign good ones", False, id="certs-force",
+                         hint="Off: a certificate that fits and isn't about to expire is kept."),
+             PathField("Collect them in", "", id="certs-out", new=True, browse_title="Collect the certificates in",
+                       hint="Optional: each root's certificate and key, and ca.crt, for a proxy such as Nginx Proxy Manager.")],
+            "Sign"), chosen)
+
+    def action_another_ca(self) -> None:
+        """Load or make another CA than the one there is (`mmw site ca load`, `ca make`)."""
+        from mmw.site.certs import show_ca
+        if self.app.mset is None:
+            self.set_status(self.no_mirror_text(), "error")
+            return
+        try:
+            ca = show_ca()
+            now = "" if ca is None else f"Now: {ca[0]}, {ca[2]}."
+        except Exception as e:  # noqa: BLE001 — gone, unreadable: why another is wanted
+            now = f"The CA can't be read: {error_words(e)}"
+        self.app.push_screen(CaSetupPage(now and f"{now}\n\nAnother CA signs every root's certificate anew. Clients "
+                                         "then have to trust its ca.crt: with a new one, all of them."), self._ca_chosen)
 
     def _ca_chosen(self, how: str | None) -> None:
         from mmw.tui.path_pick import PathPickPage
@@ -752,9 +810,9 @@ class ServingSection(SiteSection):
                 PathPickPage("Where the new CA goes", "a folder for ca.crt and ca.key (a new one is made) — "
                              "keep it off the mirror", new=True),
                 lambda path: path and self.app.push_screen(
-                    PassphrasePage("Protect the new CA's key", "Make CA", optional=True),
-                    lambda pw: pw is not None and self.make_ca(path, f"{self.app.mset.network} mmw CA" if self.app.mset.network else "mmw mirror CA",
-                                                               pw.encode() or None)))
+                    PassphrasePage("Make the new CA", "Make CA", optional=True,
+                                   name=f"{self.app.mset.network} mmw CA" if self.app.mset.network else "mmw mirror CA"),
+                    lambda made: made is not None and self.make_ca(path, made[0], made[1].encode() or None)))
         elif how == "load":
             self.app.push_screen(
                 PathPickPage("The CA's certificate", "its .crt (or .pem)", dirs_only=False, suffixes=(".crt", ".pem")),
@@ -803,8 +861,10 @@ class ServingSection(SiteSection):
         from mmw.site.certs import sign_set
         self.app.call_from_thread(self.set_status, "signing…")
         try:
-            results = sign_set(self.app.mset, password=password)
+            how, self._how = self._how, ServingSection._how
+            results = sign_set(self.app.mset, password=password, days=how["days"], force=how["force"])
         except CAKeyEncrypted:
+            self._how = how                             # asked for, then signed as chosen
             self.app.call_from_thread(self._ask_passphrase)
             return
         except Exception as e:  # noqa: BLE001 — no CA yet, a wrong passphrase: said on the page
@@ -818,7 +878,14 @@ class ServingSection(SiteSection):
         if signed:
             text += f" — recreate nginx in {', '.join(signed)}"
         text = "; ".join([text, *self.app.mset.left_out()])
-        self.app.call_from_thread(self.after, text, "ok")
+        kind = "ok"
+        if how["out"]:
+            from mmw.commands.site import collect
+            try:
+                text += "; " + " ".join(collect(self.app.mset, Path(how["out"])))
+            except (ValueError, OSError) as e:
+                text, kind = f"{text}; not collected: {error_words(e)}", "error"
+        self.app.call_from_thread(self.after, text, kind)
 
     def _ask_passphrase(self) -> None:
         self.app.push_screen(PassphrasePage(), lambda pw: self.action_certs(pw.encode()) if pw else

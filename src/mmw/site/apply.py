@@ -433,9 +433,7 @@ class RootApply:
                           and not self.follows)
         if self.stale:
             self.network_files = False
-            result.lines.append(f"  this bundle is older than {header.network}'s newest one here (made "
-                                f"{_day_time(header.created)} and {_day_time(taken)}): its points join the history; "
-                                "suites, nginx, settings and keys stay as the newer one has them")
+            result.lines.append(older_line(header.network, header.created, taken))
         self.left = identity.left_out(self._known, header)
         # A root nothing was ever put in: whoever's bundle this is, the mirror is that network's now.
         self.fresh = not db.repo_states() and not db.applied()
@@ -1295,6 +1293,7 @@ class SetApplyPlan:
     not_here: dict[str, str] = field(default_factory=dict)      # its repositories this mirror lacks: key → label
     lines: tuple[str, ...] = ()                 # what applying it would say about another network's bundle
     full: bool = True                           # False: only what its network wasn't sent before
+    older: bool = False                         # than the network's newest bundle here (`lines` says so)
 
 
 @dataclass
@@ -1432,6 +1431,46 @@ def _plan(mset, header, rows, src: str, scratch_dir: Path) -> tuple["SetApplyPla
     return plan, {"rows": rows, "host_of": host_of, "bases": {r: m.get("bases") or [] for r, m in repos.items()}}
 
 
+def older_than(mset, header) -> str | None:
+    """What an apply says of a bundle older than its network's newest one
+    here (`RootApply.check`), before it is applied: the dry run's line and
+    the review's. None: it isn't, or a root can't say."""
+    if mset is None or (header.format == 3 and not header.selection):
+        return None
+    taken = None
+    for r in mset.roots:
+        try:
+            made = [b["created"] for b in ops.applied_bundles(r) if b["network"] == header.network]
+        except Exception:  # noqa: BLE001 — out of reach, or an older mmw: the apply itself says it then
+            continue
+        taken = max([*made, *([taken] if taken else [])], default=None)
+    if taken is None or header.created >= taken or header.previous == taken:
+        return None
+    return older_line(header.network, header.created, taken)
+
+
+def older_line(network: str, created: str, taken: str) -> str:
+    return (f"  this bundle is older than {network}'s newest one here (made {_day_time(created)} and "
+            f"{_day_time(taken)}): its points join the history; suites, nginx, settings and keys stay as the "
+            "newer one has them")
+
+
+def _held_now(hold, plan: "SetApplyPlan", only: set[str] | None, result) -> set[str] | None:
+    """`only` without the repositories `hold` names (labels or keys): stored
+    and held, as unticking them in the TUI's review does."""
+    if not hold:
+        return only
+    ticked = set(plan.labels) if only is None else set(only)
+    for ref in hold:
+        key = next((k for k, label in plan.labels.items() if ref == k or ref.lower() == label.lower()), None)
+        if key is None:
+            raise ApplyError(1, f"--hold {ref}: the bundle has no repository {ref!r} — it has: "
+                                f"{', '.join(sorted(plan.labels.values(), key=str.lower))}; nothing was applied")
+        ticked.discard(key)
+        result.lines.append(f"  {plan.labels[key]}  stored and held: it keeps serving what it serves")
+    return ticked
+
+
 def root_space(mset, plan: SetApplyPlan, key: str) -> tuple[set, int]:
     """What a root (a present root's name, or a location for a new one)
     already holds of this bundle, and its free space — over ssh for a root
@@ -1517,6 +1556,7 @@ def plan_set_apply(mset, src: str, deploy: set[str] | None = None) -> SetApplyPl
             gen.close()
         header, rows = iter_manifest_sized(scratch)
         rows = list(rows)
+        older = older_than(mset, header)
         claimable: set[str] = set()
         foreign = mset is not None and bool(mset.network) and header.network != mset.network   # none yet: claimed
         if mset is not None:
@@ -1536,8 +1576,8 @@ def plan_set_apply(mset, src: str, deploy: set[str] | None = None) -> SetApplyPl
                                                    **_served_keys(roots=mset.roots))
         plan, _ = _plan(mset, header, rows, src, Path(tmp))
     from dataclasses import replace
-    return replace(plan, foreign=foreign, not_here=not_here, lines=tuple(said.lines),
-                   full=header.full or not header.selection)
+    return replace(plan, foreign=foreign, not_here=not_here, lines=(*([older] if older else []), *said.lines),
+                   full=header.full or not header.selection, older=bool(older))
 
 
 def _deployed_before(*, roots=None, db=None) -> set[str]:
@@ -1849,12 +1889,13 @@ def _put_back(root, members: list[str], hosts: dict[str, str]) -> None:
 def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_run: bool = False,
                  forward: set[str] | None = None, forward_all: bool = False, only: set[str] | None = None,
                  progress=None, stop_event=None, say=print, apply_anyway: set[str] | None = None,
-                 deploy: set[str] | None = None) -> SetApplyResult:
+                 deploy: set[str] | None = None, hold=()) -> SetApplyResult:
     """Apply the bundle at `src` to a set of roots (`mset`; None for a first
     apply) in one pass. Each hostname goes to the root that holds it; a new
     one to `place[host]` or `place["*"]` (a root location). A hostname whose
     root isn't here is held back; the rest apply. Each root's space is
-    checked before anything is written."""
+    checked before anything is written. `hold`: repositories (label or key)
+    to store and hold, as leaving them out of `only` does."""
     import tempfile
     from contextlib import ExitStack
 
@@ -1880,6 +1921,7 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
         if (header.format or 1) < 2:
             raise ApplyError(5, 'this bundle was made for apply.py by an older mmw — bundle again with this one '
                                 '(a tree apply.py already manages converts with `mmw site adopt PATH`)')
+        older = older_than(mset, header) if dry_run else None      # the apply itself says it, root by root
         k_of: dict = {}
         if header.format == 3:
             rows5 = _points_rows(scratch)
@@ -1914,6 +1956,7 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
                                                          **_served_keys(roots=mset.roots if mset else ()))
         plan, extra = _plan(mset, header, rows, src, Path(tmp))
         result.created = header.created
+        only = _held_now(hold, plan, only, result)
         rows, host_of = extra["rows"], extra["host_of"]
 
         # Where each hostname goes.
@@ -1989,6 +2032,8 @@ def _apply_to_set(mset, src: str, *, place: dict[str, str] | None = None, dry_ru
         if unadopted:
             raise UnadoptedMirror(unadopted)
         if dry_run:
+            if older:
+                result.lines.append(older)
             for h in plan.hosts:
                 t = placed.get(h)
                 if t is None:

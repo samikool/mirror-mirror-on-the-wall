@@ -51,8 +51,10 @@ class SiteApp(SectionedApp):
     BUSY_NOTE = "a far-side job is running — update once it's done"
     BINDINGS = [Binding("s", "section('settings')", "Settings", show=False)]   # as it always opened them
 
-    def __init__(self, mset, problem="", *, gone: bool = False):
-        """`gone`: the mirror opened here before isn't there now (`problem`: why)."""
+    def __init__(self, mset, problem="", *, gone: bool = False, choose: bool = False):
+        """`gone`: the mirror opened here before isn't there now (`problem`: why).
+        `choose`: this machine has opened several — start by asking which."""
+        self._choose = choose
         self.open_problem, self.gone = problem, gone and mset is None
         super().__init__()
         import threading
@@ -251,6 +253,74 @@ class SiteApp(SectionedApp):
         resume = os.environ.pop(RESUME_BUNDLE, None)
         if resume:
             self.call_later(self.resume_bundle, resume)
+        elif self._choose:
+            self.pick_mirror()
+
+    # ── which mirror ────────────────────────────────────────────────────────
+
+    def pick_mirror(self) -> None:
+        """Another mirror…: every mirror this machine has opened (what --root says on the command line)."""
+        if self.running_jobs():
+            self.notify("A far-side job is running — another mirror once it's done.", severity="warning")
+            return
+        self.run_worker(self._read_mirrors, thread=True, group="site-mirrors", exclusive=True, exit_on_error=False)
+
+    def _read_mirrors(self) -> None:
+        """**Blocking.**"""
+        from mmw.site.db import error_words
+        from mmw.site.mset import mirrors_here
+        try:
+            found = mirrors_here()
+        except Exception as e:  # noqa: BLE001 — said
+            self.call_from_thread(self.notify, error_words(e), severity="error")
+            return
+        self.call_from_thread(self._ask_mirror, found)
+
+    def _ask_mirror(self, found) -> None:
+        from mmw.site.mset import network_name
+        from mmw.tui.path_pick import PathPickPage
+        from mmw.tui.ui.dialog import MoreMenu
+        now = self.mset.set_id if self.mset is not None else None
+        entries = [(sid, f"{network_name(network)}{' (open)' if sid == now else ''}", ", ".join(where), sid != now)
+                   for sid, network, where in found]
+
+        def picked(which: "str | None") -> None:
+            if which == "elsewhere":
+                self.push_screen(PathPickPage("Open a mirror", "a root: a folder mmw serves from, "
+                                              "or type host:/path for one over ssh", remote=True),
+                                 lambda path: path and self.open_mirror(path))
+            elif which:
+                self.open_mirror(next(where for sid, _n, where in found if sid == which)[0])
+        self.push_screen(MoreMenu("Mirrors", [*entries, ("elsewhere", "One not listed: pick its folder…", "", True)],
+                                  heading="Which mirror?"), picked)
+
+    def open_mirror(self, location: str) -> None:
+        self.run_worker(lambda: self._open_mirror(location), thread=True, group="site-mirrors", exclusive=True,
+                        exit_on_error=False)
+
+    def _open_mirror(self, location: str) -> None:
+        """**Blocking.** The mirror a root belongs to, as `mmw site … --root` opens it."""
+        from mmw.site import recents
+        from mmw.site.db import error_words
+        from mmw.site.mset import open_set, root_at
+        try:
+            found = root_at(location)
+            if found is None:
+                raise LookupError(f"no mirror at {location}")
+            recents.remember(location)
+            mset = open_set(set_id=found.info.set_id)
+        except Exception as e:  # noqa: BLE001 — a host out of reach, no mirror there: said, the one open stays
+            self.call_from_thread(self.notify, error_words(e), severity="error", timeout=15)
+            return
+        self.call_from_thread(self._opened_mirror, mset)
+
+    def _opened_mirror(self, mset) -> None:
+        from mmw.site.mset import network_name
+        with self._reads:                               # a read of the old one still in flight is never kept
+            self._read_began += 1
+            self._read_kept, self.mset, self.gone = self._read_began, mset, False
+        self.mirror_changed()
+        self.notify(f"Now showing the mirror of {network_name(mset.network)}.")
 
     async def resume_bundle(self, path: str) -> None:
         """Just updated mmw: carry on applying the same bundle — the first

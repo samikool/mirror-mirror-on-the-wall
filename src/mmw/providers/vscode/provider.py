@@ -226,7 +226,24 @@ def _selection_text(sel) -> str:
     return " + ".join(parts) or "none"
 
 
+def lookup_ids(source, *, progress=None):
+    """(id, the Marketplace's name for it or None) for each extension picked by id."""
+    with _client() as client:
+        found = mp.by_names(client, source.extensions.ids, on_wait=progress)
+    return [(ident, found[ident].get('displayName', ident) if ident in found else None)
+            for ident in source.extensions.ids]
+
+
 class VscodeProvider(BaseProvider):
+    def check_source(self, source, *, config_dir, cache_dir, say, progress) -> bool:
+        if not source.extensions.ids:
+            say("No extension is picked by id: nothing to look up.")
+            return True
+        rows = lookup_ids(source, progress=progress)
+        for ident, name in rows:
+            say(f"{ident}: {name if name is not None else 'not found'}")
+        return all(name is not None for _ident, name in rows)
+
     name = "vscode"
     label = "VS Code"
     repository_scope = "provider"

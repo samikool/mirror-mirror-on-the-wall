@@ -12,6 +12,7 @@ import tomli_w
 from mmw.core import disk_io
 from mmw.commands.common import ConfigError, eprint, load_config
 from mmw.core import config, discover, keys
+from mmw.core.words import words
 from mmw.providers import get_provider
 from mmw.core.apt_sources import (
     AptEntry, entries_to_sources, expand_placeholder_entry, parse_apt_sources, remember_sources_url,
@@ -144,6 +145,9 @@ def run(
     label: str | None = None,
     arch: str = "",
     keys_dir: Path | None = None,
+    deb_src: bool | None = None,
+    key: Path | None = None,
+    key_url: str | None = None,
     dry_run: bool = False,
     cfg_dir: Path = Path("."),
     echo=print,
@@ -187,6 +191,23 @@ def run(
         matched, missing = attach_keys(new_sources, keys_dir)
         echo(f"# {matched} key(s) matched from {keys_dir}"
              + (f", {missing} still missing" if missing else ""))
+
+    if (key or key_url) and len(new_sources) > 1:
+        echo_err(f"Nothing written: --key and --key-url give one repository's key, and this is {len(new_sources)} — "
+                 "use --keys-dir, or mmw source edit each.")
+        return 1
+    try:
+        for s in new_sources:
+            if deb_src is not None:
+                s.include_sources = deb_src
+            if key is not None:
+                s.gpg_key, s.gpg_key_name = keys.read_key(Path(key).expanduser()), s.gpg_key_name or Path(key).name
+            if key_url:
+                s.gpg_key_url = key_url
+        new_sources = [config.SourceConfig.model_validate(s.model_dump()) for s in new_sources]
+    except (OSError, ValueError) as e:
+        echo_err(f"Nothing written: {words(e)}")
+        return 1
 
     if dry_run:
         echo(_as_toml(new_sources))

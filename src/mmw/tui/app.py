@@ -209,15 +209,8 @@ class MmwApp(SectionedApp):
         a change: what the file says of it now stays."""
         changes = {k: v for k, v in changes.items() if v != getattr(self.cfg.settings, k)}
 
-        def change(c: config.Config) -> config.Config:
-            if "keep_points" in changes:
-                from mmw.commands.retention import configure
-                c = configure(c, keep=changes.pop("keep_points"))
-            settings = c.settings
-            if "mirror_dir" in changes and "database" not in changes:
-                settings = settings.with_mirror_dir(changes.pop("mirror_dir"))
-            return c.model_copy(update={"settings": settings.model_copy(update=changes)})
-        await self._write_config(change)
+        from mmw.commands.settings import changed
+        await self._write_config(lambda c: changed(c, **changes))
 
     def can_switch(self) -> bool:
         return self.cfg is not None     # nothing to show until Setup has written a config
@@ -248,7 +241,7 @@ class MmwApp(SectionedApp):
                                              or self.active_sync.draining):
             self.notify("Stop the running sync before re-initialising.", severity="warning")
             return
-        if self.active_transfer is not None and self.active_transfer.running:
+        if (self.active_transfer is not None and self.active_transfer.running) or self._transfers_queued():
             self.notify("Stop the running publish before re-initialising.", severity="warning")
             return
         if any(w.group == "page-flow" and w.is_running for w in self.workers):
@@ -284,8 +277,31 @@ class MmwApp(SectionedApp):
             self.notify(f"Already working on {self.active_transfer.network_name} — see the "
                         "Publish section.", severity="warning")
             return
+        if self._transfers_queued():
+            return
         await self.switch_mode("publish")
         await self.screen.start(verb, net, choice=choice)
+
+    def _transfers_queued(self) -> bool:
+        """A run over every network is under way (said): between two of them no
+        transfer runs, and another must not slip in."""
+        stack = self._screen_stacks.get("publish") or []
+        if stack and getattr(stack[0], "queued", False):
+            self.notify("Every network is being worked through — see the Publish section.", severity="warning")
+            return True
+        return False
+
+    async def start_transfers(self, verb: str, nets, *, choice) -> None:
+        """Publish, dry-run or bundle each of `nets` in turn, in the Publish section."""
+        if self.active_transfer is not None and self.active_transfer.running:
+            self.notify(f"Already working on {self.active_transfer.network_name} — see the "
+                        "Publish section.", severity="warning")
+            return
+        if self._transfers_queued():
+            return
+        await self.switch_mode("publish")
+        section = self.screen
+        section.run_worker(section.start_all(verb, nets, choice), group="publish-all", exit_on_error=False)
 
     def cancel_resolution(self) -> None:
         # The resolver stops at its next check (a PyPI resolve can run for hours).

@@ -65,6 +65,21 @@ def resolve_repo_refs(refs: list[str], available: dict[str, str]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def resolve_source_ref(cfg: Config, ref: str) -> str:
+    """The identity of the configured source `ref` names: its name, its URL,
+    or — PyPI, VS Code — its repository's key. LookupError names them all."""
+    try:
+        return resolve_repo_refs([ref], {s.identity: s.name for s in cfg.sources})[0]
+    except LookupError as e:
+        keyed = [s.identity for s in cfg.sources if source_repository(s) == ref.lower()]
+        if keyed:
+            return keyed[0]
+        if "ambiguous" in str(e):
+            raise
+        raise LookupError(f"no repository {ref!r} — there is: "
+                          f"{', '.join(sorted((s.name for s in cfg.sources), key=str.lower)) or 'none'}") from None
+
+
 def network_repos(network, cfg: Config, mirror_dir) -> dict[str, str]:
     """Key → label of every repository `network` publishes, by label."""
     from mmw.core.resolve import network_mirrors

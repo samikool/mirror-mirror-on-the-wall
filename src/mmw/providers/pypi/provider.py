@@ -144,6 +144,13 @@ def _package(f) -> PackageInfo:
 
 
 class PypiProvider(BaseProvider):
+    def check_source(self, source, *, config_dir, cache_dir, say, progress) -> bool:
+        from mmw.providers.pypi.check import check_requirements
+        lines = check_requirements(source, config_dir=config_dir, cache_dir=cache_dir, progress=progress)
+        for line in lines:
+            say(line)
+        return not any(": ✗ " in line or line.startswith("Requirements not read") for line in lines)
+
     name = "pypi"
     label = "PyPI"
     repository_scope = "provider"

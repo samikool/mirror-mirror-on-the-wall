@@ -174,11 +174,11 @@ APPLY_INTERRUPTED = (f"interrupted — {APPLY_KEEPS} (one cut short mid-switch i
 
 def apply(src: str, root: list[str] | None = None, forward: list[str] | None = None,
           forward_all: bool = False, dry_run: bool = False, break_lock: bool = False, yes: bool = False,
-          deploy: list[str] | None = None) -> int:
+          deploy: list[str] | None = None, hold: list[str] | None = None) -> int:
     from mmw.commands.common import INTERRUPTED
     applying = [False]                 # Ctrl-C while the bundle is being applied (not asked, not a dry run)
     try:
-        return _apply(src, root, forward, forward_all, dry_run, break_lock, yes, deploy, applying)
+        return _apply(src, root, forward, forward_all, dry_run, break_lock, yes, deploy, applying, hold or [])
     except KeyboardInterrupt:
         eprint(f"\n{APPLY_INTERRUPTED}" if applying[0] else "\nInterrupted.")
         return INTERRUPTED
@@ -207,7 +207,8 @@ def _ctrl_c_is_stop(stop):
 
 
 def _apply(src: str, root: list[str] | None, forward: list[str] | None, forward_all: bool, dry_run: bool,
-           break_lock: bool, yes: bool, deploy: list[str] | None, applying: list[bool]) -> int:
+           break_lock: bool, yes: bool, deploy: list[str] | None, applying: list[bool],
+           held: list[str]) -> int:
     import sys
     import threading
 
@@ -220,11 +221,11 @@ def _apply(src: str, root: list[str] | None, forward: list[str] | None, forward_
     def applied(**kw):
         if dry_run:
             return apply_to_set(mset, src, place=place, forward=keys, forward_all=forward_all, dry_run=True,
-                                deploy=set(deploy or ()), **kw)
+                                deploy=set(deploy or ()), hold=held, **kw)
         applying[0] = True
         with _ctrl_c_is_stop(stop):
             return apply_to_set(mset, src, place=place, forward=keys, forward_all=forward_all, dry_run=False,
-                                deploy=set(deploy or ()), stop_event=stop, **kw)
+                                deploy=set(deploy or ()), hold=held, stop_event=stop, **kw)
     try:
         place = _place(root or [])
         at = next((loc for loc in place.values() if root_at(loc) is not None), None)
@@ -342,6 +343,16 @@ def _interactive() -> bool:
     """A test's CliRunner gives input on a stdin that isn't a tty; MMW_ASSUME_TTY says to ask anyway."""
     import os
     return os.environ.get("MMW_ASSUME_TTY") == "1"
+
+
+def new_root(path: str, root: Path | None = None) -> int:
+    """`mmw site open PATH --new`: an empty folder becomes a root of the mirror (Mirror's Add root…)."""
+    from mmw.site import ops
+    try:
+        print(ops.add_root(_set(root), str(path)))
+    except _ERRORS as e:
+        return _fail(e)
+    return 0
 
 
 def open_root(path: str, install: Path | None = None) -> int:
@@ -470,11 +481,16 @@ def forward(repo: str | None, root: Path | None = None, all_: bool = False, brea
             r_, key = _repo(root, repo, break_lock)
             moved = r_.forward(key)
         else:
-            moved = [m for r in _all_of(_set(root, break_lock)).roots for m in r.forward(None)]
+            moved = forward_every(_all_of(_set(root, break_lock)))
     except (LockHeld, *_ERRORS) as e:
         return _fail(e)
     print(f"moved forward: {len(moved)} repositor{'y' if len(moved) == 1 else 'ies'}")
     return 0
+
+
+def forward_every(mset) -> list[str]:
+    """Every held or pinned repository of the mirror to its newest points: the ones moved."""
+    return [m for r in mset.roots for m in r.forward(None)]
 
 
 def hold(repo: str, root: Path | None = None, break_lock: bool = False) -> int:
@@ -952,10 +968,13 @@ def verify(root: Path | None = None, repair: bool = False, break_lock: bool = Fa
 
 
 def manage(root: Path | None = None) -> int:
-    from mmw.site.mset import MirrorGone
-    problem, gone = "", False
+    from mmw.site.mset import MirrorGone, SeveralMirrors, open_set
+    problem, gone, several = "", False, False
     try:
-        mset = _set(root)
+        try:
+            mset = _set(root)
+        except SeveralMirrors as e:                 # the one opened last, and the page to pick another over it
+            several, mset = True, open_set(set_id=e.mirrors[0][0])
     except MirrorGone as e:
         gone = True
         problem, mset = str(e), e.rootless()        # on a host that is down: open it as that, never as none
@@ -966,7 +985,7 @@ def manage(root: Path | None = None) -> int:
         return _fail(e)
     from mmw.cli import _run_tui
     from mmw.tui.site.app import SiteApp
-    _run_tui(SiteApp(mset, problem, gone=gone))                # restores the terminal, then restarts after an update
+    _run_tui(SiteApp(mset, problem, gone=gone, choose=several))                # restores the terminal, then restarts after an update
     return 0
 
 
@@ -1126,20 +1145,27 @@ def certs(root: Path | None = None, days: int = 730, force: bool = False, out: P
     if recreate:
         print(f"! recreate nginx in {', '.join(recreate)} on the serving host")
     if out is not None:
-        local = [(r.info.name, Path(r.info.path)) for r in h.roots if r.is_local]
         try:
-            # An older site records its CA in a root's own settings: whichever has one.
-            settings = next((s for s in (r.site_settings() for r in h.roots if r.is_local)
-                             if s is not None and s.ca_cert is not None), None)
-            names = site_certs.collect_certs(local, h.network, out, settings=settings)
+            for line in collect(h, out):
+                print(line)
         except (ValueError, OSError) as e:
             eprint(str(e))
             return 1
-        print(f"collected in {out}: {', '.join(names)}")
-        skipped = [r.info.name for r in h.roots if not r.is_local]
-        if skipped:
-            print(f"  (over ssh, collect on that machine: {', '.join(skipped)})")
     return 0
+
+
+def collect(mset, out: Path) -> list[str]:
+    """Each root's certificate and key, and the CA's certificate, in `out` —
+    for a proxy in front of the mirror. What was done."""
+    from mmw.site import certs as site_certs
+    local = [(r.info.name, Path(r.info.path)) for r in mset.roots if r.is_local]
+    # An older site records its CA in a root's own settings: whichever has one.
+    settings = next((s for s in (r.site_settings() for r in mset.roots if r.is_local)
+                     if s is not None and s.ca_cert is not None), None)
+    names = site_certs.collect_certs(local, mset.network, Path(out).expanduser(), settings=settings)
+    skipped = [r.info.name for r in mset.roots if not r.is_local]
+    return [f"collected in {out}: {', '.join(names)}",
+            *([f"  (over ssh, collect on that machine: {', '.join(skipped)})"] if skipped else [])]
 
 
 def bundle(to: str, out: str, repos: list[str] | None, since: str | None, all_: bool, dry_run: bool,

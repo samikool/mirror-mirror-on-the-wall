@@ -112,19 +112,31 @@ def _throttled(echo, every: float = 10.0):
     return say
 
 
-def resolve_and_report(cfg: config.Config, echo=typer.echo, warnings: list[str] | None = None, *, stop=None):
+def selected(cfg: config.Config, repos) -> tuple | None:
+    """`--repo`'s selection; ([], []) — everything — without any; None once it said what isn't there."""
+    from mmw.tui.repositories import selection_of
+    try:
+        return selection_of(cfg, repos or [])
+    except LookupError as e:
+        eprint(str(e).strip("'\""))
+        return None
+
+
+def resolve_and_report(cfg: config.Config, echo=typer.echo, warnings: list[str] | None = None, *, stop=None,
+                       selection=None):
     """Expand any "all" dimensions, telling the user what they expanded to.
 
     A blank suites/components/arches list means "everything upstream serves";
     it must never quietly become a hundred mirrors, so what it resolved to is
     printed before anything is fetched. Notes that warn are added to `warnings`.
-    `stop` (default: Ctrl-C) ends it, as KeyboardInterrupt: a first PyPI resolve
+    `selection`: only what it names (`--repo`). `stop` (default: Ctrl-C) ends it, as KeyboardInterrupt: a first PyPI resolve
     runs for hours.
     """
     from mmw.providers.base import ResolveContext
+    from mmw.tui.repositories import narrow_to_selection, touched_sources
     with stop_on_interrupt() if stop is None else contextlib.nullcontext(stop) as stop:
         mirrors, notes, errors = resolve_sources(
-            cfg.sources, progress=_throttled(echo), context=ResolveContext.from_config(cfg, stop))
+            touched_sources(cfg, selection), progress=_throttled(echo), context=ResolveContext.from_config(cfg, stop))
     if stop.is_set():
         raise KeyboardInterrupt
     for note in notes:
@@ -133,10 +145,15 @@ def resolve_and_report(cfg: config.Config, echo=typer.echo, warnings: list[str] 
             warnings.append(note.removeprefix("⚠").strip())
     for err in errors:
         echo(f"  ⚠  {err}")
+    if any(selection or ()):
+        mirrors, problem, _ = narrow_to_selection(mirrors, errors, selection)
+        if problem and not errors:
+            errors = [problem]
+            echo(f"  ⚠  {problem}")
     return mirrors, errors
 
 
-async def _mirror_all(cfg: config.Config, stop: threading.Event | None = None) -> int:
+async def _mirror_all(cfg: config.Config, stop: threading.Event | None = None, selection=None) -> int:
     """Sync every resolved mirror. Returns a process exit code."""
     stop = stop or threading.Event()
     mirror_dir = cfg.settings.mirror_dir
@@ -150,7 +167,7 @@ async def _mirror_all(cfg: config.Config, stop: threading.Event | None = None) -
     mirror_errors: list[str] = []
     executor = NetworkExecutor(cfg.settings.max_connections)
     try:
-        return await _mirror_all_inner(cfg, mirror_dir, summaries, mirror_errors, executor, stop)
+        return await _mirror_all_inner(cfg, mirror_dir, summaries, mirror_errors, executor, stop, selection)
     finally:
         # In a `finally`, not after the loop: an exception (or a Ctrl-C) on the
         # way out used to leave the executor's workers running, which is how a
@@ -158,7 +175,7 @@ async def _mirror_all(cfg: config.Config, stop: threading.Event | None = None) -
         executor.shutdown(wait=False, cancel_futures=True)
 
 
-async def _mirror_all_inner(cfg, mirror_dir, summaries, mirror_errors, executor, stop) -> int:
+async def _mirror_all_inner(cfg, mirror_dir, summaries, mirror_errors, executor, stop, selection=None) -> int:
     try:
         disk_io.ops.mkdir(mirror_dir, parents=True, exist_ok=True)
     except OSError as e:
@@ -172,7 +189,7 @@ async def _mirror_all_inner(cfg, mirror_dir, summaries, mirror_errors, executor,
     keys_coord = KeySyncCoordinator(mirror_dir)
 
     left_out: list[str] = []        # said again at the end: not a failure, and easily missed above
-    mirrors, resolve_errors = resolve_and_report(cfg, warnings=left_out, stop=stop)
+    mirrors, resolve_errors = resolve_and_report(cfg, warnings=left_out, stop=stop, selection=selection)
     from mmw.core.item_progress import ItemProgressSession
     items = ItemProgressSession(mirrors)
 
@@ -329,11 +346,11 @@ async def _mirror_all_inner(cfg, mirror_dir, summaries, mirror_errors, executor,
 
 
 @interruptible
-def run(cfg_dir: Path = Path(".")) -> int:
-    """Sync configured mirrors to local storage. Returns a process exit code."""
+def run(cfg_dir: Path = Path("."), repos=None) -> int:
+    """Sync configured mirrors (only `repos`, when given) to local storage. Returns a process exit code."""
     cfg = load_config_or_none(cfg_dir)
-    if cfg is None:
+    if cfg is None or (selection := selected(cfg, repos)) is None:
         return 1
 
     with stop_on_interrupt() as stop:
-        return asyncio.run(_mirror_all(cfg, stop))
+        return asyncio.run(_mirror_all(cfg, stop, selection))

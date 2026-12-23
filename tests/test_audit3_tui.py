@@ -388,8 +388,9 @@ def test_signing_with_the_ca_gone_says_so(adopted, tmp_path):  # noqa: F811
 
     async def check(app, pilot):
         (await to_section(pilot, app, "serving")).action_certs()
-        await until(pilot, lambda: "ca.crt" in _said(app))
-        assert app._exception is None and "Errno" not in _said(app)
+        await until(pilot, lambda: _name(app) == "CaSetupPage" and app.screen.query("#ca-setup-text"))   # said, and another offered
+        said = str(app.screen.query_one("#ca-setup-text").render())
+        assert app._exception is None and "ca.crt" in said and "Errno" not in said
     _site(adopted, check)
 
 

@@ -357,6 +357,8 @@ StatsFooter.complete { background: $mmw-ok 20%; }
 
 /* ── Transfer panel (publish / bundle) ───────────────────────────────── */
 PublishSection #publish-idle { color: $text-muted; padding: 1 0; }
+PublishSection #publish-queue { height: auto; max-height: 30%; overflow-y: auto; margin-bottom: 1; }
+FormPage #form-note { width: 1fr; height: auto; margin-bottom: 1; color: $text-muted; }
 TransferView { height: 1fr; }
 .xfer-title-bar {
     background: $primary-darken-3;
@@ -407,6 +409,8 @@ ProviderSourceForm, VscodeEditor, VscodeCheckView, StepVscode, VscodeConfirmStep
 VscodeEditor Label, VscodeCheckView Label, StepVscode Label {
     height: auto;
 }
+#vs-ids-row { height: 1; }
+#vs-ids-row Button { min-width: 0; width: auto; margin-right: 1; }
 #vs-all-warning, #vs-check-warning { color: $warning; }
 #vs-lookup-status, #vs-check-status { margin-top: 1; }
 #vs-edit-check-slot { height: auto; }

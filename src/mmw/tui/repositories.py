@@ -420,6 +420,34 @@ def split_selection(selection) -> tuple[set[str], set[str]]:
     return set(), set(selection or ())
 
 
+def selection_of(cfg: config.Config, refs) -> tuple[list[str], list[str]]:
+    """What `--repo` names, as a list's selection: each a repository (name or
+    URL), or one of its mirrors as `mmw manage --quiet` lists them. **Blocking**
+    (a pool query, for a mirror's name). LookupError names what isn't there."""
+    from mmw.core.repos import resolve_source_ref
+    ids, names, known = [], [], None
+    for ref in refs:
+        try:
+            ids.append(resolve_source_ref(cfg, ref))
+        except LookupError:
+            known = known if known is not None else {m.name for m in available_mirrors(cfg, cfg.settings.mirror_dir)}
+            if ref not in known:
+                raise
+            names.append(ref)
+    return ids, names
+
+
+def touched_sources(cfg: config.Config, selection) -> list:
+    """The sources a selection needs resolved. A mirror name belongs to the
+    source whose name prefixes it (over-matching a prefix-sharing neighbour
+    only resolves one source too many)."""
+    ids, names = split_selection(selection)
+    if not (ids or names):
+        return cfg.sources
+    return [s for s in cfg.sources if s.identity in ids
+            or any(n == s.name or n.startswith(s.name + "-") for n in names)]
+
+
 def narrow_to_selection(mirrors: list[config.MirrorConfig], errors: list[str], selection,
                         ) -> tuple[list[config.MirrorConfig], str | None, bool]:
     """Resolved mirrors narrowed to a selection: `(mirrors, problem, is_error)`.
@@ -470,14 +498,8 @@ def resolve_selection(cfg: config.Config, selection, *, progress=None, stop_even
     Quiet — the notes come back as messages. **Blocking** (network).
 
     Only the sources the selection touches are resolved: ticking one apt
-    repository must not ask the Marketplace for its top 200 first. A mirror
-    name belongs to the source whose name prefixes it (over-matching a
-    prefix-sharing neighbour only resolves one source too many)."""
-    ids, names = split_selection(selection)
-    sources = cfg.sources
-    if ids or names:
-        sources = [s for s in cfg.sources if s.identity in ids
-                   or any(n == s.name or n.startswith(s.name + "-") for n in names)]
+    repository must not ask the Marketplace for its top 200 first."""
+    sources = touched_sources(cfg, selection)
     from mmw.providers.base import ResolveContext
     mirrors, notes, errors = resolve_sources(
         sources, progress=progress,

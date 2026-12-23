@@ -87,10 +87,12 @@ class ApplyReviewPage(Page):
             "Unticked and held repositories store arrivals and keep serving their current points.")
 
     def __init__(self, plan, src: str, lines: tuple[str, ...] = (), foreign: bool = False,
-                 picked: "frozenset[str] | None" = None, back: "dict[str, str] | None" = None):
+                 picked: "frozenset[str] | None" = None, back: "dict[str, str] | None" = None, older: bool = False):
         """`picked`: what was ticked on the placing page (None: there was
-        none). `back`: repositories held back, → their root, which isn't here."""
+        none). `back`: repositories held back, → their root, which isn't here. `older`: than
+        its network's newest bundle here (`lines` says so)."""
         super().__init__()
+        self._older = older
         self._picked, self._back = picked, dict(back or {})
         self._foreign = foreign
         self._plan, self._src = plan, src
@@ -150,6 +152,9 @@ class ApplyReviewPage(Page):
         sent = sum(r.bytes_sent for r in self._changed)
         if self._foreign:                        # another network's: the line above the notes says why
             return (f"not applied: this network's nginx setup, settings and keys (but a deployed repository's own)\n"
+                    f"{fmt_size(self._plan.bytes)} to read · {fmt_size(sent)} for the repositories")
+        if self._older:                          # what the newer one said of the network stays
+            return ("not applied: its keys, nginx setup and network files (a newer bundle's are here)\n"
                     f"{fmt_size(self._plan.bytes)} to read · {fmt_size(sent)} for the repositories")
         return (f"always applied: keys · nginx setup · {self._plan.network_files} network file(s)\n"
                 f"{fmt_size(self._plan.bytes)} to read · {fmt_size(sent)} for the repositories")

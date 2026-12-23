@@ -185,16 +185,10 @@ def run(cfg_dir: Path = Path("."), dry_run: bool = False, yes: bool = False, cos
             print("Aborted — nothing was deleted.")
             return 1
 
+    from mmw.tui.repositories import prune_pool             # the deletion itself: the TUI's too
     try:
-        pool = Pool(mirror_dir)
-    except OSError as e:
-        eprint(f"Cannot open the pool in {mirror_dir}: {e.strerror or e}")
-        return 1
-    try:
-        removed, freed = pool.prune_orphans(
-            configured, dropped,
-            progress=lambda done, total: print(f"  {done:,} of {total:,} blobs removed…", flush=True),
-            before=lambda locked: points.apply_retention(locked, cfg.networks, cfg=cfg))
+        removed, freed = prune_pool(
+            cfg, progress=lambda done, total: print(f"  {done:,} of {total:,} blobs removed…", flush=True))
     except PoolBusy as e:
         # A sync is running. Until a mirror's refs are reconciled at the end of
         # its run, every blob it has downloaded is `packages − refs` — i.e.
@@ -202,8 +196,9 @@ def run(cfg_dir: Path = Path("."), dry_run: bool = False, yes: bool = False, cos
         # sync's own work out from under it.
         eprint(str(e))
         return 1
-    finally:
-        pool.close()
+    except OSError as e:
+        eprint(f"Cannot open the pool in {mirror_dir}: {e.strerror or e}")
+        return 1
 
     if removed == 0:
         print("Pool is clean — no orphaned packages found.")

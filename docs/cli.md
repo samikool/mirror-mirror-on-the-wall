@@ -52,17 +52,21 @@ codes — see [far-side.md](far-side.md#exit-codes).
 | [`mmw manage`](#mmw-manage) | Manage configured mirrors (add, remove) |
 | [`mmw merge`](#mmw-merge) | Make one repository of an archive configured under two URLs (http and https, or a renamed host): OLDER's points join NEWER's history, an identical Release kept once, and OLDER leaves the config |
 | [`mmw move-database`](#mmw-move-database) | Move the pool database (settings.database) and point mmw.toml at it |
+| [`mmw network`](#mmw-network) | The networks mmw publishes and transfers to: list, add, change or remove them |
 | [`mmw packages`](#mmw-packages) | Your own .debs: into a folder repository, or into an upstream mirror as one network serves it |
 | [`mmw prune`](#mmw-prune) | Remove orphaned pool packages not referenced by any mirror |
 | [`mmw publish`](#mmw-publish) | Publish mirrors to network targets |
 | [`mmw retry-failed`](#mmw-retry-failed) | Fetch the PyPI and VS Code files the last sync couldn't, without a full sync |
+| [`mmw settings`](#mmw-settings) | Show mmw's settings, or change some |
 | [`mmw signing-key`](#mmw-signing-key) | The keys mmw signs repositories with |
 | [`mmw site`](#mmw-site) | mmw on the far side of the airgap: apply bundles to your mirror's roots, serve any kept version |
+| [`mmw source`](#mmw-source) | The repositories mmw.toml mirrors: list, change, remove or check them (mmw add adds) |
 | [`mmw sources-file`](#mmw-sources-file) | Print the sources file a client saves in /etc/apt/sources.list.d/ — for a folder repository, or (with --network) an upstream mirror a network adds packages to |
 | [`mmw stage`](#mmw-stage) | Lay a bundle out as a directory of hardlinks to the pool — the same members as `mmw bundle`, almost no disk — to tar, rsync or inspect without mmw |
 | [`mmw sync`](#mmw-sync) | Sync configured mirrors |
 | [`mmw update`](#mmw-update) | Update mmw to the newest release, the way it was installed (uv tool, pipx, pip) |
 | [`mmw verify`](#mmw-verify) | Check the pool holds every blob its mirrors' refs want |
+| [`mmw wipe`](#mmw-wipe) | Delete the whole pool: every downloaded file and all history |
 
 ### `mmw add`
 
@@ -106,7 +110,10 @@ Everything is taken from the file — no discovery, no prompts:
 | `--structured` |  | local: a dists/{suite}/{component}/ layout instead of flat. |
 | `--suite` |  | local: the suite (with --structured; default stable). |
 | `--component` |  | local: the component (with --structured; default main). |
-| `--key` |  | local: the signing key's name (default: one is generated, named after the repository). |
+| `--key` |  | local: the signing key's name (default: one is generated, named after the repository). apt: a file with the public key of the one repository added. |
+| `--key-url` |  | apt: where the one repository added keeps its public key; each sync fetches it and serves it at its own path. |
+| `--deb-src`, `--no-deb-src` |  | apt: source packages too, or not (default: as the file says). |
+| `--check` |  | pypi: resolve the requirements for each target; vscode: look the ids up. Says what upstream has; writes nothing. |
 | `--contents` |  | local: Contents files, so apt-file finds these packages (slower to sync and sign). |
 
 ### `mmw bundle`
@@ -150,7 +157,9 @@ and sign it with your CA.
 
 Show what would be downloaded without fetching anything.
 
-Takes no options.
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--repo` |  | Only this repository (repeatable) |
 
 ### `mmw history`
 
@@ -268,6 +277,7 @@ Sources are optional: cancel Add sources, finish Setup, and add them later.
 | `--from-bundle` |  | Recover mmw.toml from a kept bundle (repeatable) |
 | `--dry-run` |  | Print recovered TOML without writing (--from-bundle) |
 | `--force` |  | Re-initialize even if config exists |
+| `--quiet`, `-q` |  | No TUI: write mmw.toml with these settings and no sources (then mmw add, mmw network add) |
 
 ### `mmw installer`
 
@@ -319,6 +329,72 @@ Move the pool database (settings.database) and point mmw.toml at it.
 | Option | Default | Description |
 |--------|---------|-------------|
 | `PATH` |  | New path for the pool database file, e.g. on a fast disk *(required)* |
+
+### `mmw network`
+
+The networks mmw publishes and transfers to: list, add, change or remove them.
+
+Takes no options.
+
+### `mmw network add`
+
+Add a network: `mmw network add lab --select ubuntu --root /srv/www/lab`.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `NAME` |  | Letters, digits, '.', '_' and '-' *(required)* |
+| `--select` |  | Include this repository (name or URL), all of it or part: ubuntu:suites=noble,noble-updates:arches=amd64 (repeatable). 'all': every repository, ones added later too |
+| `--root` |  | The directory it is published into ('none': it isn't) |
+| `--bundle-dir` |  | Where its bundles and stages are written ('none': nowhere) |
+| `--retention` |  | How long releases that left the mirror stay published (PyPI): current, forever or days like 90d |
+| `--prune`, `--no-prune` |  | Publish removes files no longer in the mirror |
+| `--dist-upgrade`, `--no-dist-upgrade` |  | Serve Ubuntu's release-upgrade files |
+| `--history`, `--no-history` |  | Each transfer carries every point since the last, not only the newest |
+| `--certs`, `--no-certs` |  | HTTPS for its hostnames |
+| `--nginx`, `--no-nginx` |  | Its nginx setup |
+| `--runtime-arch` |  | The far side's machines: x86_64, aarch64 (repeatable) |
+| `--runtime-python` |  | The Python mmw's installer ships, like 3.12 |
+| `--carry-key` |  | A signing key whose PRIVATE part rides every bundle (repeatable; 'none' clears them) |
+
+### `mmw network edit`
+
+Change a network: what you name is replaced, the rest stays.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `NAME` |  | The network *(required)* |
+| `--name` |  | Rename it: its certificates and transfer records follow |
+| `--select` |  | Include this repository (name or URL), all of it or part: ubuntu:suites=noble,noble-updates:arches=amd64 (repeatable). 'all': every repository, ones added later too |
+| `--unselect` |  | Leave this repository out (repeatable) |
+| `--root` |  | The directory it is published into ('none': it isn't) |
+| `--bundle-dir` |  | Where its bundles and stages are written ('none': nowhere) |
+| `--retention` |  | How long releases that left the mirror stay published (PyPI): current, forever or days like 90d |
+| `--prune`, `--no-prune` |  | Publish removes files no longer in the mirror |
+| `--dist-upgrade`, `--no-dist-upgrade` |  | Serve Ubuntu's release-upgrade files |
+| `--history`, `--no-history` |  | Each transfer carries every point since the last, not only the newest |
+| `--certs`, `--no-certs` |  | HTTPS for its hostnames |
+| `--nginx`, `--no-nginx` |  | Its nginx setup |
+| `--runtime-arch` |  | The far side's machines: x86_64, aarch64 (repeatable) |
+| `--runtime-python` |  | The Python mmw's installer ships, like 3.12 |
+| `--carry-key` |  | A signing key whose PRIVATE part rides every bundle (repeatable; 'none' clears them) |
+| `--delete-files` |  | Also delete the published files nothing uses any more |
+| `--yes`, `-y` |  | Don't ask |
+
+### `mmw network list`
+
+Every network: where it is published, what it includes, its options.
+
+Takes no options.
+
+### `mmw network remove`
+
+Remove a network, its transfer records and its custom packages. Repository history stays.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `NAME` |  | The network *(required)* |
+| `--delete-files` |  | Also delete the published files nothing uses any more |
+| `--yes`, `-y` |  | Don't ask |
 
 ### `mmw packages`
 
@@ -410,6 +486,22 @@ publish and bundle ship it.
 |--------|---------|-------------|
 | `--network`, `-n` |  | Limit recovery to this network |
 | `--dry-run` |  | Count missing files without downloading |
+| `--repo` |  | Only this repository (repeatable) |
+
+### `mmw settings`
+
+Show mmw's settings, or change some. The database moves with mmw move-database,
+history with mmw keep.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--mirror-dir` |  | The pool directory. Moves nothing: move it yourself |
+| `--max-connections` |  | Parallel downloads |
+| `--disk-write-threads` |  | Hardlinks and deletes in flight per job |
+| `--disk-read-threads` |  | Stats and small reads in flight per job |
+| `--disk-readahead` |  | Files opened ahead of a bundle or hash stream (0: off) |
+| `--update-check`, `--no-update-check` |  | Look for a newer mmw at each start |
+| `--theme` |  | The TUI's colours |
 
 ### `mmw signing-key`
 
@@ -512,6 +604,7 @@ Stop); Ctrl-C again stops at once.
 | `--dry-run` |  | Check it; change nothing |
 | `--yes` |  | Apply even into a root that held a mirror and is empty now (else it asks: it may be an unmounted share), or over a mirror mmw didn't make, replacing its files |
 | `--deploy` |  | Another network's bundle: also deploy this repository (its label), which this mirror doesn't hold yet |
+| `--hold` |  | Store this repository's new points and hold it at what it serves (repeatable) |
 | `--break-lock` |  | Clear a lock a dead run left behind |
 
 ### `mmw site bundle`
@@ -792,6 +885,8 @@ Remember a root on this machine, so commands and the TUI find its mirror.
 |--------|---------|-------------|
 | `PATH` |  | A root of a mirror: a folder, or [user@]host:/path over ssh *(required)* |
 | `--install` |  | Push this mmw installer (mmw-<version>-<arch>.tar) to the ssh host first, over the same key-based ssh |
+| `--new` |  | PATH is an empty folder: make it another root of the mirror this machine has opened |
+| `--root` |  | With --new: any root of the mirror it joins (default: the one this machine has opened) |
 
 ### `mmw site packages`
 
@@ -1010,6 +1105,82 @@ Hash every served file against what the mirror says it serves.
 | `--repair` |  | Put wrong or missing files back |
 | `--break-lock` |  | Clear a lock a dead run left behind |
 
+### `mmw source`
+
+The repositories mmw.toml mirrors: list, change, remove or check them (mmw add adds).
+
+Takes no options.
+
+### `mmw source check`
+
+What upstream has for it: an APT repository's suites, components and architectures, whether a
+PyPI list resolves for each target, whether each VS Code extension id exists. Saves nothing.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REF` |  | The repository: its name or URL *(required)* |
+
+### `mmw source edit`
+
+Change a repository: what you name is replaced, the rest stays. This is how
+a selection is narrowed (mmw add only ever widens one).
+
+  mmw source edit ubuntu --suite noble --suite noble-updates --arch amd64
+  mmw source edit vscode --top-n 300
+
+How many points it keeps: mmw keep.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REF` |  | The repository: its name or URL *(required)* |
+| `--name` |  | Rename it |
+| `--url` |  | apt, folder: its address. Another address is another repository |
+| `--label` |  | Its key group: keys/LABEL/ |
+| `--type` |  | apt: apt (a dists/ tree) or apt-flat |
+| `--suite` |  | apt: mirror these suites, 'all' for every one (repeatable). folder: its suite |
+| `--component` |  | apt: these components, 'all' for every one. folder: its component |
+| `--arch` |  | apt, pypi: these architectures, 'all' for every one |
+| `--suite-components` |  | apt: this suite's own components (repeatable; 'none' clears them) |
+| `--deb-src`, `--no-deb-src` |  | apt: source packages too |
+| `--dist-upgrade`, `--no-dist-upgrade` |  | apt: Ubuntu's upgrade files too |
+| `--key` |  | apt: a file with its public key. folder: the signing key's name |
+| `--key-url` |  | apt: where its public key is, fetched at each sync ('none' clears it) |
+| `--no-key` |  | apt: forget its key |
+| `--extra-file` |  | apt: also mirror this file at its own path (repeatable; 'none' clears them) |
+| `--kind` |  | vscode: extensions, desktop, server, or 'all' for every one |
+| `--platform` |  | vscode, pypi: these platforms, 'all' for every one |
+| `--quality` |  | vscode: stable, insider, 'all' for every one |
+| `--top-n` |  | vscode: the N most-installed extensions, or none |
+| `--id` |  | vscode: these extension ids instead ('none' clears them) |
+| `--ids-file` |  | vscode: the ids in this file, one per line, instead |
+| `--all`, `--no-all` |  | vscode: every extension; pypi: every project |
+| `--prerelease`, `--no-prerelease` |  | vscode: prereleases too |
+| `--python` |  | pypi: these Pythons, 'all' for every one |
+| `--glibc` |  | pypi: oldest far-side glibc |
+| `--musl` |  | pypi: oldest far-side musl |
+| `--macos` |  | pypi: oldest far-side macOS |
+| `--sdists`, `--no-sdists` |  | pypi: every kept release's sdist too |
+| `--req` |  | pypi: these requirements instead ('none' clears them) |
+| `--requirements-file` |  | pypi: a requirements file, or none |
+| `--folder` |  | folder: where its .debs are |
+| `--structured`, `--flat` |  | folder: a dists/ layout |
+| `--contents`, `--no-contents` |  | folder: Contents files for apt-file |
+
+### `mmw source list`
+
+Every configured repository and what it mirrors.
+
+Takes no options.
+
+### `mmw source remove`
+
+Take repositories out of mmw.toml. Downloaded files are kept (mmw prune deletes them).
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `REFS` |  | The repositories: names or URLs *(required)* |
+| `--yes`, `-y` |  | Don't ask |
+
 ### `mmw sources-file`
 
 Print the sources file a client saves in /etc/apt/sources.list.d/ — for a folder
@@ -1058,7 +1229,7 @@ untouched.
 | `--profile` |  | Sample every thread's stack and CPU use; write a report on exit. In-process, so it needs no ptrace/root. |
 | `--as-of` |  | Add a past point: --repo's state on DATE, from its snapshot archive |
 | `--from-url` |  | Add a past point from a snapshot.debian.org / snapshot.ubuntu.com URL |
-| `--repo` |  | The repository for --as-of (or to override --from-url's match) |
+| `--repo` |  | Only this repository (name or URL), or one of its mirrors as `mmw manage --quiet` lists them; repeatable. With --as-of / --from-url: the repository the past point is for |
 
 ### `mmw update`
 
@@ -1094,3 +1265,12 @@ First syncs and full replacements still require substantial database writes.
 | `--stat` |  | Also stat every blob (slow: one stat per file) |
 | `--hash` |  | Also re-hash every blob (slowest: reads the whole pool) |
 | `--repair` |  | Drop damaged blobs so the next sync downloads them again (implies --stat) |
+
+### `mmw wipe`
+
+Delete the whole pool: every downloaded file and all history. mmw.toml, keys and
+published trees stay; the next sync downloads everything again.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--yes`, `-y` |  | Don't ask |

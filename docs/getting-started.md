@@ -118,6 +118,17 @@ the same places. A Release or signature file that upstream fails to send (as
 opposed to one it doesn't have) fails the suite, which stays as it was. If upstream serves an older Release than the one you have, that point is
 kept in history and the newer one stays published.
 
+To change a repository, use Edit in the TUI's **Sources**, or name what changes —
+the rest stays as it is, and a list replaces the list that was there:
+
+```bash
+uv run mmw source list                                             # what is configured
+uv run mmw source edit ubuntu-archive --suite noble --arch amd64   # narrow it
+uv run mmw source check ubuntu-archive                             # what upstream has
+uv run mmw source remove ubuntu-archive
+```
+
+`mmw settings` shows and changes the rest of `mmw.toml`, such as `--max-connections`.
 Full key reference: [configuration.md](configuration.md).
 
 ---
@@ -138,7 +149,8 @@ download. It also prints what any blank dimension expanded to:
 
 If that line surprises you, fix the config now. A repository that cannot be
 listed prints a `⚠` and makes `dry-run` exit 1 — a sync that silently did
-nothing is worse than one that fails.
+nothing is worse than one that fails. In the TUI: Sources → More… → **Dry run of a
+sync**, of the ticked repositories or all.
 
 ---
 
@@ -220,7 +232,14 @@ exits 1 if any mirror is incomplete; the fix is another `mmw sync`.
 A **network** is a named downselect of the mirror — what one site gets.
 `publish` and `bundle` are verbs over it.
 
-Add one by hand in `mmw.toml`:
+Add one on the command line:
+
+```bash
+uv run mmw network add lab --root /srv/lab \
+  --select ubuntu-archive:suites=noble,noble-updates,noble-security:arches=amd64
+```
+
+…or by hand in `mmw.toml`:
 
 ```toml
 [[networks]]
@@ -237,7 +256,9 @@ prune = true
 …or from `mmw manage`'s **Networks** tab, which walks Path & Name →
 Repositories → Dimensions → Confirm.
 
-Omitting `select` entirely publishes every mirrored repository. Selection is by
+`mmw network edit` changes one, `mmw network list` shows them and
+`mmw network remove` takes one away. Omitting `select` entirely
+(`--select all`) publishes every mirrored repository. Selection is by
 **dimension, never by mirror name**: a frozen list of names silently stops
 publishing a new architecture the moment one appears upstream.
 
@@ -247,6 +268,10 @@ Then:
 uv run mmw publish --dry-run     # estimate what would be linked, and how much
 uv run mmw publish --quiet       # do it
 ```
+
+Without `-n`, both go over every network that has a publish root, as `mmw bundle` does
+over every one with a transfer output. In the TUI: Networks → More… → **Publish every
+network…** and **Transfer every network…**.
 
 You now have a tree:
 

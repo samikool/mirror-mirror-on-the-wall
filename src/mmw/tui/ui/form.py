@@ -195,9 +195,10 @@ class PathField(TextField):
     def __init__(self, label: str, value: str = "", *, id: str, hint: str = "",
                  required: bool = False, browse_title: str = "Choose a directory",
                  browse_subtitle: str = "", browse_id: str | None = None,
-                 dirs_only: bool = True, suffixes: tuple[str, ...] = (),
+                 dirs_only: bool = True, suffixes: tuple[str, ...] = (), placeholder: str = "", new: bool = False,
                  field_id: str | None = None):
-        super().__init__(label, value, id=id, hint=hint, required=required, field_id=field_id)
+        super().__init__(label, value, id=id, hint=hint, required=required, field_id=field_id, placeholder=placeholder)
+        self._new = new                             # a folder that isn't there yet is taken
         self._browse_title = browse_title
         self._browse_subtitle = browse_subtitle
         self.browse_id = browse_id or f"{id}-browse"
@@ -219,7 +220,7 @@ class PathField(TextField):
         from mmw.tui.path_pick import PathPickPage
         picked = await self.app.push_screen_wait(PathPickPage(
             self._browse_title, self._browse_subtitle, start=self.raw,
-            dirs_only=self._dirs_only, suffixes=self._suffixes))
+            dirs_only=self._dirs_only, suffixes=self._suffixes, new=self._new))
         if picked is not None:
             # Assigning posts Input.Changed, so anything watching the field
             # (a preview line) updates as if it had been typed.

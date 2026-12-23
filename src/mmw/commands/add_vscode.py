@@ -4,7 +4,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from mmw.core import disk_io
-from mmw.commands.common import eprint, write_single_source
+from mmw.commands.common import check_first, eprint, write_single_source
 from mmw.core import config
 
 
@@ -23,7 +23,7 @@ def _describe(source) -> str:
 
 
 def run(cfg_dir: Path, *, kinds, platforms, qualities, top_n, ids, ids_file, all_,
-        prerelease, dry_run, echo) -> int:
+        prerelease, dry_run, echo, check=False) -> int:
     """Write the config's VS Code source. There is only ever one, so running
     this again **replaces** it (and says what it replaced) — it never merges."""
     try:
@@ -36,4 +36,6 @@ def run(cfg_dir: Path, *, kinds, platforms, qualities, top_n, ids, ids_file, all
     except (ValidationError, OSError) as e:
         eprint(f"Not added: {e}")
         return 2
+    if check:
+        return check_first(cfg_dir, source)
     return write_single_source(cfg_dir, source, _describe, dry_run=dry_run, echo=echo)

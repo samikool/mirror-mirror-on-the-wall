@@ -211,6 +211,26 @@ class _AptCommon(BaseProvider):
     def covers(self, source, unit) -> bool:
         return source.covers(unit)
 
+    def check_source(self, source, *, config_dir, cache_dir, say, progress) -> bool:
+        from mmw.core import discover
+        from mmw.core.draft import DIMENSIONS, SourceDraft
+        if source.provider == "apt-flat":
+            say("A flat repository has no suites, components or architectures to list.")
+            return True
+        draft = SourceDraft.from_source(source)
+        draft.probe()
+        if draft.error:
+            say(f"{source.url}: {draft.error}")
+            return False
+        for dim in DIMENSIONS:
+            say(f"{dim}: {', '.join(draft.available[dim]) or 'none listed'}")
+            say(f"  mirrored: {', '.join(getattr(source, dim)) or 'all'}")
+        served = discover.list_suites(source.url)
+        gone = [s for s in source.suites if served and s not in served]
+        if gone:
+            say(f"  suites not there: {', '.join(gone)}")
+        return not gone
+
     def merge(self, existing, new):
         from mmw.core.config import _merge_apt_into
         _merge_apt_into(existing, new)

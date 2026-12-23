@@ -29,7 +29,7 @@ def test_clean_up_from_the_tui(env, tmp_path, monkeypatch):  # noqa: F811
             await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage")
             await pilot.press("C")
             await until(pilot, lambda: type(app.screen).__name__ == "ConfirmDialog")
-            assert "2026-11-01" in str(app.screen.query_one("#confirm-message").render())
+            assert "2026-11-01" in str(app.screen.query_one("#confirm-details Label").render())
             app.screen.query_one("#confirm").press()
             await until(pilot, lambda: job_named(app, "ActionRun")
                         and "cleaned up 2 point(s)" in run_done(app))

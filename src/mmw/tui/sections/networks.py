@@ -35,7 +35,9 @@ class NetworksPage(Page):
             "an upstream mirror it publishes, and how that mirror is signed.\n"
             "Publish, dry run and transfer run in the Publish section (4) — keep browsing meanwhile.\n"
             "Publish chooses repository points by date and where to serve them.\n"
-            "Transfer chooses From, To and how; retained history belongs to repositories.")
+            "Transfer chooses From, To and how; retained history belongs to repositories.\n"
+            "More… has both for every network in one go (mmw publish --quiet, mmw bundle), the PyPI and\n"
+            "VS Code files the last sync couldn't get, and mmw's installer on its own (mmw installer).")
     BINDINGS = [
         Binding("a", "add", "Add"),
         Binding("e", "edit", "Edit"),
@@ -47,8 +49,12 @@ class NetworksPage(Page):
         Binding("c", "certs", "Certs", show=False),
         Binding("k", "packages", "Packages", show=False),
         Binding("h", "history", "History", show=False),
+        Binding("P", "publish_all", "Publish every network…", show=False),
+        Binding("T", "transfer_all", "Transfer every network…", show=False),
+        Binding("m", "retry", "Retry or count missing files…", show=False),
+        Binding("i", "installer", "Write mmw's installer…", show=False),
     ]
-    MORE = ("certs", "packages", "history")
+    MORE = ("certs", "packages", "history", "publish_all", "transfer_all", "retry", "installer")
 
     def __init__(self):
         super().__init__()
@@ -207,6 +213,67 @@ class NetworksPage(Page):
         """A once-per-network job: under More…, and `c`."""
         self.action_verb("certs")
 
+    # ── every network, and what is rare ──────────────────────────────────────
+
+    def action_publish_all(self) -> None:
+        self.start_flow(lambda: self._every("publish"))
+
+    def action_transfer_all(self) -> None:
+        self.start_flow(lambda: self._every("bundle"))
+
+    async def _every(self, verb: str) -> None:
+        from mmw.tui.transfer_all import PublishAllPage, TransferAllPage
+        to = "root" if verb == "publish" else "bundle_dir"
+        nets = [n for n in self.app.cfg.networks if getattr(n, to) is not None]
+        skipped = [n for n in self.app.cfg.networks if n not in nets]
+        if not nets:
+            self.notify("No network has a " + ("publish root" if verb == "publish" else "transfer output")
+                        + " — set one in Edit.", severity="warning")
+            return
+        picked = await self.app.push_screen_wait((PublishAllPage if verb == "publish" else TransferAllPage)(nets, skipped))
+        if picked is not None:
+            await self.app.start_transfers(picked[0], nets, choice=picked[1])
+
+    def action_retry(self) -> None:
+        from mmw.tui.retry_missing import ask_retry
+        net = self.highlighted()
+        self.start_flow(lambda: ask_retry(self, net.name if net is not None else None))
+
+    def action_installer(self) -> None:
+        self.start_flow(self._installer)
+
+    async def _installer(self) -> None:
+        """`mmw installer --out DIR [-n NETWORK]`."""
+        import platform
+        from pathlib import Path
+
+        from mmw.commands.installer import write
+        from mmw.tui.ui.form import ChoiceField, PathField
+        from mmw.tui.ui.form_page import FormPage
+        nets, net = self.app.cfg.networks, self.highlighted()
+        picked = await self.app.push_screen_wait(FormPage(
+            "Write mmw's installer",
+            [ChoiceField("For", [(f"A machine like this one — {platform.machine()}", ""),
+                                 *((f"{n.name} — {', '.join(n.runtime_arches)}, Python {n.runtime_python}", n.name)
+                                   for n in nets)], net.name if net is not None else "", id="installer-for"),
+             PathField("Write to", str(net.bundle_dir or Path.cwd()) if net is not None else str(Path.cwd()),
+                       id="installer-out", required=True, new=True, browse_title="Write the installer to")],
+            "Write", note="One mmw-VERSION-ARCH.tar per architecture: the far side installs mmw from it, offline, and "
+                          "updates with it. The first one downloads what it is made of."))
+        if picked is None:
+            return
+        self.set_status("Making the installer…")
+
+        def say(text: str) -> None:
+            self.app.call_from_thread(self.set_status, f"mmw installer: {text}")
+        try:
+            paths = await asyncio.to_thread(lambda: write(self.app.cfg, Path(picked["installer-out"]),
+                                                          picked["installer-for"] or None, progress=say))
+        except Exception as e:  # noqa: BLE001 — no network, no wheel, a full disk: said on the page
+            self.set_status(f"mmw installer not written: {words(e)}", "error")
+            return
+        self.set_status("Wrote " + ", ".join(map(str, paths)), "ok")
+
     async def _add(self) -> None:
         cfg = self.app.cfg
         available = await asyncio.to_thread(networks.available, cfg)
@@ -235,7 +302,6 @@ class NetworksPage(Page):
             return
         cfg = self.app.cfg
         available = await asyncio.to_thread(networks.available, cfg)
-        old_mirrors = await asyncio.to_thread(networks.mirror_names, net, cfg)
         edited = await self.app.push_screen_wait(EditNetworkPage(
             net, available, existing_names={n.name for n in cfg.networks}))
         if edited is None:
@@ -246,38 +312,25 @@ class NetworksPage(Page):
         except Exception as e:  # noqa: BLE001
             self.set_status(f"Not saved: {words(e)}", "error")
             return
-        mirror_dir = self.app.cfg.settings.mirror_dir
-        # A rename moves the network's certs and bundle ledger with it.
-        for problem in await asyncio.to_thread(networks.rename_state, mirror_dir,
-                                               net.name, edited.name):
+        from mmw.commands.network import settle_edit, shared_note
+        # A rename moves the network's certs and bundle ledger with it; only published
+        # trees no kept mirror shares are offered for deletion.
+        left = await asyncio.to_thread(settle_edit, cfg, self.app.cfg, net, edited)
+        for problem in left.problems:
             self.notify(problem, severity="warning", timeout=12)
         await self.refresh_rows(select=edited.name)
-        new_mirrors = await asyncio.to_thread(networks.mirror_names, edited, self.app.cfg)
-        removed = old_mirrors - new_mirrors
-        if removed:
-            await self._offer_removed_trees(net, edited, available, removed, new_mirrors)
-
-    async def _offer_removed_trees(self, before, net, available, removed, kept) -> None:
-        """Only published trees no kept mirror shares are offered for deletion —
-        and only under the root they were published to (`networks.stale_trees`)."""
-        mirror_map = {m.name: m for m in available}
-        dirs, shared, note = await asyncio.to_thread(
-            networks.stale_trees, before, net, mirror_map, removed, kept)
-        if note:
-            self.notify(note, timeout=12)
-        if shared:
-            where = ("the next publish prunes them" if net.prune else
-                     "prune is off for this network, so they stay until you turn it on")
-            self.notify(f"{len(shared)} removed mirror(s) share a published tree with mirrors "
-                        f"you kept — those files stay until {where}.", timeout=12)
-        if dirs:
-            paths = "\n".join(f"  [dim]{escape(str(d))}[/dim]" for d in dirs)
+        if left.note:
+            self.notify(left.note, timeout=12)
+        if left.shared:
+            self.notify(shared_note(left, edited), timeout=12)
+        if left.dirs:
+            paths = "\n".join(f"  [dim]{escape(str(d))}[/dim]" for d in left.dirs)
             if await self.app.push_screen_wait(ConfirmDialog(
                     "Delete published files?",
                     f"Delete published files for removed mirror(s)?\n{paths}",
                     confirm_label="Yes", cancel_label="No")):
                 await self.app.push_screen_wait(
-                    DeleteProgressModal(f"Deleting published files — {net.name}", dirs))
+                    DeleteProgressModal(f"Deleting published files — {edited.name}", left.dirs))
 
     async def _remove(self) -> None:
         net = self.highlighted()
@@ -293,17 +346,17 @@ class NetworksPage(Page):
             self.set_status(f"Not removed: {words(e)}", "error")
             return
         await self.refresh_rows()
-        mirror_dir = self.app.cfg.settings.mirror_dir
-        problem = await asyncio.to_thread(networks.clear_ledger, mirror_dir, net.name)
-        if problem:
+        from mmw.commands.network import settle_removal
+        left = await asyncio.to_thread(settle_removal, self.app.cfg, net)
+        for problem in left.problems:
             self.notify(problem, severity="warning")
-        if net.root is not None and await asyncio.to_thread(net.root.exists):
+        if left.dirs:
             if await self.app.push_screen_wait(ConfirmDialog(
                     "Delete published files?",
                     f"Also delete all published files?\n  [dim]{escape(str(net.root))}[/dim]",
                     confirm_label="Yes", cancel_label="No")):
                 await self.app.push_screen_wait(
-                    DeleteProgressModal(f"Deleting — {net.name}", [net.root]))
+                    DeleteProgressModal(f"Deleting — {net.name}", left.dirs))
 
 
 async def start_transfer(page, verb: str, net: "config.NetworkConfig", *, when: str | None = None) -> None:
@@ -318,10 +371,6 @@ async def start_transfer(page, verb: str, net: "config.NetworkConfig", *, when: 
                     severity="warning")
         return
     choice = None
-    if verb == "bundle" and net.bundle_dir is None:
-        page.notify(f"Network '{net.name}' has no transfer output — set one in Edit.",
-                    severity="warning")
-        return
     if verb in ("publish", "bundle"):
         # Asked here, where the user is, before the section switches.
         from mmw.tui.point_pages import BundlePickPage, PublishPickPage

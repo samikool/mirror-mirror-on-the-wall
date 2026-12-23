@@ -15,7 +15,7 @@ from textual.widgets import Checkbox, Input, Label, Static
 
 from mmw.core import config
 from mmw.providers import get_provider
-from mmw.tui.ui.form import Heading, whole_number_problem
+from mmw.tui.ui.form import Form, Heading, TextField, whole_number_problem
 
 
 class WizardStep(Static):
@@ -82,6 +82,7 @@ class StepConfirm(WizardStep):
         self._max_connections = max_connections
         self._apt_sources = [s for s in sources if hasattr(s, "include_sources")]
         self._has_apt = offer_source_packages and bool(self._apt_sources)
+        self._offer_label = self._has_apt
         self._total_mirrors = sum(len(get_provider(s.provider).expand(s)) for s in sources)
         # `to_mirrors()` is pure and offline: with `components = []` or
         # `arches = []` — the documented "empty means all", and the ordinary
@@ -117,6 +118,9 @@ class StepConfirm(WizardStep):
                     f"[dim]{escape(s.url)}[/dim]",
                     classes="mirror-entry",
                 )
+        if self._offer_label:
+            yield Form(TextField("Key group", "", id="confirm-label", placeholder="from the address",
+                                 hint="keys/GROUP/ — the folder the keys of these repositories go in (mmw add --label)."))
         if self._has_apt:
             with Vertical(id="apt-options"):
                 yield Heading("APT options")
@@ -131,6 +135,10 @@ class StepConfirm(WizardStep):
                     "Typically 3–10× larger than binaries alone.",
                     classes="opt-hint",
                 )
+
+    def get_label(self) -> str:
+        """The key group typed for them all; "" leaves each its own."""
+        return self.query_one("#confirm-label", Input).value.strip() if self._offer_label else ""
 
     def get_include_sources(self) -> bool:
         if not self._has_apt:

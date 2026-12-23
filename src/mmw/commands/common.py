@@ -187,6 +187,26 @@ def preflight_ok(verb: str, net, cfg, mirror_dir: Path, allow_incomplete: bool,
     return False
 
 
+def check_first(cfg_dir: Path, source) -> int:
+    """`mmw add pypi|vscode --check`: what upstream has for `source`; nothing
+    is written. Without a config the check's cache is a temporary one."""
+    import tempfile
+
+    from mmw.commands.source import check
+    from mmw.core.words import words
+    from mmw.providers.pypi import uv
+    try:
+        cache = uv.cache_dir(load_config(cfg_dir).settings.mirror_dir)
+    except ConfigError:
+        cache = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="mmw-uv-check-") as tmp:
+            return check(source, config_dir=cfg_dir, cache_dir=cache or Path(tmp))
+    except Exception as e:  # noqa: BLE001 — a host that can't be asked: said, never a traceback
+        eprint(f"Check failed: {words(e)}")
+        return 1
+
+
 def write_single_source(cfg_dir: Path, source, describe, *, dry_run: bool, echo) -> int:
     """Write a provider's one-per-config source: add it, or **replace** the
     existing one (saying what it replaced) — never merge. `--dry-run` prints

@@ -53,10 +53,13 @@ def import_(cfg_dir: Path, name: str, file: Path | None, keyring=None) -> int:
     return _run(cfg_dir, act, keyring)
 
 
+PRIVATE_KEY = "This is the PRIVATE key: anyone holding it can sign as you. Keep it safe."
+
+
 def export(cfg_dir: Path, name: str, private: bool, keyring=None) -> int:
     def act(cfg, kr):
         if private:
-            eprint("This is the PRIVATE key: anyone holding it can sign as you. Keep it safe.")
+            eprint(PRIVATE_KEY)
             typer.echo(kr.private_armor(name), nl=False)
         else:
             typer.echo(kr.public_armor(name), nl=False)

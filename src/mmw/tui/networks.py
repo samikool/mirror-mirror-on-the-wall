@@ -58,6 +58,14 @@ def replace_network(cfg: config.Config, old_name: str, net: config.NetworkConfig
         net if n.name == old_name else n for n in cfg.networks]})
 
 
+WIDENED = "Retention widened to {}: not retroactive — releases already pruned from the pool do not come back."
+
+
+def widens(old: str, new: str) -> bool:
+    before, after = config.retention_days(old), config.retention_days(new)
+    return before is not None and (after is None or after > before)
+
+
 def rename_state(mirror_dir: Path, old: str, new: str) -> list[str]:
     """Move certs/ and bundles/ state to the new name. **Blocking.**"""
     if old == new:

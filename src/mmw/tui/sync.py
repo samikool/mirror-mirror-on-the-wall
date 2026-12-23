@@ -1062,6 +1062,9 @@ class SyncView(Vertical):
             if self.item_failures:
                 return f"Sync finished — {done}/{total} mirrors; failed {self._item_label()}: {self.item_failures:,}."
             return f"Sync complete — {done}/{total} mirrors."
+        if self._retry_failed:
+            return (f"{self._dr_to_fetch:,} file(s) missing" + (f", {self._dr_in_pool:,} more found in the pool"
+                                                                if self._dr_in_pool else "") + " — nothing was downloaded.")
         if not self._dr_total:
             return "Dry run complete."
         pct_pool = f"{self._dr_in_pool / self._dr_total * 100:.0f}%"
@@ -1090,6 +1093,19 @@ class SyncView(Vertical):
         across mirrors via the shared self._sem inside download_mirror.
         """
         start = time.monotonic()
+
+        if self._dry_run and self._retry_failed:
+            try:
+                found = await retry_failed_mirror(mirror, pool=self._pool, max_connections=self._connections,
+                                                  executor=self._executor, dry_run=True, stop_event=self._stop_event)
+            except (Exception, asyncio.CancelledError) as e:
+                if not self._ended_by_stop(mirror, e, start):
+                    self.post_message(MirrorError(mirror.name, str(e) or type(e).__name__))
+                return
+            here = found.pooled + found.skipped
+            self.post_message(MirrorDryRunResult(mirror_name=mirror.name, total=found.total, in_pool=here,
+                                                 to_fetch=found.total - here, fetch_size=0, has_unknown=True))
+            return
 
         if self._dry_run:
             try:

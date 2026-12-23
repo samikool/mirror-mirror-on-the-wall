@@ -611,6 +611,26 @@ class MirrorGone(LookupError):
         return MirrorSet(sets.pop(), "", [], sorted(why), why)
 
 
+class SeveralMirrors(ValueError):
+    """This machine has opened more than one mirror, and none was named.
+    `mirrors`: (set id, network, its roots' locations here), the most recent first."""
+
+    def __init__(self, mirrors: "list[tuple[str, str, list[str]]]"):
+        self.mirrors = mirrors
+        super().__init__("this machine has opened more than one mirror — name one with --root: " + "; ".join(
+            f"{network or None} ({', '.join(where)})" for _id, network, where in mirrors))
+
+
+def mirrors_here() -> "list[tuple[str, str, list[str]]]":
+    """**Blocking.** Every mirror this machine has opened that is here now,
+    as `SeveralMirrors.mirrors`."""
+    return _mirrors(_scan(recents.known())[0])
+
+
+def _mirrors(groups) -> "list[tuple[str, str, list[str]]]":
+    return [(sid, roots[0].info.network or "", [r.info.location for r in roots]) for sid, roots in groups.items()]
+
+
 NOT_OPENED = "not opened on this machine"
 MOUNT_IT = "mount it, then: mmw site open PATH"      # for a root missing for no reason known here
 
@@ -667,8 +687,7 @@ def _open(groups, v1, unreachable, shut, set_id: str | None) -> MirrorSet:
         raise NoMirror("no mirror opened on this machine yet — mmw site open ROOT, apply a bundle, "
                        "or make a mirror folder you have one: mmw site adopt PATH")
     if len(groups) > 1:
-        raise ValueError("this machine has opened more than one mirror — name one with --root: " + "; ".join(
-            f"{roots[0].info.network} ({', '.join(r.info.location for r in roots)})" for roots in groups.values()))
+        raise SeveralMirrors(_mirrors(groups))
     (sid, roots), = groups.items()
     members: list[str] = []
     for r in roots:

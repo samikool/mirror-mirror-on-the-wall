@@ -94,7 +94,7 @@ def _connected_repos(cfg, ctx):
         keys.update(s.provider if get_provider(s.provider).repository_scope == 'provider' else s.identity
                     for s in cfg.sources)
     command = ctx.command.name
-    if command == 'sync':
+    if command == 'sync' and (ctx.params.get('as_of') or ctx.params.get('from_url')):
         keys &= {s.identity for s in cfg.sources if s.provider == 'apt'}
     elif command == 'keep':
         keys &= {s.identity for s in cfg.sources if isinstance(s, config.SourceConfig)}
@@ -125,7 +125,7 @@ def _selected_units(cfg, ctx):
     if refs:
         keys = resolve_repo_refs(refs, _connected_repos(cfg, ctx))
         units = [u for u in units if repository_key(u) in keys]
-    into = ctx.params.get('into') or ctx.params.get('name')
+    into = ctx.params.get('into') or ctx.params.get('ref') or ctx.params.get('name')
     if into:
         sources = [s for s in cfg.sources if s.name == into or s.identity == into]
         units = [u for u in units if any(s.identity == u.source for s in sources)]
@@ -342,7 +342,7 @@ def _candidates(ctx, kind, incomplete):
         from mmw.providers.vscode import platforms
         choices = {'kind': platforms.KINDS, 'quality': platforms.QUALITIES,
                    'python': targets.PYTHONS,
-                   'platform': targets.PLATFORMS if ctx.params.get('what') == 'pypi' else platforms.TARGET_PLATFORMS,
+                   'platform': targets.PLATFORMS if 'pypi' in (ctx.params.get('what'), ctx.params.get('ref')) else platforms.TARGET_PLATFORMS,
                    'arch': targets.ARCHES}
         yield from choices[kind]
         if kind != 'arch':
@@ -352,6 +352,9 @@ def _candidates(ctx, kind, incomplete):
         yield from (n.name for n in cfg.networks)
     elif kind == 'repos':
         yield from _repo_choices(_connected_repos(cfg, ctx), _values(ctx.params.get('repo')))
+    elif kind == 'themes':
+        from mmw.commands.settings import theme_names
+        yield from theme_names(Path(ctx.find_root().params.get('config_dir') or '.'))
     elif kind == 'sources':
         yield from (s.name for s in _sources(cfg, ctx))
     elif kind in ('suite', 'component', 'arch'):
@@ -463,12 +466,24 @@ def _kind(path, parameter):
         return 'sources'
     if parameter in ('suite', 'component'):
         return ('site:tracks' if parameter == 'suite' else 'site:components') if site else parameter
-    if path == ('add',) and parameter in ('what', 'kind', 'quality', 'platform', 'python', 'arch'):
+    if path in (('add',), ('source', 'edit')) and parameter in ('what', 'kind', 'quality', 'platform', 'python', 'arch'):
         return 'providers' if parameter == 'what' else parameter
-    if path == ('add',) and parameter in ('ext_id', 'req', 'glibc', 'musl', 'macos'):
+    if path in (('add',), ('source', 'edit')) and parameter in ('ext_id', 'req', 'glibc', 'musl', 'macos'):
         return {'ext_id': 'ext_ids', 'req': 'requirements'}.get(parameter, parameter)
     if parameter == 'folder':
         return 'directories'
+    if parameter in ('ref', 'refs', 'unselect', 'select'):
+        return 'repos'
+    if path[0] == 'network':
+        if parameter == 'name' and command != 'add':
+            return 'networks'
+        if parameter in ('root', 'bundle_dir'):
+            return 'directories'
+        return 'keys' if parameter == 'carry_key' else None
+    if path == ('settings',) and parameter == 'theme':
+        return 'themes'
+    if site and parameter == 'hold':
+        return 'site:repos'
     if parameter in ('src', 'requirements_file') or (site and command == 'bundle' and parameter == 'out'):
         return 'paths'
     return None

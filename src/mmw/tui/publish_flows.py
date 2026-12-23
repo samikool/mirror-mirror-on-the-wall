@@ -62,6 +62,7 @@ class PublishChoice:
     allow_incomplete: bool = False
     recheck: bool = False           # ignore the tree's record; recheck every file
     as_of: str | None = None        # a date: the network as recorded then
+    count_only: bool = False        # a dry run that never asks to publish (every network in one go)
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,7 @@ class BundleChoice:
     installer: bool = False                 # mmw far side: mmw's installer written beside it
     history: bool | None = None             # mmw far side: every point since the last bundle (None: the network's)
     whole: tuple[str, ...] = ()             # parts the far side lacks, sent in full (`--whole`)
+    out: Path | None = None                 # written here instead of the network's transfer output (`--out`)
 
 
 class PublishFlows:
@@ -278,7 +280,9 @@ class PublishFlows:
             await self._execute_publish(net, per_mirror, view, recheck=choice.recheck)
         await self._guarded(view, "Publish", flow)
 
-    async def dry_run(self, net: "config.NetworkConfig", view) -> None:
+    async def dry_run(self, net: "config.NetworkConfig", view, choice: PublishChoice | None = None) -> None:
+        count_only = choice is not None and choice.count_only
+
         async def flow():
             selected_mirrors = await asyncio.to_thread(self._selected_mirrors_for, net)
             mirror_dir = self.cfg().settings.mirror_dir
@@ -286,7 +290,12 @@ class PublishFlows:
                 net, selected_mirrors, mirror_dir, view,
                 include_dry_run=True, include_file_counts=False,
             )
-            if self._ends_early(verify_results, view):
+            if self._ends_early(verify_results if not (count_only and choice.allow_incomplete) else [], view):
+                return
+            if count_only:
+                r = dry_result
+                view.finish_note(f"dry run — {r.total_files:,} files · {_fmt_bytes(r.total_bytes)}, "
+                                 f"≈{_fmt_bytes(r.linked_bytes)} to add")
                 return
             if not await view.ask_publish(dry_result):
                 if not view.stop_event.is_set():
@@ -425,6 +434,8 @@ class PublishFlows:
         if choice.history is not None:
             ends["history"] = choice.history
         ends["stage"] = choice.stage
+        if choice.out is not None:
+            ends["out"] = choice.out
         view.begin()
 
         def run(**more):
@@ -455,9 +466,13 @@ class PublishFlows:
         view.mark_done(result)
 
     async def certs(self, net: "config.NetworkConfig") -> None:
-        """Generate key+CSR for net, showing a preview modal then a results modal."""
+        """Generate key+CSR for net (or for every network with certs on), signed
+        when a CA is given: a preview page, then what was written."""
         from mmw.core.certs import collect_hostnames, generate_certs
 
+        if not net.certs:                       # as `mmw certs -n` says: nothing would serve what it makes
+            self.app.notify(f"{net.name} has TLS certs off — Edit turns them on.", severity="warning")
+            return
         try:
             hostnames = await asyncio.to_thread(collect_hostnames, net, self.cfg())
         except Exception as e:
@@ -467,9 +482,14 @@ class PublishFlows:
             self.app.notify("No mirrors configured for this network.", severity="warning")
             return
 
-        if not await self.app.push_screen_wait(CertsPage(net.name, hostnames)):
+        choice = await self.app.push_screen_wait(CertsPage(
+            net.name, hostnames, every=[n.name for n in self.cfg().networks if n.certs]))
+        if not choice:
             return
-
+        if choice.every or choice.ca is not None:
+            nets = [n for n in self.cfg().networks if n.certs] if choice.every else [net]
+            await self._certs_of(nets, choice)
+            return
         try:
             hostnames, key_path, cnf_path, csr_path, md_path = await asyncio.to_thread(
                 generate_certs, net, self.cfg()
@@ -479,3 +499,31 @@ class PublishFlows:
             )
         except Exception as e:
             await self.app.push_screen_wait(CertsPage(net.name, hostnames, error=str(e)))
+
+    async def _certs_of(self, nets, choice) -> None:
+        """What `mmw certs [--ca CA --ca-key KEY --days N]` does for each of
+        `nets`; the CA's passphrase is asked for once, and never kept."""
+        from mmw.commands.certs import sign
+        from mmw.core.certs import CAKeyEncrypted, generate_certs
+        from mmw.tui.site.home import PassphrasePage
+        from mmw.tui.ui.form_page import ReportPage
+        password, lines = None, []
+        for net in nets:
+            try:
+                hostnames, *paths = await asyncio.to_thread(generate_certs, net, self.cfg())
+                lines += [f"{net.name}: {', '.join(hostnames)}", *(f"  {p}" for p in paths)]
+                while choice.ca is not None:
+                    try:
+                        crt, problems = await asyncio.to_thread(lambda: sign(
+                            net, self.cfg(), choice.ca, choice.ca_key, days=choice.days, password=password))
+                        lines += [f"  signed {crt} ({choice.days} days)", *(f"  ⚠ {p}" for p in problems)]
+                        break
+                    except CAKeyEncrypted:
+                        typed = await self.app.push_screen_wait(PassphrasePage())
+                        if not typed:
+                            lines.append("  not signed — the CA's key needs its passphrase")
+                            break
+                        password = typed.encode()
+            except Exception as e:  # noqa: BLE001 — said; the other networks still get theirs
+                lines.append(f"  ✗ {net.name}: {str(e) or type(e).__name__}")
+        await self.app.push_screen_wait(ReportPage("TLS certificates", lines))

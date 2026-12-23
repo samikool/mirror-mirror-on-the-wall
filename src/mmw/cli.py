@@ -13,8 +13,8 @@ from mmw.core import config
 
 # What to run instead where the TUI can't be drawn, by command.
 _WITHOUT_TUI = {
-    "mmw init": "mmw init --from-bundle BUNDLE recovers mmw.toml without one, or write it by hand and "
-                "add sources with `mmw add`",
+    "mmw init": "mmw init --quiet writes mmw.toml without one (then `mmw add`), or mmw init --from-bundle BUNDLE "
+                "recovers it",
     "mmw manage": "mmw manage --quiet lists the mirrors",
     "mmw sync": "for cron and pipes: mmw sync --quiet (with the same options)",
     "mmw publish": "for cron and pipes: mmw publish --quiet (with the same options)",
@@ -244,6 +244,8 @@ def cmd_init(
     from_bundle: list[Path] = typer.Option(None, "--from-bundle", help="Recover mmw.toml from a kept bundle (repeatable)"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Print recovered TOML without writing (--from-bundle)"),
     force: bool = typer.Option(False, "--force", help="Re-initialize even if config exists"),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="No TUI: write mmw.toml with these settings and no "
+                                                            "sources (then mmw add, mmw network add)"),
 ):
     """Setup wizard, or recover mmw.toml from kept bundles.
 
@@ -261,6 +263,13 @@ def cmd_init(
     cfg_path = config.config_path(cfg_dir)
     defaults = {"mirror_dir": mirror_dir, "max_connections": max_connections}
 
+    if quiet:
+        if cfg_path.exists() and not force:
+            typer.echo(f"{cfg_path} exists — mmw settings changes it, --force starts it afresh", err=True)
+            raise typer.Exit(1)
+        config.save(config.Config(settings=config.Settings(**defaults)), cfg_dir)
+        typer.echo(f"Wrote {cfg_path}")
+        return
     if cfg_path.exists() and not force:
         typer.echo(f"Config found at {cfg_path} — launching manage.")
         cfg = _load_config_or_exit(cfg_dir)
@@ -322,8 +331,10 @@ def cmd_sync(
                               help="Add a past point: --repo's state on DATE, from its snapshot archive"),
     from_url: str = typer.Option(None, "--from-url", metavar="URL",
                                  help="Add a past point from a snapshot.debian.org / snapshot.ubuntu.com URL"),
-    repo: str = typer.Option(None, "--repo", metavar="NAME",
-                             help="The repository for --as-of (or to override --from-url's match)"),
+    repo: list[str] = typer.Option(None, "--repo", metavar="NAME",
+                                   help="Only this repository (name or URL), or one of its mirrors as `mmw manage "
+                                        "--quiet` lists them; repeatable. With --as-of / --from-url: the repository "
+                                        "the past point is for"),
 ):
     """Sync configured mirrors. Use --quiet for cron jobs.
 
@@ -334,17 +345,18 @@ def cmd_sync(
     cfg_dir = _cfg_dir()
     cfg = _load_config_or_exit(cfg_dir)
 
-    if as_of or from_url or repo:
+    if as_of or from_url:
         if dry_run or profile:
             typer.echo("--as-of / --from-url don't take --dry-run or --profile", err=True)
             raise typer.Exit(2)
-        if not (as_of or from_url):
-            typer.echo("--repo goes with --as-of DATE or --from-url URL", err=True)
+        if repo and len(repo) > 1:
+            typer.echo("--as-of / --from-url take one --repo", err=True)
             raise typer.Exit(2)
+        one = repo[0] if repo else None
         if quiet:
             from mmw.commands.past_points import run
-            raise typer.Exit(run(cfg_dir, as_of=as_of, from_url=from_url, repo=repo))
-        _run_tui(_open_app(cfg, cfg_dir, "repositories", start_past=(as_of, from_url, repo)))
+            raise typer.Exit(run(cfg_dir, as_of=as_of, from_url=from_url, repo=one))
+        _run_tui(_open_app(cfg, cfg_dir, "repositories", start_past=(as_of, from_url, one)))
         return
 
     # `raise typer.Exit(run(...))`, not a bare `run()`: both return a process
@@ -358,7 +370,7 @@ def cmd_sync(
     if dry_run and quiet:
         from mmw.commands.dry_run import run
         with _profiling(profile) as prof:
-            code = run(cfg_dir)
+            code = run(cfg_dir, repos=repo)
         if prof is not None:
             typer.echo(f"Profile written to {prof}")
         raise typer.Exit(code)
@@ -366,13 +378,16 @@ def cmd_sync(
     if quiet:
         from mmw.commands.mirror import run
         with _profiling(profile) as prof:
-            code = run(cfg_dir)
+            code = run(cfg_dir, repos=repo)
         if prof is not None:
             typer.echo(f"Profile written to {prof}")
         raise typer.Exit(code)
 
+    from mmw.commands.mirror import selected
+    if (selection := selected(cfg, repo)) is None:
+        raise typer.Exit(1)
     with _profiling(profile) as prof:
-        _run_tui(_open_app(cfg, cfg_dir, "sync", start_sync_selection=(([], []), dry_run)))
+        _run_tui(_open_app(cfg, cfg_dir, "sync", start_sync_selection=(selection, dry_run)))
     if prof is not None:
         typer.echo(f"Profile written to {prof}")
 
@@ -381,6 +396,7 @@ def cmd_sync(
 def cmd_retry_failed(
     network: str = typer.Option(None, "--network", "-n", help="Limit recovery to this network"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Count missing files without downloading"),
+    repo: list[str] = typer.Option(None, "--repo", metavar="NAME", help="Only this repository (repeatable)"),
 ):
     """Fetch the PyPI and VS Code files the last sync couldn't, without a full sync.
 
@@ -389,14 +405,15 @@ def cmd_retry_failed(
     publish and bundle ship it.
     """
     from mmw.commands.retry_failed import run
-    raise typer.Exit(run(_cfg_dir(), network=network, dry_run=dry_run))
+    raise typer.Exit(run(_cfg_dir(), network=network, dry_run=dry_run, repos=repo))
 
 
 @app.command("dry-run")
-def cmd_dry_run():
+def cmd_dry_run(repo: list[str] = typer.Option(None, "--repo", metavar="NAME",
+                                               help="Only this repository (repeatable)")):
     """Show what would be downloaded without fetching anything."""
     from mmw.commands.dry_run import run
-    raise typer.Exit(run(_cfg_dir()))
+    raise typer.Exit(run(_cfg_dir(), repos=repo))
 
 
 @app.command("publish")
@@ -442,10 +459,11 @@ def cmd_publish(
 # Which `mmw add` options each kind takes; any other given option is refused,
 # never silently ignored.
 _ADD_FLAGS = {
-    "apt": {"--file", "--url", "--label", "--arch", "--keys-dir"},
-    "vscode": {"--kind", "--platform", "--quality", "--top-n", "--id", "--ids-file", "--all", "--prerelease"},
+    "apt": {"--file", "--url", "--label", "--arch", "--keys-dir", "--key", "--key-url", "--deb-src"},
+    "vscode": {"--kind", "--platform", "--quality", "--top-n", "--id", "--ids-file", "--all", "--prerelease",
+               "--check"},
     "pypi": {"--python", "--platform", "--arch", "--glibc", "--musl", "--macos", "--sdists", "--all", "--req",
-             "--requirements-file"},
+             "--requirements-file", "--check"},
     "local": {"--folder", "--url", "--structured", "--suite", "--component", "--key", "--contents"},
 }
 
@@ -512,7 +530,14 @@ def cmd_add(
     component: str = typer.Option(None, "--component",
                                   help="local: the component (with --structured; default main)."),
     key: str = typer.Option(None, "--key", help="local: the signing key's name (default: one is "
-                                                "generated, named after the repository)."),
+                                                "generated, named after the repository). apt: a file with the "
+                                                "public key of the one repository added."),
+    key_url: str = typer.Option(None, "--key-url", help="apt: where the one repository added keeps its public key; "
+                                                        "each sync fetches it and serves it at its own path."),
+    deb_src: bool = typer.Option(None, "--deb-src/--no-deb-src", help="apt: source packages too, or not (default: "
+                                                                      "as the file says)."),
+    check: bool = typer.Option(False, "--check", help="pypi: resolve the requirements for each target; vscode: look "
+                                                      "the ids up. Says what upstream has; writes nothing."),
     contents: bool = typer.Option(False, "--contents",
                                   help="local: Contents files, so apt-file finds these packages "
                                        "(slower to sync and sign)."),
@@ -534,7 +559,8 @@ def cmd_add(
              "--ids-file": ids_file, "--all": all_, "--prerelease": prerelease, "--python": python,
              "--glibc": glibc, "--musl": musl, "--macos": macos, "--sdists": sdists, "--req": req,
              "--requirements-file": requirements_file, "--folder": folder, "--structured": structured,
-             "--suite": suite, "--component": component, "--key": key, "--contents": contents}
+             "--suite": suite, "--component": component, "--key": key, "--contents": contents,
+             "--key-url": key_url, "--deb-src": deb_src is not None, "--check": check}
     kind_name = what if what in _ADD_FLAGS else "apt"
     foreign = [flag for flag, value in given.items() if value and flag not in _ADD_FLAGS[kind_name]]
     if foreign:
@@ -551,7 +577,7 @@ def cmd_add(
         raise typer.Exit(run_pypi(
             _cfg_dir(), pythons=python, platforms=platform, arches=arch, glibc=glibc, musl=musl,
             macos=macos, sdists=sdists, all_=all_, dry_run=dry_run, echo=typer.echo,
-            requirements=req, requirements_file=requirements_file))
+            requirements=req, requirements_file=requirements_file, check=check))
     if what is not None:
         if what != "vscode":
             typer.echo(f"Unknown source kind {what!r} — use `mmw add vscode`, `mmw add pypi` or "
@@ -561,14 +587,218 @@ def cmd_add(
         raise typer.Exit(run_vscode(
             _cfg_dir(), kinds=kind, platforms=platform, qualities=quality, top_n=top_n,
             ids=ext_id, ids_file=ids_file, all_=all_, prerelease=prerelease,
-            dry_run=dry_run, echo=typer.echo))
+            dry_run=dry_run, echo=typer.echo, check=check))
     if arch and len(arch) > 1:
         typer.echo("apt files take one --arch (the default for records that state none).", err=True)
         raise typer.Exit(2)
     from mmw.commands.add import run
     code = run(file=file, url=url, label=label, arch=arch[0] if arch else "", keys_dir=keys_dir,
-               dry_run=dry_run, cfg_dir=_cfg_dir(), echo=typer.echo)
+               deb_src=deb_src, key=key, key_url=key_url, dry_run=dry_run, cfg_dir=_cfg_dir(), echo=typer.echo)
     raise typer.Exit(code)
+
+
+source_app = typer.Typer(help="The repositories mmw.toml mirrors: list, change, remove or check them (mmw add adds).",
+                         no_args_is_help=True)
+app.add_typer(source_app, name="source")
+_ALL = "'all' for every one"
+
+
+@source_app.command("list")
+def cmd_source_list():
+    """Every configured repository and what it mirrors."""
+    from mmw.commands.source import list_
+    raise typer.Exit(list_(_cfg_dir()))
+
+
+@source_app.command("edit")
+def cmd_source_edit(
+    ref: str = typer.Argument(..., metavar="NAME", help="The repository: its name or URL"),
+    name: str = typer.Option(None, "--name", help="Rename it"),
+    url: str = typer.Option(None, "--url", help="apt, folder: its address. Another address is another repository"),
+    label: str = typer.Option(None, "--label", help="Its key group: keys/LABEL/"),
+    type_: str = typer.Option(None, "--type", help="apt: apt (a dists/ tree) or apt-flat"),
+    suite: list[str] = typer.Option(None, "--suite", help=f"apt: mirror these suites, {_ALL} (repeatable). folder: its suite"),
+    component: list[str] = typer.Option(None, "--component", help=f"apt: these components, {_ALL}. folder: its component"),
+    arch: list[str] = typer.Option(None, "--arch", help=f"apt, pypi: these architectures, {_ALL}"),
+    suite_components: list[str] = typer.Option(None, "--suite-components", metavar="SUITE=COMP[,COMP]",
+                                               help="apt: this suite's own components (repeatable; 'none' clears them)"),
+    deb_src: bool = typer.Option(None, "--deb-src/--no-deb-src", help="apt: source packages too"),
+    dist_upgrade: bool = typer.Option(None, "--dist-upgrade/--no-dist-upgrade", help="apt: Ubuntu's upgrade files too"),
+    key: str = typer.Option(None, "--key", help="apt: a file with its public key. folder: the signing key's name"),
+    key_url: str = typer.Option(None, "--key-url", help="apt: where its public key is, fetched at each sync ('none' clears it)"),
+    no_key: bool = typer.Option(False, "--no-key", help="apt: forget its key"),
+    extra_file: list[str] = typer.Option(None, "--extra-file", metavar="URL",
+                                         help="apt: also mirror this file at its own path (repeatable; 'none' clears them)"),
+    kind: list[str] = typer.Option(None, "--kind", help=f"vscode: extensions, desktop, server, or {_ALL}"),
+    platform: list[str] = typer.Option(None, "--platform", help=f"vscode, pypi: these platforms, {_ALL}"),
+    quality: list[str] = typer.Option(None, "--quality", help=f"vscode: stable, insider, {_ALL}"),
+    top_n: str = typer.Option(None, "--top-n", help="vscode: the N most-installed extensions, or none"),
+    ext_id: list[str] = typer.Option(None, "--id", help="vscode: these extension ids instead ('none' clears them)"),
+    ids_file: Path = typer.Option(None, "--ids-file", help="vscode: the ids in this file, one per line, instead"),
+    all_: bool = typer.Option(None, "--all/--no-all", help="vscode: every extension; pypi: every project"),
+    prerelease: bool = typer.Option(None, "--prerelease/--no-prerelease", help="vscode: prereleases too"),
+    python: list[str] = typer.Option(None, "--python", help=f"pypi: these Pythons, {_ALL}"),
+    glibc: str = typer.Option(None, "--glibc", help="pypi: oldest far-side glibc"),
+    musl: str = typer.Option(None, "--musl", help="pypi: oldest far-side musl"),
+    macos: str = typer.Option(None, "--macos", help="pypi: oldest far-side macOS"),
+    sdists: bool = typer.Option(None, "--sdists/--no-sdists", help="pypi: every kept release's sdist too"),
+    req: list[str] = typer.Option(None, "--req", help="pypi: these requirements instead ('none' clears them)"),
+    requirements_file: str = typer.Option(None, "--requirements-file", help="pypi: a requirements file, or none"),
+    folder: str = typer.Option(None, "--folder", help="folder: where its .debs are"),
+    structured: bool = typer.Option(None, "--structured/--flat", help="folder: a dists/ layout"),
+    contents: bool = typer.Option(None, "--contents/--no-contents", help="folder: Contents files for apt-file"),
+):
+    """Change a repository: what you name is replaced, the rest stays. This is how
+    a selection is narrowed (mmw add only ever widens one).
+
+      mmw source edit ubuntu --suite noble --suite noble-updates --arch amd64
+      mmw source edit vscode --top-n 300
+
+    How many points it keeps: mmw keep.
+    """
+    from mmw.commands.add_vscode import _read_ids
+    from mmw.commands.source import edit
+    ids = ext_id
+    if ids_file is not None:
+        try:
+            ids = [*(ext_id or []), *_read_ids(ids_file)]
+        except OSError as e:
+            typer.echo(f"Not saved: {e}", err=True)
+            raise typer.Exit(1) from None
+    given = {"name": name, "url": url, "label": label, "type": type_, "suite": suite, "component": component,
+             "arch": arch, "suite_components": suite_components, "deb_src": deb_src, "dist_upgrade": dist_upgrade,
+             "key": key, "key_url": key_url, "no_key": no_key or None, "extra_file": extra_file, "kind": kind,
+             "platform": platform, "quality": quality, "top_n": top_n, "ids": ids, "all": all_,
+             "prerelease": prerelease, "python": python, "glibc": glibc, "musl": musl, "macos": macos,
+             "sdists": sdists, "req": req, "requirements_file": requirements_file, "folder": folder,
+             "structured": structured, "contents": contents}
+    raise typer.Exit(edit(_cfg_dir(), ref, {k: v for k, v in given.items() if v is not None and v != []}))
+
+
+@source_app.command("remove")
+def cmd_source_remove(
+    refs: list[str] = typer.Argument(..., metavar="NAME...", help="The repositories: names or URLs"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask"),
+):
+    """Take repositories out of mmw.toml. Downloaded files are kept (mmw prune deletes them)."""
+    from mmw.commands.source import remove
+    raise typer.Exit(remove(_cfg_dir(), refs, yes=yes))
+
+
+@source_app.command("check")
+def cmd_source_check(ref: str = typer.Argument(..., metavar="NAME", help="The repository: its name or URL")):
+    """What upstream has for it: an APT repository's suites, components and architectures, whether a
+    PyPI list resolves for each target, whether each VS Code extension id exists. Saves nothing."""
+    from mmw.commands.source import run_check
+    raise typer.Exit(run_check(_cfg_dir(), ref))
+
+
+network_app = typer.Typer(help="The networks mmw publishes and transfers to: list, add, change or remove them.",
+                          no_args_is_help=True)
+app.add_typer(network_app, name="network")
+
+_SELECT = typer.Option(None, "--select", metavar="REPO[:DIM=V,V…]",
+                       help="Include this repository (name or URL), all of it or part: "
+                            "ubuntu:suites=noble,noble-updates:arches=amd64 (repeatable). 'all': every repository, "
+                            "ones added later too")
+_NET_ROOT = typer.Option(None, "--root", help="The directory it is published into ('none': it isn't)")
+_NET_BUNDLES = typer.Option(None, "--bundle-dir", help="Where its bundles and stages are written ('none': nowhere)")
+_NET_RETENTION = typer.Option(None, "--retention", help="How long releases that left the mirror stay published (PyPI): "
+                                                        "current, forever or days like 90d")
+_NET_PRUNE = typer.Option(None, "--prune/--no-prune", help="Publish removes files no longer in the mirror")
+_NET_UPGRADE = typer.Option(None, "--dist-upgrade/--no-dist-upgrade", help="Serve Ubuntu's release-upgrade files")
+_NET_HISTORY = typer.Option(None, "--history/--no-history", help="Each transfer carries every point since the last, "
+                                                                 "not only the newest")
+_NET_CERTS = typer.Option(None, "--certs/--no-certs", help="HTTPS for its hostnames")
+_NET_NGINX = typer.Option(None, "--nginx/--no-nginx", help="Its nginx setup")
+_NET_ARCH = typer.Option(None, "--runtime-arch", help="The far side's machines: x86_64, aarch64 (repeatable)")
+_NET_PYTHON = typer.Option(None, "--runtime-python", help="The Python mmw's installer ships, like 3.12")
+_NET_KEYS = typer.Option(None, "--carry-key", help="A signing key whose PRIVATE part rides every bundle (repeatable; "
+                                                   "'none' clears them)")
+_DELETE_FILES = typer.Option(False, "--delete-files", help="Also delete the published files nothing uses any more")
+
+
+@network_app.command("list")
+def cmd_network_list():
+    """Every network: where it is published, what it includes, its options."""
+    from mmw.commands.network import list_
+    raise typer.Exit(list_(_cfg_dir()))
+
+
+@network_app.command("add")
+def cmd_network_add(
+    name: str = typer.Argument(..., help="Letters, digits, '.', '_' and '-'"),
+    select: list[str] = _SELECT, root: str = _NET_ROOT, bundle_dir: str = _NET_BUNDLES,
+    retention: str = _NET_RETENTION, prune: bool = _NET_PRUNE, dist_upgrade: bool = _NET_UPGRADE,
+    history: bool = _NET_HISTORY, certs: bool = _NET_CERTS, nginx: bool = _NET_NGINX,
+    runtime_arch: list[str] = _NET_ARCH, runtime_python: str = _NET_PYTHON, carry_key: list[str] = _NET_KEYS,
+):
+    """Add a network: `mmw network add lab --select ubuntu --root /srv/www/lab`."""
+    from mmw.commands.network import add
+    raise typer.Exit(add(_cfg_dir(), name, select=select, root=root, bundle_dir=bundle_dir, retention=retention,
+                         prune=prune, dist_upgrade=dist_upgrade, history=history, certs=certs, nginx=nginx,
+                         runtime_arches=runtime_arch or None, runtime_python=runtime_python,
+                         carry_keys=carry_key or None))
+
+
+@network_app.command("edit")
+def cmd_network_edit(
+    name: str = typer.Argument(..., help="The network"),
+    new_name: str = typer.Option(None, "--name", help="Rename it: its certificates and transfer records follow"),
+    select: list[str] = _SELECT,
+    unselect: list[str] = typer.Option(None, "--unselect", metavar="REPO", help="Leave this repository out (repeatable)"),
+    root: str = _NET_ROOT, bundle_dir: str = _NET_BUNDLES,
+    retention: str = _NET_RETENTION, prune: bool = _NET_PRUNE, dist_upgrade: bool = _NET_UPGRADE,
+    history: bool = _NET_HISTORY, certs: bool = _NET_CERTS, nginx: bool = _NET_NGINX,
+    runtime_arch: list[str] = _NET_ARCH, runtime_python: str = _NET_PYTHON, carry_key: list[str] = _NET_KEYS,
+    delete_files: bool = _DELETE_FILES, yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask"),
+):
+    """Change a network: what you name is replaced, the rest stays."""
+    from mmw.commands.network import edit
+    raise typer.Exit(edit(_cfg_dir(), name, new_name=new_name, select=select, unselect=unselect, root=root,
+                          bundle_dir=bundle_dir, retention=retention, prune=prune, dist_upgrade=dist_upgrade,
+                          history=history, certs=certs, nginx=nginx, runtime_arches=runtime_arch or None,
+                          runtime_python=runtime_python, carry_keys=carry_key or None,
+                          delete_files=delete_files, yes=yes))
+
+
+@network_app.command("remove")
+def cmd_network_remove(
+    name: str = typer.Argument(..., help="The network"), delete_files: bool = _DELETE_FILES,
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask"),
+):
+    """Remove a network, its transfer records and its custom packages. Repository history stays."""
+    from mmw.commands.network import remove
+    raise typer.Exit(remove(_cfg_dir(), name, delete_files=delete_files, yes=yes))
+
+
+@app.command("settings")
+def cmd_settings(
+    mirror_dir: Path = typer.Option(None, "--mirror-dir", help="The pool directory. Moves nothing: move it yourself"),
+    max_connections: int = typer.Option(None, "--max-connections", min=1, max=config.MAX_THREADS, help="Parallel downloads"),
+    disk_write_threads: int = typer.Option(None, "--disk-write-threads", min=1, max=config.MAX_THREADS,
+                                           help="Hardlinks and deletes in flight per job"),
+    disk_read_threads: int = typer.Option(None, "--disk-read-threads", min=1, max=config.MAX_THREADS,
+                                          help="Stats and small reads in flight per job"),
+    disk_readahead: int = typer.Option(None, "--disk-readahead", min=0, max=config.MAX_READAHEAD,
+                                       help="Files opened ahead of a bundle or hash stream (0: off)"),
+    update_check: bool = typer.Option(None, "--update-check/--no-update-check", help="Look for a newer mmw at each start"),
+    theme: str = typer.Option(None, "--theme", help="The TUI's colours"),
+):
+    """Show mmw's settings, or change some. The database moves with mmw move-database,
+    history with mmw keep."""
+    from mmw.commands.settings import run
+    raise typer.Exit(run(_cfg_dir(), mirror_dir=mirror_dir, max_connections=max_connections,
+                         disk_write_threads=disk_write_threads, disk_read_threads=disk_read_threads,
+                         disk_readahead=disk_readahead, update_check=update_check, theme=theme))
+
+
+@app.command("wipe")
+def cmd_wipe(yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask")):
+    """Delete the whole pool: every downloaded file and all history. mmw.toml, keys and
+    published trees stay; the next sync downloads everything again."""
+    from mmw.commands.wipe import run
+    raise typer.Exit(run(_cfg_dir(), yes))
 
 
 signing_key_app = typer.Typer(help="The keys mmw signs repositories with.", no_args_is_help=True)
@@ -894,6 +1124,8 @@ def cmd_site_apply(src: str = typer.Argument(..., help="A bundle .tar, a stage d
                    deploy: list[str] = typer.Option(
                        None, "--deploy", help="Another network's bundle: also deploy this repository (its "
                                               "label), which this mirror doesn't hold yet"),
+                   hold: list[str] = typer.Option(None, "--hold", help="Store this repository's new points and hold it "
+                                                                       "at what it serves (repeatable)"),
                    break_lock: bool = _BREAK_LOCK):
     """Apply a bundle: each hostname goes to its root, everything is checked
     before anything served changes, and held repositories keep serving what
@@ -902,7 +1134,7 @@ def cmd_site_apply(src: str = typer.Argument(..., help="A bundle .tar, a stage d
     Ctrl-C stops before the next hostname, holding the rest (as the TUI's
     Stop); Ctrl-C again stops at once."""
     from mmw.commands.site import apply
-    raise typer.Exit(apply(src, root, forward, forward_all, dry_run, break_lock, yes, deploy=deploy))
+    raise typer.Exit(apply(src, root, forward, forward_all, dry_run, break_lock, yes, deploy=deploy, hold=hold))
 
 
 @site_app.command("adopt")
@@ -956,8 +1188,18 @@ def cmd_site_adopted(root: Path = typer.Option(None, "--root", help="Any root of
 @site_app.command("open")
 def cmd_site_open(path: str = typer.Argument(..., help="A root of a mirror: a folder, or [user@]host:/path over ssh"),
                   install: Path = typer.Option(None, "--install", help="Push this mmw installer (mmw-<version>-<arch>.tar) "
-                                                                       "to the ssh host first, over the same key-based ssh")):
+                                                                       "to the ssh host first, over the same key-based ssh"),
+                  new: bool = typer.Option(False, "--new", help="PATH is an empty folder: make it another root of the "
+                                                                "mirror this machine has opened"),
+                  root: Path = typer.Option(None, "--root", help="With --new: any root of the mirror it joins "
+                                                                 "(default: the one this machine has opened)")):
     """Remember a root on this machine, so commands and the TUI find its mirror."""
+    if new and install is not None or root is not None and not new:
+        typer.echo("--new doesn't go with --install, and --root needs --new", err=True)
+        raise typer.Exit(2)
+    if new:
+        from mmw.commands.site import new_root
+        raise typer.Exit(new_root(path, root))
     from mmw.commands.site import open_root
     raise typer.Exit(open_root(path, install))
 

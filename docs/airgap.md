@@ -622,7 +622,8 @@ side's key, request and config in `{root}/.mmw/tls/` (key 0600, directory
 
 If your CA is reachable from the connected side instead,
 `mmw certs -n lab --ca site-ca.crt --ca-key site-ca.key` signs the network's
-certificate there. Run `mmw publish -n lab` to install it, then recreate the container.
+certificate there. Run `mmw publish -n lab` to install it, then recreate the container. In the TUI,
+Networks → More… → **Certs** takes the same CA, for one network or every one.
 
 If you would rather not run a CA at all, turn off the client checks that use HTTPS instead —
 for the release-upgrade check, `Prompt=never` in

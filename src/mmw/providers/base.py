@@ -254,6 +254,13 @@ class BaseProvider(ABC):
         arches = getattr(source, "arches", [])
         return ", ".join(arches) if arches else "all arches"
 
+    def check_source(self, source, *, config_dir, cache_dir, say, progress) -> bool:
+        """**Blocking.** Ask upstream what it has for `source` and `say` it,
+        line by line, saving nothing (`mmw source check`). False when
+        something the source names isn't there."""
+        say(f"{self.label}: no upstream to ask.")
+        return True
+
     @abstractmethod
     def describe(self, source) -> SourceDescription:
         """A source's detail pane."""

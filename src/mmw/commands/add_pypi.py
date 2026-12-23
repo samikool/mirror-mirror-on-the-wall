@@ -3,7 +3,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from mmw.commands.common import eprint, write_single_source
+from mmw.commands.common import check_first, eprint, write_single_source
 from mmw.core import config
 
 
@@ -13,7 +13,7 @@ def _describe(source) -> str:
 
 
 def run(cfg_dir: Path, *, pythons, platforms, arches, glibc, musl, macos, sdists, all_,
-        dry_run, echo, requirements=(), requirements_file=None) -> int:
+        dry_run, echo, requirements=(), requirements_file=None, check=False) -> int:
     """Write the config's PyPI source. There is only ever one, so running this
     again **replaces** it (and says what it replaced) — it never merges."""
     floors = {k: v for k, v in (("glibc", glibc), ("musl", musl), ("macos", macos)) if v}
@@ -25,4 +25,6 @@ def run(cfg_dir: Path, *, pythons, platforms, arches, glibc, musl, macos, sdists
     except ValidationError as e:
         eprint(f"Not added: {e}")
         return 2
+    if check:
+        return check_first(cfg_dir, source)
     return write_single_source(cfg_dir, source, _describe, dry_run=dry_run, echo=echo)

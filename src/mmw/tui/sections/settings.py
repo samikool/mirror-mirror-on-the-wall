@@ -163,19 +163,19 @@ class SettingsPage(Page):
 
     async def _move_flow(self) -> None:
         from mmw.tui.path_pick import PathPickPage
+        from mmw.tui.ui.form_page import FormPage
         db = Path(self.app.cfg.settings.database)
         picked = await self.app.push_screen_wait(PathPickPage(
             "Move the database", "Choose the directory to keep the pool database in",
             start=str(db.parent), dirs_only=True))
         if picked is None:
             return
-        dest = Path(picked) / db.name
-        if not await self.app.push_screen_wait(ConfirmDialog(
-                "Move the database",
-                f"Copy the pool database to [b]{escape(str(dest))}[/b] and use it from "
-                "there? The old file is removed once the copy is checked.", "Move")):
-            return
-        await self._move_to(dest)
+        chosen = await self.app.push_screen_wait(FormPage(
+            "Move the database", [TextField("New file", str(Path(picked) / db.name), id="database-to", required=True,
+                                            hint="The folder must be there; the file is made.")], "Move",
+            note="Copies the pool database there and uses it from there. The old file is removed once the copy is checked."))
+        if chosen is not None:
+            await self._move_to(Path(chosen["database-to"]).expanduser())
 
     async def _move_to(self, dest: Path) -> None:
         from mmw.core.database_move import DatabaseMoveError, move_database

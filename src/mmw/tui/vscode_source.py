@@ -1,22 +1,18 @@
 """VS Code authoring: shared editor and optional worker lookups."""
+import asyncio
+from pathlib import Path
 
 from textual import on, work
 from textual.app import ComposeResult
-from textual.containers import Vertical
-from textual.widgets import Label
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Label, TextArea
 
+from mmw.commands.source import parse_ids
 from mmw.core import config
-from mmw.providers.vscode import marketplace as mp
 from mmw.providers.vscode import provider as vs
+from mmw.providers.vscode.provider import lookup_ids
 from mmw.tui.provider_form import ProviderEditPage, ProviderSourceForm, ProviderStep
 from mmw.tui.ui.widgets import Button
-
-
-def lookup_ids(source, *, progress=None):
-    with vs._client() as client:
-        found = mp.by_names(client, source.extensions.ids, on_wait=progress)
-    return [(ident, found[ident].get('displayName', ident) if ident in found else None)
-            for ident in source.extensions.ids]
 
 
 class VscodeEditor(Vertical):
@@ -28,7 +24,9 @@ class VscodeEditor(Vertical):
     def compose(self) -> ComposeResult:
         yield self.form
         yield Label('No extensions selected; choose Top N, IDs or All.', id='vs-policy-summary', markup=False)
-        yield Button('Look up IDs', id='btn-vs-lookup', compact=True)
+        with Horizontal(id='vs-ids-row'):
+            yield Button('Look up IDs', id='btn-vs-lookup', compact=True)
+            yield Button('Add IDs from a file…', id='btn-vs-ids-file', compact=True)
         yield Label('', id='vs-lookup-status', markup=False)
 
     def on_mount(self):
@@ -74,6 +72,28 @@ class VscodeEditor(Vertical):
             return
         self.query_one('#vs-lookup-status', Label).update('Looking up IDs…')
         self._lookup_worker(gen, source)
+
+    @on(Button.Pressed, '#btn-vs-ids-file')
+    def _ids_file(self, event):
+        event.stop()
+        self.run_worker(self._load_ids(), group='vs-ids-file', exclusive=True)
+
+    async def _load_ids(self):
+        """The ids of a file, one per line, after those in the box (`mmw add vscode --ids-file`)."""
+        from mmw.commands.add_vscode import _read_ids
+        from mmw.tui.path_pick import PathPickPage
+        picked = await self.app.push_screen_wait(PathPickPage(
+            'Extension IDs', 'a text file: publisher.name, one per line', dirs_only=False))
+        if picked is None:
+            return
+        try:
+            ids = await asyncio.to_thread(_read_ids, Path(picked))
+        except (OSError, UnicodeDecodeError) as exc:
+            self.query_one('#vs-lookup-status', Label).update(f'Not read: {exc}')
+            return
+        box = self.query_one('#vs-ids', TextArea)
+        have = parse_ids(box.text)
+        box.text = '\n'.join([*have, *(i for i in parse_ids('\n'.join(ids)) if i not in have)])
 
     def _lookup_text(self, gen, text):
         if gen == self._lookup_gen and self.is_mounted:

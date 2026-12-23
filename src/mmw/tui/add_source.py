@@ -119,4 +119,5 @@ class AddSourcePage(Wizard):
             for s in self._sources:
                 if hasattr(s, "include_sources"):
                     s.include_sources = include
+                    s.label = self._confirmation.get_label() or s.label
         return self._sources

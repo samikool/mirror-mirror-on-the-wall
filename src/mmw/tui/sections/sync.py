@@ -76,7 +76,7 @@ class SyncSection(Page):
         await self.query_one("#page-body").mount(self.view)
         self.query_one("#btn-sync-stop", Button).disabled = False
         self.refresh_bindings()                 # x Stop, while it runs
-        what = "Retrying missing files in" if retry_failed else "Dry run of" if dry_run else "Syncing"
+        what = "Counting missing files of" if retry_failed and dry_run else "Retrying missing files in" if retry_failed else "Dry run of" if dry_run else "Syncing"
         if past is not None:
             what = f"Fetching a past point from {past.host}:"
         self.set_status(f"{what} {len(mirrors)} mirror{'s' if len(mirrors) != 1 else ''}…")

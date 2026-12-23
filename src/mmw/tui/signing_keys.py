@@ -4,6 +4,7 @@ from pathlib import Path
 
 from textual import on
 from textual.app import ComposeResult
+from textual.binding import Binding
 from mmw.tui.ui.markup import escape
 from textual.widgets import Input, Label, ListItem, ListView, TextArea
 
@@ -19,12 +20,18 @@ class SigningKeysPage(Page):
     TITLE = "Signing keys"
     HINT = ("Keys mmw signs your own repositories with. Generate one, or import an armoured "
             "private key. Export shows the public key clients install.")
+    HELP = ("Export public shows the key clients install. More… has the private key, to move a key to another\n"
+            "machine or back it up (mmw signing-key export --private), and saves the key shown to a file.")
+    BINDINGS = [Binding("p", "export_private", "Export private…", show=False),
+                Binding("s", "save_shown", "Save the key shown…", show=False)]
+    MORE = ("export_private", "save_shown")
 
     def __init__(self, keyring_root: Path | None = None, in_use=None):
         """The config's keyring (the pool directory's), or — on the far side —
         a site's: `keyring_root` and `in_use(name) -> [what it signs]`."""
         super().__init__()
         self._key_rows = []
+        self._shown: tuple[str, bool] | None = None        # the key in the box: (name, whether its private half)
         self._root, self._in_use = keyring_root, in_use
 
     def compose_body(self) -> ComposeResult:
@@ -128,7 +135,57 @@ class SigningKeysPage(Page):
             return
         armor = await asyncio.to_thread(self._keyring().public_armor, key.name)
         self.query_one("#key-armor", TextArea).text = armor
+        self._shown = (key.name, False)
         self.set_status(f"{key.name}'s public key — clients install it to trust what it signs.")
+
+    def action_export_private(self) -> None:
+        self.start_flow(self._export_private_flow)
+
+    async def _export_private_flow(self) -> None:
+        from mmw.commands.signing_key import PRIVATE_KEY
+        key = self._selected()
+        if key is None:
+            self.set_status("Highlight a key to export.", "warning")
+            return
+        if not await self.app.push_screen_wait(ConfirmDialog(
+                f"Show {key.name}'s private key?", PRIVATE_KEY, "Show it", confirm_variant="warning")):
+            return
+        try:
+            armor = await asyncio.to_thread(self._keyring().private_armor, key.name)
+        except SigningError as e:
+            self.set_status(str(e), "error")
+            return
+        self.query_one("#key-armor", TextArea).text = armor
+        self._shown = (key.name, True)
+        self.set_status(f"{key.name}'s PRIVATE key, below. More… saves it to a file only you can read.", "warning")
+
+    def action_save_shown(self) -> None:
+        self.start_flow(self._save_shown_flow)
+
+    async def _save_shown_flow(self) -> None:
+        from mmw.tui.path_pick import PathPickPage
+        if self._shown is None:
+            self.set_status("Export a key first — what is shown is what is saved.", "warning")
+            return
+        name, private = self._shown
+        picked = await self.app.push_screen_wait(PathPickPage(
+            "Save the key", f"the folder to write {name}'s {'PRIVATE' if private else 'public'} key in"))
+        if picked is None:
+            return
+        dest = Path(picked) / f"{name}{'-private' if private else ''}.asc"
+        text = self.query_one("#key-armor", TextArea).text
+        try:
+            if await asyncio.to_thread(disk_io.ops.exists, dest):
+                raise FileExistsError(f"{dest} is there already — nothing was written")
+            if private:
+                from mmw.core.certs import write_private_key
+                await asyncio.to_thread(write_private_key, dest, text.encode())
+            else:
+                await asyncio.to_thread(disk_io.ops.write_text, dest, text)
+        except OSError as e:
+            self.set_status(f"Not saved: {words(e)}", "error")
+            return
+        self.set_status(f"Saved {dest}.", "ok")
 
     @on(Button.Pressed, "#btn-key-delete")
     def _delete(self) -> None:

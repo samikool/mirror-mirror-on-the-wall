@@ -1,13 +1,11 @@
 """Validated provider form state and its shared, metadata-driven controls."""
-import copy
-
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Checkbox, Input, Label, Select, TextArea
 
-from mmw.core import config
+from mmw.commands.source import ProviderFormDraft
 from mmw.core.words import words
 from mmw.providers import get_provider
 from mmw.tui.pick import PickPage
@@ -32,28 +30,6 @@ def parse_top_n(text: str) -> int | None:
     if not text.isascii() or not text.isdecimal() or int(text) < 1:
         raise ValueError("Top N must be a positive whole number or blank.")
     return int(text)
-
-
-def parse_ids(text: str) -> list[str]:
-    return list(dict.fromkeys(line.split("#", 1)[0].strip().lower()
-                             for line in text.splitlines() if line.split("#", 1)[0].strip()))
-
-
-class ProviderFormDraft:
-    def __init__(self, source):
-        self.data = copy.deepcopy(source.model_dump())
-
-    def set_value(self, path, value):
-        if path == "extensions.ids" and isinstance(value, str):
-            value = parse_ids(value)
-        node = self.data
-        keys = path.split(".")
-        for key in keys[:-1]:
-            node = node[key]
-        node[keys[-1]] = copy.deepcopy(value)
-
-    def to_source(self):
-        return TypeAdapter(config.AnySource).validate_python(copy.deepcopy(self.data))
 
 
 class ProviderSourceForm(Vertical):

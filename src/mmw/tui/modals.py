@@ -61,18 +61,12 @@ class DeleteProgressModal(LiveHitTest, ModalScreen[None]):
         )
 
     def _delete_files(self) -> None:
-        with disk_io.DiskJob("delete") as job:
-            for d in self._dirs:
-                walked = list(disk_io.ops.walk(d, topdown=False))      # deepest directories first
-                files = (Path(dirpath, f) for dirpath, _, filenames in walked for f in filenames)
-                for _path, _result in job.remove(files):
-                    with self._lock:
-                        self._deleted += 1
-                for dirpath, _, _ in walked:
-                    try:
-                        disk_io.ops.rmdir(Path(dirpath))
-                    except OSError:
-                        pass
+        from mmw.commands.network import delete_trees
+
+        def one() -> None:
+            with self._lock:
+                self._deleted += 1
+        delete_trees(self._dirs, one)
 
     def _tick(self) -> None:
         with self._lock:

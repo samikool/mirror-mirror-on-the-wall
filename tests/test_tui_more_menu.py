@@ -17,10 +17,10 @@ PAGES = (RepositoriesPage, NetworksPage, SiteHomePage, MirrorSection, ServingSec
 
 
 def test_the_far_sides_more_entries():
-    assert SiteHomePage.MORE == ("clean_up", "combine", "merge_into", "packages", "suite_settings", "label",
-                                 "find", "refresh", "pypi_from_folder")
-    assert MirrorSection.MORE == ("adopted", "tidy", "check_signatures", "break_lock")
-    assert ServingSection.MORE == ("local_update",)
+    assert SiteHomePage.MORE == ("serve_date", "forward_all", "clean_up", "combine", "merge_into", "packages",
+                                 "suite_settings", "label", "compare", "find", "refresh", "pypi_from_folder")
+    assert MirrorSection.MORE == ("adopted", "tidy", "check_signatures", "break_lock", "another_mirror")
+    assert ServingSection.MORE == ("certs_with", "another_ca", "local_update")
 
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: p.__name__)
@@ -50,12 +50,13 @@ def test_more_lists_the_extras_and_runs_one(tmp_path):
             menu = app.screen
             options = menu.query_one("#more-list", OptionList)
             labels = [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
-            assert [x.split()[0] for x in labels] == ["Add", "Sources", "Add", "History", "Keep", "Merge", "Check", "Verify"]
+            assert [x.split()[0] for x in labels] == ["Dry", "Retry", "Add", "Folder's", "Sources", "Add", "History", "Keep",
+                                                       "Merge", "Check", "Verify"]
             assert any("Add a past point…" in x and x.endswith("[dim]t[/]") for x in labels)
             # The sources file is only a folder repository's: shown, but not offered here.
             assert options.get_option("sources_file").disabled
             assert not options.get_option("add_packages").disabled
-            options.highlighted = 0
+            options.highlighted = 2
             await pilot.press("enter")
             await until(pilot, lambda: isinstance(app.screen, AddPackagesPage))
     asyncio.run(scenario())

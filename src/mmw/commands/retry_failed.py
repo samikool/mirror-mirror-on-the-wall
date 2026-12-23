@@ -15,7 +15,7 @@ from mmw.core.sync_engine import retry_failed_mirror
 from mmw.providers import get_provider, retry_scope
 
 
-async def _retry(cfg, network: str | None, dry_run: bool, stop) -> int:
+async def _retry(cfg, network: str | None, dry_run: bool, stop, selection=None) -> int:
     mirror_dir = cfg.settings.mirror_dir
     if network is not None:
         net = next((n for n in cfg.networks if n.name == network), None)
@@ -25,6 +25,9 @@ async def _retry(cfg, network: str | None, dry_run: bool, stop) -> int:
         mirrors = network_mirrors(net, cfg, mirror_dir)
     else:
         mirrors = pooled_mirrors(cfg, mirror_dir)
+    if any(selection or ()):
+        from mmw.tui.repositories import narrow_to_selection
+        mirrors, _problem, _ = narrow_to_selection(mirrors, [], selection)
     skipped = [m for m in mirrors if not get_provider(m.provider).retries_failures]
     mirrors = [m for m in mirrors if get_provider(m.provider).retries_failures]
     if skipped:
@@ -86,13 +89,14 @@ async def _retry(cfg, network: str | None, dry_run: bool, stop) -> int:
 
 @interruptible
 def run(cfg_dir: Path = Path("."), *, network: str | None = None,
-        dry_run: bool = False) -> int:
+        dry_run: bool = False, repos=None) -> int:
+    from mmw.commands.mirror import selected
     cfg = load_config_or_none(cfg_dir)
-    if cfg is None:
+    if cfg is None or (selection := selected(cfg, repos)) is None:
         return 1
     try:
         with stop_on_interrupt() as stop:
-            return asyncio.run(_retry(cfg, network, dry_run, stop))
+            return asyncio.run(_retry(cfg, network, dry_run, stop, selection))
     except OSError as exc:
         eprint(f"Cannot repair the pool: {exc}")
         return 1

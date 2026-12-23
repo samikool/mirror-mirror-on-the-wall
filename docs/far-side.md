@@ -126,7 +126,10 @@ applied 20261031T101500Z
 - An older bundle, or one already applied, never moves what a repository
   serves: its points join the timeline, and `mmw site serve` can use them.
   Which suites and repositories there are, the nginx setup, the settings and
-  the keys stay as the newest bundle has them; the apply says so.
+  the keys stay as the newest bundle has them; the apply says so, and
+  before it `--dry-run` and the TUI's review.
+- `mmw site apply BUNDLE --hold LABEL` stores a repository's new points and
+  holds it at what it serves, as unticking it in the TUI's review does.
 - Every bundle of the whole network lists all its repositories. One that is
   no longer listed stops being served, also when the bundle that first left
   it out was lost.
@@ -276,7 +279,8 @@ suite.
 downgraded (`↓`) and removed (`−`) between two kept points, read from their
 Packages indexes; B defaults to the next kept point after A. In the TUI,
 **Changes** under the history shows what the selected point changed since
-the one before it. Applying a bundle says what it brings each suite
+the one before it, and **Compare with…** (`W`, under More…) compares it with
+any other point of its suite. Applying a bundle says what it brings each suite
 ("brings 37 upgrades, 3 new packages") before you confirm.
 
 `mmw site history REPO --package NAME` shows when each version of a package
@@ -534,6 +538,7 @@ other. (`--root` adopts the tree into another mirror instead.)
 ```bash
 mmw site roots                      # the mirror's roots, their hostnames, or MISSING
 mmw site open /mnt/nas              # a root this machine hasn't opened yet
+mmw site open /mnt/big --new        # an empty folder: another root of this mirror
 mmw site move debian big            # a repository, every kept version, to another root
 mmw site tidy                       # once nginx is recreated in both: clear the old copy
 ```
@@ -554,7 +559,8 @@ mmw site tidy                       # once nginx is recreated in both: clear the
   roots and run `mmw site tidy`, which asks first (`--yes`: don't): mmw can't
   see whether nginx was recreated.
 - If this machine has opened more than one mirror, use `--root PATH`
-  to select one by any of its roots on commands that accept it.
+  to select one by any of its roots on commands that accept it. The TUI asks
+  which at the start, and Mirror → More… → **Another mirror…** (`O`) switches.
 
 ## Roots over ssh
 
@@ -623,7 +629,11 @@ mmw site certs                       # every root: key, request, certificate, HT
 
 In the TUI, Serving → **Sign certificates** (**c**) signs the same way; with no CA on this
 machine yet it offers to load the mirror's existing one (its `.crt` and
-`.key`) or make a new one, with an optional passphrase, first.
+`.key`) or make a new one, with an optional passphrase, first. Under More…,
+**Sign certificates with…** (**w**) sets how long they are valid, re-signs good
+ones and collects them in a folder (`--days`, `--force`, `--out`), and
+**Another CA…** (**a**) loads or makes another, also when the files of the one
+there was are gone.
 
 - mmw records **where** the CA is, nothing more: the key is never copied
   and its passphrase never kept — it is asked for each time (or read from
@@ -863,10 +873,12 @@ network, no bundle ever applied) and with one a bundle made.
   Hold, Changes and Delete under them. **Enter** on a point serves it
   (pinning its suite, after a confirmation saying what changes), **f**
   forwards, **h** holds, **d** deletes a point, **w** shows what it changed.
-  Under More…: **C** cleans up (after saying what each point frees), **j**
+  Under More…: **D** serves the whole repository, every suite, as it was on a
+  date, **F** forwards every held or pinned repository, **C** cleans up (after saying what each point frees), **j**
   combines slices from different days of a suite, **M** merges a
   repository into another, **k** its local packages, **e** the selected
-  suite's own settings (its keep and lag), **l** labels a point, **/**
+  suite's own settings (its keep and lag), **l** labels a point, **W** compares
+  any two points of a suite, **/**
   finds a package, **ctrl+r** refreshes.
   With no mirror yet, in place of the list: **Adopt a mirror you have…**,
   **Apply a bundle…** and **Open a mirror…**.
@@ -883,13 +895,15 @@ network, no bundle ever applied) and with one a bundle made.
   what is wrong), **Local instances…** (**i**) the other mmw instances it
   serves — list, add, remove, update; under More…, **o** the trees adopted
   from (and removes one), **t** tidies, **g** checks the signatures of points
-  adopted without a key, **B** breaks a lock a run that is gone left.
+  adopted without a key, **B** breaks a lock a run that is gone left, **O**
+  shows another mirror this machine has opened.
 - **4 Serving** — per root, what `mmw site roots` says: its hostnames, when
   its `nginx/` setup last changed (mmw can't see the container: recreate
   nginx if it hasn't been since) and its HTTPS, in the words `mmw site
   roots` uses; then the CA.
   **c** signs certificates (setting up a CA first if there is none), **K**
-  a root's signing keys; under More…, **u** brings in the local mmw
+  a root's signing keys; under More…, **w** signs with other settings, **a**
+  loads or makes another CA, **u** brings in the local mmw
   instances it serves (a job in Activity).
 - **5 Activity** — the long jobs: applying, adopting, verifying and
   repairing, moving, tidying, cleaning up, deleting, combining, serving as

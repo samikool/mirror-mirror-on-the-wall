@@ -157,10 +157,8 @@ def run(cfg_dir: Path = Path("."), network: str | None = None,
         try:
             picked = {"repos": keys} if keys else {}
             if installer:
-                where = (str(out or net.bundle_dir), tuple(sorted(net.runtime_arches)), net.runtime_python)
-                if where not in installers_written:
+                if first_installer(net, out, installers_written):
                     picked["installer"] = True
-                    installers_written.add(where)
             elif not streaming:
                 from mmw.core.runtime import installer_due
                 if installer_due(net, mirror_dir):
@@ -243,6 +241,16 @@ def run(cfg_dir: Path = Path("."), network: str | None = None,
                 eprint(f"    ✗ {e}")
 
     return 0 if ok else 1
+
+
+def first_installer(net, out, written: set) -> bool:
+    """Whether `net`'s installer is still to be written in this run: one per
+    folder, architectures and Python. Noted in `written`."""
+    where = (str(out or net.bundle_dir), tuple(sorted(net.runtime_arches)), net.runtime_python)
+    if where in written:
+        return False
+    written.add(where)
+    return True
 
 
 def _repo_keys(net, cfg, mirror_dir, refs: list[str]) -> list[str] | None:

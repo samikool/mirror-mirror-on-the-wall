@@ -65,6 +65,16 @@ def generate_for(net: NetworkConfig, cfg: Config) -> list[str]:
     return hostnames
 
 
+def sign(net: NetworkConfig, cfg: Config, ca: Path, ca_key: Path, *, days: int = 730,
+         password: bytes | None = None) -> tuple[Path, list[str]]:
+    """Sign `net`'s request with the CA: (its certificate, what is wrong with
+    it). `CAKeyEncrypted` when a passphrase is needed."""
+    from mmw.core.certs import collect_hostnames
+    crt = sign_csr(cert_dir(net, cfg) / "mirror.csr", Path(ca).expanduser(), Path(ca_key).expanduser(), days=days,
+                   password=password)
+    return crt, check_cert(crt.parent, collect_hostnames(net, cfg))
+
+
 def _passphrase() -> bytes | None:
     import getpass
     import os
@@ -140,17 +150,16 @@ def run(cfg_dir: Path = Path("."), network: str | None = None,
             continue
         if ca is None:
             continue
-        csr = cert_dir(net, cfg) / "mirror.csr"
         try:
             try:
-                crt = sign_csr(csr, ca, ca_key, days=days, password=password)
+                crt, _problems = sign(net, cfg, ca, ca_key, days=days, password=password)
             except CAKeyEncrypted:
                 password = _passphrase()
                 if password is None:
                     eprint(f"{ca_key} is encrypted: run interactively, or set "
                            f"{PASSPHRASE_ENV}.")
                     return 1
-                crt = sign_csr(csr, ca, ca_key, days=days, password=password)
+                crt, _problems = sign(net, cfg, ca, ca_key, days=days, password=password)
         except Exception as e:
             eprint(f"  Signing for network '{net.name}' failed: {e}")
             ok = False

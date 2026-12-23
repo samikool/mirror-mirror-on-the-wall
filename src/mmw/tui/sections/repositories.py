@@ -100,7 +100,8 @@ class RepositoriesPage(Page):
             "s syncs the ticked repositories, or all of them when none are ticked.\n"
             "r retries missing VS Code and PyPI files using saved metadata, without a full sync.\n"
             "k adds your own .debs — to a folder repository, or to an upstream mirror per network;\n"
-            "f shows a folder repository's sources file for clients.\n"
+            "K lists a folder repository's packages; f shows its sources file for clients.\n"
+            "n says what a sync would download, and downloads nothing (mmw dry-run).\n"
             "Prune drops packages no index references; wipe deletes every downloaded byte;\n"
             "c previews what each repository keep_points choice frees.\n"
             "t adds a past point: a Debian or Ubuntu repository as it was on a date, from its "
@@ -126,9 +127,12 @@ class RepositoriesPage(Page):
         Binding("v", "check_points", "Check points", show=False),
         Binding("V", "verify_pool", "Verify pool…", show=False),
         Binding("m", "merge_into", "Merge into…", show=False),
+        Binding("n", "dry_run", "Dry run of a sync", show=False),
+        Binding("R", "retry_by", "Retry or count missing files…", show=False),
+        Binding("K", "folder_packages", "Folder's packages", show=False),
     ]
-    MORE = ("add_packages", "sources_file", "past_point", "history", "keep_costs", "merge_into", "check_points",
-            "verify_pool")
+    MORE = ("dry_run", "retry_by", "add_packages", "folder_packages", "sources_file", "past_point", "history",
+            "keep_costs", "merge_into", "check_points", "verify_pool")
 
     def action_check_points(self):
         from mmw.commands.verify import check_points
@@ -352,7 +356,7 @@ class RepositoriesPage(Page):
         super().action_back()
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
-        if action == "sources_file":
+        if action in ("sources_file", "folder_packages"):
             # Only a folder repository has a sources file mmw writes.
             src = self._highlighted_source() if self.is_mounted and self.model is not None else None
             return getattr(src, "provider", None) == "apt-local"
@@ -448,6 +452,13 @@ class RepositoriesPage(Page):
             return
         from mmw.tui.sources_file import SourcesFilePage
         self.app.push_screen(SourcesFilePage(src))
+
+    def action_folder_packages(self) -> None:
+        src = self._highlighted_source()
+        if getattr(src, "provider", None) != "apt-local":
+            return
+        from mmw.tui.folder_packages import FolderPackagesPage
+        self.app.push_screen(FolderPackagesPage(src))
 
     async def _remove(self) -> None:
         targets = self.model.removal_targets(self._highlighted_source())
@@ -689,6 +700,15 @@ class RepositoriesPage(Page):
         """Sync the ticked repositories — or everything when nothing is ticked."""
         selection = self.model.sync_request()
         self._start(lambda: self.app.start_sync(selection))
+
+    def action_dry_run(self) -> None:
+        """What syncing the ticked repositories (or all) would download."""
+        selection = self.model.sync_request()
+        self._start(lambda: self.app.start_sync(selection, dry_run=True))
+
+    def action_retry_by(self) -> None:
+        from mmw.tui.retry_missing import ask_retry
+        self._start(lambda: ask_retry(self, None, self.model.sync_request()))
 
     @on(Button.Pressed, "#btn-repo-retry")
     def action_retry_failed(self) -> None:

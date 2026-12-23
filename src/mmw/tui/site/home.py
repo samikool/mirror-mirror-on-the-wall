@@ -73,6 +73,9 @@ class SiteHomePage(SiteSection):
             "e: a suite's own keep and lag. Signing keys and local instances are in Serving;\n"
             "adopted trees, their signatures and verify (and repair) are in Mirror.\n"
             "w (Changes): the packages a point changed since the one before it (mmw site diff).\n"
+            "W (Compare with…): the same, between any two points of a suite.\n"
+            "D: serve the whole repository, every suite, as it was on a date (mmw site serve REPO DATE);\n"
+            "F: every held or pinned repository to its newest (mmw site forward --all).\n"
             "l (Label…): name a point — Clean up keeps it, and serve can name it (mmw site label);\n"
             "names given on the connected side arrive with bundles and win.\n"
             "/ (Find package): the points where a package's version changed, each with the\n"
@@ -93,9 +96,12 @@ class SiteHomePage(SiteSection):
         Binding("l", "label", "Label…", show=False),
         Binding("ctrl+r", "refresh", "Refresh", show=False),
         Binding("P", "pypi_from_folder", "New PyPI mirror from a folder…", show=False),
+        Binding("D", "serve_date", "Serve as of a date…", show=False),
+        Binding("F", "forward_all", "Forward every held one", show=False),
+        Binding("W", "compare", "Compare with…", show=False),
     ]
-    MORE = ("clean_up", "combine", "merge_into", "packages", "suite_settings", "label", "find", "refresh",
-            "pypi_from_folder")
+    MORE = ("serve_date", "forward_all", "clean_up", "combine", "merge_into", "packages", "suite_settings", "label",
+            "compare", "find", "refresh", "pypi_from_folder")
 
     def __init__(self):
         super().__init__()
@@ -735,6 +741,93 @@ class SiteHomePage(SiteSection):
         self.app.push_screen(ChangesPage(lambda: root.diff(repo, name_of(before), name_of(point), suite),
                                          f"{suite}: {day_time(before.date)} → {day_time(point.date)}"))
 
+    def action_compare(self) -> None:
+        self.start_flow(self._compare)
+
+    async def _compare(self) -> None:
+        """What changed between the selected point and another kept one of its suite."""
+        from mmw.site.versionref import day_time, name_of
+        from mmw.tui.changes import ChangesPage, pick_other
+        repo, picked = self.selected_repo(), self.selected_point()
+        if repo is None or picked is None or picked[2] == "stub":
+            self.set_status("Pick a kept point in the history first.", "error")
+            return
+        track, point, _mark = picked
+        suite = ops.suite_of(track)
+        others = [p for t, p, _total, _frees, m in self._history
+                  if p is not None and t.id == track.id and m != "stub" and p.id != point.id]
+        other = await pick_other(self, suite, [(p.date, p.snap_label, p) for p in others])
+        root = self._shown_root(repo) if other is not None else None
+        if root is None:
+            return
+        older, newer = sorted((point, other), key=lambda p: (p.date, p.id))
+        self.app.push_screen(ChangesPage(lambda: root.diff(repo, name_of(older), name_of(newer), suite),
+                                         f"{suite}: {day_time(older.date)} → {day_time(newer.date)}"))
+
+    def action_serve_date(self) -> None:
+        """Every suite of the selected repository as it was on a date (`mmw site serve REPO DATE`)."""
+        from mmw.tui.ui.form import TextField
+        from mmw.tui.ui.form_page import FormPage
+        repo = self.selected_repo()
+        if repo is None:
+            self.set_status("Select a repository first.", "error")
+            return
+        picked = self.selected_point()
+        from mmw.site.versionref import day
+        self.app.push_screen(
+            FormPage(f"Serve {self._label_of(repo)} as of a date",
+                     [TextField("Date", day(picked[1].date) if picked else "", id="serve-date", required=True,
+                                hint="2026-11-03, 3nov, or a label")], "Review…",
+                     note="Each suite serves its newest point from then, and stays pinned there until you forward it."),
+            lambda v: v and self._serve_date_preview(repo, v["serve-date"]))
+
+    @work(thread=True, exclusive=True, group="site-preview", exit_on_error=False)
+    def _serve_date_preview(self, repo: str, when: str) -> None:
+        from mmw.site.db import error_words
+        try:
+            p = self.app.root_of(repo).serve_preview(repo, when, None)
+        except Exception as e:  # noqa: BLE001 — no point from then, a host gone: said
+            self._post(self.set_status, error_words(e), "error")
+            return
+        self._post(self._confirm_serve_date, repo, when, p)
+
+    def _confirm_serve_date(self, repo: str, when: str, p) -> None:
+        from mmw.tui.ui.dialog import ConfirmDialog
+        root = self._shown_root(repo)
+        if root is None:
+            return
+
+        def said(r) -> str:
+            if getattr(r, "held", None):
+                return f"{p.label}: not switched — held: {r.held}"
+            return "\n".join([f"{p.label} serves {', '.join(p.target)} — pinned until you forward it",
+                              *getattr(r, "warnings", ())])
+        self.app.push_screen(
+            ConfirmDialog(f"Serve {p.label} as of {when}?", "", confirm_label="Serve", confirm_variant="primary",
+                          cancel_variant="default",
+                          details=_esc(f"now serving {', '.join(p.current) or 'nothing'}\nwould serve "
+                                       f"{', '.join(p.target)}\nrelinks {p.relinks:,} file(s) · nothing to copy · "
+                                       "pinned until you forward it")),
+            lambda ok: ok and self._run_action(f"Serving {p.label} as of {when}", [(repo, p.label)],
+                                               lambda progress: root.serve(repo, when, None, progress=progress), said,
+                                               wrong=lambda r: bool(getattr(r, "held", None))))
+
+    def action_forward_all(self) -> None:
+        """Every held or pinned repository to its newest (`mmw site forward --all`)."""
+        from mmw.commands.site import forward_every
+        from mmw.tui.ui.dialog import ConfirmDialog
+        if self.app.mset is None or self._rootless() or not self._states:
+            self.set_status("Nothing is served here yet.", "error")
+            return
+        self.app.push_screen(
+            ConfirmDialog("Forward every held repository?", _esc("\n".join(
+                ["Each serves its suites' newest points again; holds and pins are cleared.", *self.app.mset.left_out()])),
+                confirm_label="Forward", confirm_variant="primary", cancel_variant="default"),
+            lambda ok: ok and self._run_action(
+                "Forwarding", [(s.repo, s.label) for s in self._states],
+                lambda progress: forward_every(self.app.mset),
+                lambda moved: f"moved forward: {len(moved)} repositor{'y' if len(moved) == 1 else 'ies'}"))
+
     def action_forward(self) -> None:
         repo = self.selected_repo()
         if repo is not None:
@@ -1125,14 +1218,15 @@ class SiteHomePage(SiteSection):
                                        "pinned or served before.", *self.app.mset.left_out()]))
             return
         items = [i for _r, plan in plans for i in plan]
-        lines = [f"{escape(i.label)}  {escape(i.suite)} {i.date} — frees {fmt_size(i.frees)}" for i in items[:12]]
-        if len(items) > 12:
-            lines.append(f"… and {len(items) - 12} more")
+        from mmw.tui.changes import SHOWN
+        lines = [f"{escape(i.label)}  {escape(i.suite)} {i.date} — frees {fmt_size(i.frees)}" for i in items[:SHOWN]]
+        if len(items) > SHOWN:
+            lines.append(f"… and {len(items) - SHOWN:,} more")
         self.app.push_screen(
             ConfirmDialog(f"Clean up {len(items)} point(s)?",
-                          "\n".join([*lines, *map(escape, self.app.mset.left_out())]) + "\nTheir records stay in the history; their files go unless "
-                                              "another kept point uses them.",
-                          confirm_label="Clean up"),
+                          "\n".join([*map(escape, self.app.mset.left_out()), "Their records stay in the history; their "
+                                     "files go unless another kept point uses them."]),
+                          confirm_label="Clean up", details="\n".join(lines)),
             lambda ok: ok and self._run_action(
                 "Cleaning up", sorted({(i.repo, i.label) for i in items}),
                 lambda progress: [r.clean({i.point for i in p}, progress=progress) for r, p in plans],
@@ -1176,14 +1270,20 @@ class PassphrasePage(Page):
     TITLE = "CA passphrase"
     AUTO_FOCUS = "#ca-pass"
 
-    def __init__(self, title: str = "CA passphrase", go: str = "Sign", optional: bool = False):
+    def __init__(self, title: str = "CA passphrase", go: str = "Sign", optional: bool = False,
+                 name: str | None = None):
+        """`name`: a new CA's, to change here too — then (name, passphrase) comes back."""
         super().__init__()
+        self._name_given = name
         self.TITLE, self._go_label, self._optional = title, go, optional
         if optional:
             self.subtitle = "leave it empty for none — the key file is then all it takes to sign"
 
     def compose_body(self) -> ComposeResult:
         from textual.widgets import Input
+        if self._name_given is not None:
+            from mmw.tui.ui.form import Form, TextField
+            yield Form(TextField("Name", self._name_given, id="ca-name", hint="What clients see it as."))
         yield Input(password=True, placeholder="passphrase", id="ca-pass")
 
     def compose_actions(self) -> ComposeResult:
@@ -1201,6 +1301,13 @@ class PassphrasePage(Page):
     def _go(self) -> None:
         from textual.widgets import Input
         value = self.query_one("#ca-pass", Input).value
+        if self._name_given is not None:
+            name = self.query_one("#ca-name", Input).value.strip()
+            if not name:
+                self.set_status("The CA needs a name.", "error")
+                return
+            self.dismiss((name, value))
+            return
         self.dismiss(value if self._optional else (value or None))
 
 
@@ -1455,8 +1562,13 @@ class CaSetupPage(Page):
     TITLE = "Certificates"
     AUTO_FOCUS = "#btn-ca-load"            # the primary choice: Enter loads the CA you have
 
+    def __init__(self, why: str = ""):
+        """`why`: in place of "none yet" — the one there is, or what is wrong with it."""
+        super().__init__()
+        self._why = why
+
     def compose_body(self) -> ComposeResult:
-        yield Static("HTTPS needs a CA to sign each root's certificate, and this machine has none yet.\n\n"
+        yield Static(_esc(self._why) or "HTTPS needs a CA to sign each root's certificate, and this machine has none yet.\n\n"
                      "Load the CA this mirror already uses (its .crt and .key) — clients trust it already — "
                      "or make a new one, whose ca.crt every client then has to trust.\n\n"
                      "The CA is recorded on this machine only, never in a root.", id="ca-setup-text")

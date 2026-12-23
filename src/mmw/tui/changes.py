@@ -40,3 +40,17 @@ class ChangesPage(Page):
             text = error_words(exc)
         if self.is_mounted:
             self.query_one('#changes-text', Static).update(text)
+
+
+async def pick_other(page, suite: str, others: list[tuple[str, 'str | None', object]]):
+    """Which other point of `suite` to compare with: `others` are (stamp, label, the point), and the
+    chosen one comes back. None: cancelled, or there is no other (said)."""
+    from mmw.site.versionref import day_time
+    from mmw.tui.ui.dialog import MoreMenu
+    if not others:
+        page.set_status(f'{suite} has no other kept point to compare with.', 'error')
+        return None
+    picked = await page.app.push_screen_wait(MoreMenu(
+        page.TITLE, [(str(i), day_time(stamp), label or '', True) for i, (stamp, label, _p) in enumerate(others)],
+        heading=f'Compare with which point of {suite}?'))
+    return others[int(picked)][2] if picked else None

@@ -5,6 +5,7 @@ The Sync section's twin: this page is the Publish mode's root and is never
 popped, so the TransferView it mounts lives as long as the app does. One
 transfer at a time; a finished one's panel stays until the next starts.
 """
+import asyncio
 from dataclasses import replace
 
 from textual import on
@@ -36,9 +37,12 @@ class PublishSection(Page):
         self.view: TransferView | None = None
         self._flows: PublishFlows | None = None
         self._last_request = None
+        self._queue: list[str] | None = None        # networks not started yet, of a run over every one
+        self._ended = asyncio.Event()               # the panel's transfer is over (its Completed came)
 
     def compose_body(self) -> ComposeResult:
         yield Static(_IDLE, id="publish-idle", markup=False)
+        yield Static("", id="publish-queue", markup=False)
 
     def compose_actions(self) -> ComposeResult:
         yield Button("Discard", id="btn-transfer-discard", compact=True)
@@ -48,6 +52,48 @@ class PublishSection(Page):
 
     def on_mount(self) -> None:
         self._decision_buttons(False)
+        self.query_one("#publish-queue").display = False
+
+    @property
+    def queued(self) -> bool:
+        """A run over every network is under way, between two of them too."""
+        return self._queue is not None
+
+    async def start_all(self, verb: str, nets, choice) -> None:
+        """`mmw publish --quiet` / `mmw bundle` without -n: each network in turn,
+        one that fails or is incomplete said and passed over. Stop ends it all."""
+        from mmw.commands.bundle import first_installer
+        self._queue, written, said = [n.name for n in nets], set(), []
+        shown = self.query_one("#publish-queue", Static)
+        shown.display = True
+        good = 0
+        try:
+            for net in nets:
+                self._queue.remove(net.name)
+                mine = choice
+                if verb == "bundle" and choice.installer:
+                    mine = replace(choice, installer=first_installer(net, choice.out, written))
+                shown.update("\n".join([*said, f"… {net.name}", *(f"  {n}" for n in self._queue)]))
+                self._ended.clear()
+                await self.start(verb, net, choice=mine)
+                await self._ended.wait()
+                fine = self.view.outcome == "ok" and not self.view.error_count or (
+                    verb == "dry_run" and self.view.outcome == "note" and not self.view.incomplete)
+                good += fine
+                said.append(f"{'✓' if fine else '✗'} {self.view.summary()}")
+                bad = [f"    {name}: {detail}" for ok, name, detail in self.view.mirror_summary if not ok]
+                said += bad[:3] + ([f"    … and {len(bad) - 3} more"] if len(bad) > 3 else [])
+                while getattr(self, "_flow_busy", False):       # its flow's own last step
+                    await asyncio.sleep(0.02)
+                if self.view.outcome == "stopped" or self.view.stop_event.is_set():
+                    said += [f"  {n}: not started" for n in self._queue]
+                    break
+        finally:
+            self._queue = None
+        shown.update("\n".join(said))
+        text = f"{good} of {len(nets)} networks {'counted' if verb == 'dry_run' else 'done'}"
+        self.set_status(text + (" — see above." if good < len(nets) else "."), "ok" if good == len(nets) else "error")
+        self.notify(text + ".", severity="information" if good == len(nets) else "error", timeout=15)
 
     def _decision_buttons(self, show: bool) -> None:
         for bid in ("#btn-transfer-discard", "#btn-transfer-go"):
@@ -56,6 +102,7 @@ class PublishSection(Page):
     async def start(self, verb: str, net: config.NetworkConfig, *,
                     choice: "PublishChoice | BundleChoice | None" = None) -> None:
         """Mount a new transfer and run its flow. The caller refused a second."""
+        self.query_one("#publish-queue").display = self.queued
         if self.view is not None:
             await self.view.remove()          # the finished one's panel
         self._last_request = (verb, net, choice)
@@ -73,7 +120,7 @@ class PublishSection(Page):
         view, flows = self.view, self._flows
         runner = {
             "publish": lambda: flows.publish(net, view, choice),
-            "dry_run": lambda: flows.dry_run(net, view),
+            "dry_run": lambda: flows.dry_run(net, view, choice),
             "bundle": lambda: flows.bundle(net, view, choice),
         }[verb]
         self.start_flow(runner)
@@ -114,13 +161,15 @@ class PublishSection(Page):
         self.refresh_bindings()
         kind = {"information": "ok", "error": "error"}.get(view.severity, "warning")
         self.set_status(view.summary(), kind)
+        self._ended.set()
         # A toast too: the user may be in another section, and an error or a
         # refusal must never be discovered only by coming back to look.
-        self.notify(view.summary(), severity=view.severity,
-                    timeout=10 if view.severity == "information" else 20)
+        if not self.queued:                     # over every network: one toast, at the end
+            self.notify(view.summary(), severity=view.severity,
+                        timeout=10 if view.severity == "information" else 20)
         self.app.transfers_finished += 1
         self.app.transfer_finished_signal.publish(None)
-        if view.incomplete:
+        if view.incomplete and not self.queued:
             self._ask_force(view)
 
     def _ask_force(self, view: TransferView) -> None:

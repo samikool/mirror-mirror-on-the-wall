@@ -32,7 +32,7 @@ class HistoryPage(Page):
             'Retention is configured in Sources and Settings.\n'
             'Publish as of this and Transfer to this open the network\'s form with the row\'s date '
             'filled in. Changes lists the packages the row\'s point changed since the point before it '
-            '(mmw history diff). Delete drops the row\'s point: its record stays, its files go unless '
+            '(mmw history diff); Compare with… (More…) compares it with any other. Delete drops the row\'s point: its record stays, its files go unless '
             'something else keeps them. Delete points… (More…) drops every point on or before a date '
             '(mmw history delete). Label… (More…) names the row\'s point: it is never pruned, and its name '
             'travels to the far side (mmw history label).\n'
@@ -43,9 +43,10 @@ class HistoryPage(Page):
                 Binding('c', 'changes_row', 'Changes'),
                 Binding('d', 'delete_row', 'Delete'),
                 Binding('slash', 'find', 'Find package'),
-                Binding('l', 'label_row', 'Label…', show=False),                # under More…
+                Binding('C', 'compare_row', 'Compare with…', show=False),       # under More…
+                Binding('l', 'label_row', 'Label…', show=False),
                 Binding('D', 'delete_points', 'Delete points…', show=False)]
-    MORE = ('label_row', 'delete_points')
+    MORE = ('compare_row', 'label_row', 'delete_points')
 
     def __init__(self, *, network=None, repos=None):
         super().__init__()
@@ -276,6 +277,27 @@ class HistoryPage(Page):
         self.app.push_screen(ChangesPage(
             lambda: command.diff_plan(cfg, row.repo, before.date, row.date, suite=row.suite),
             f'{row.suite}: {day_time(before.date)} → {day_time(row.date)}'))
+
+    def action_compare_row(self) -> None:
+        """What changed between the row's point and another kept one of its suite."""
+        self.start_flow(self._compare_row)
+
+    async def _compare_row(self) -> None:
+        from mmw.tui.changes import ChangesPage, pick_other
+        row = self._picked('compare')
+        if row is None:
+            return
+        others = [r for r in self._shown[0] if r.repo == row.repo and r.suite == row.suite and r.held
+                  and not r.scoped and r.point != row.point]
+        other = await pick_other(self, row.suite, [(r.date, r.label, r) for r in others])
+        if other is None:
+            return
+        older, newer = sorted((row, other), key=lambda r: (r.date, r.point))
+        cfg = self.app.cfg
+        from mmw.site.versionref import day_time
+        self.app.push_screen(ChangesPage(
+            lambda: command.diff_plan(cfg, row.repo, older.date, newer.date, suite=row.suite),
+            f'{row.suite}: {day_time(older.date)} → {day_time(newer.date)}'))
 
     @on(Button.Pressed, '#btn-history-delete')
     def _delete_pressed(self) -> None:

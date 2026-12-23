@@ -1,7 +1,7 @@
 """Read-only point selection shared by transfer preview and bundle writing."""
 from dataclasses import dataclass
 
-from mmw.core.repository_points import files_for_settings, slice_ident, wire_draft
+from mmw.core.repository_points import distinct_states, files_for_settings, slice_ident, wire_draft
 from mmw.core.snapshots import RecordingSink
 
 
@@ -214,19 +214,15 @@ def retained_track_points(pool, network, track, current, settings):
         for point in pool.repository_points(repo, stubs=True):
             if point.track == track:
                 points.setdefault(point.id, point)
-    selected, seen = [], set()
+    selected, idents = [], {}
     for point in points.values():
-        if not point.held:
-            selected.append(point)
+        files = files_for_settings(pool, point.id, settings) if point.held else {}
+        if point.held and not files:
             continue
-        files = files_for_settings(pool, point.id, settings)
-        if not files:
-            continue
-        identity = slice_ident(pool, point.id, files, settings)
-        if identity not in seen:
-            seen.add(identity)
-            selected.append(point)
-    return selected
+        selected.append(point)
+        idents[point.id] = slice_ident(pool, point.id, files, settings) if point.held else None
+    dated = bool(selected and pool.track_of_point(selected[0].id).name)
+    return distinct_states(selected, lambda p: idents[p.id], dated=dated)
 
 
 def point_date(pool, point, settings):
@@ -261,36 +257,38 @@ def sent_changes(pool, network, track, point, known, settings, since):
         return None
 
 
+def recorded_settings(pool, network):
+    """Every selection `network` is known to have had: as last recorded, then
+    as each kept bundle's manifest says it was sent."""
+    import json
+    from mmw.core import disk_io
+    from mmw.core.publisher.manifest import ledger_dir, MANIFEST_SUFFIX
+    yield pool.settings_at(network, '99999999T999999Z')
+    for bundle in pool.bundles(network):
+        path = ledger_dir(pool.pool_dir.parent, network) / f'{bundle.to_stamp}{MANIFEST_SUFFIX}'
+        try:
+            with disk_io.ops.open_file(path, 'r', encoding='utf-8') as fh:
+                header = json.loads(fh.readline())
+                if isinstance(header, dict):
+                    yield header.get('settings')
+        except (OSError, ValueError):
+            continue
+
+
 def transferred_slice(pool, network, point, settings):
     """Recover the selected slice named by the last-transfer convenience record.
 
     Its digest must match: stale settings or a missing ledger can only make
     us carry more, never omit data on the strength of an assumed selection.
     """
-    import json
-    from mmw.core import disk_io
-    from mmw.core.publisher.manifest import ledger_dir, MANIFEST_SUFFIX
     from mmw.site.tracks import content_ident
     expected = pool.sent_slice(network, point)
     if expected is None:
         return None
 
-    def choices():
-        yield settings
-        yield pool.settings_at(network, '99999999T999999Z')
-        for bundle in pool.bundles(network):
-            path = ledger_dir(pool.pool_dir.parent, network) / f'{bundle.to_stamp}{MANIFEST_SUFFIX}'
-            try:
-                with disk_io.ops.open_file(path, 'r', encoding='utf-8') as fh:
-                    header = json.loads(fh.readline())
-                    if isinstance(header, dict):
-                        yield header.get('settings')
-            except (OSError, ValueError):
-                continue
-
     # A layer edit gives the point a newer view: what was sent may be an older one.
     moments = [None, *sorted({v[3] for v in pool.layer_views(network, point)}, reverse=True)]
-    for candidate in choices():
+    for candidate in (settings, *recorded_settings(pool, network)):
         if not isinstance(candidate, str) or not candidate:
             continue
         for when in moments:

@@ -236,7 +236,11 @@ def test_a_gallery_failure_keeps_desktop_and_server_units(monkeypatch):
     monkeypatch.setattr(prov, "_client", _failing_client)
     r = get_provider("vscode").resolve(_vs(platforms=["linux-x64"], qualities=["stable"]))
     assert r.errors
-    assert {u.dims["kind"] for u in r.mirrors} == {"desktop", "server"}
+    assert {u.dims["kind"] for u in r.mirrors} >= {"desktop", "server"}
+    for u in r.mirrors:                       # the extensions' units fail, so half a sync isn't taken for a whole one
+        if u.dims["kind"] == "extensions":
+            with pytest.raises(RuntimeError, match="extensions not resolved"):
+                get_provider("vscode").fetch_all(u, None)
 
 
 # ── Important 7: known-malicious extensions are never mirrored ───────────────

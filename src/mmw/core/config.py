@@ -237,7 +237,10 @@ class MirrorConfig(_StrictModel):
         for key in _LEGACY_DIM_FIELDS:
             if key in data:
                 value = data.pop(key)
-                if value is not None:
+                # `legacy_dict` writes "" for an arch a unit doesn't have (a
+                # folder repository): no dimension, so it is the unit that was
+                # recorded. An apt unit's "" is its own (see below).
+                if value is not None and (value != "" or data.get("provider") in _APT_PROVIDERS):
                     dims[key] = value
         for key in _OPTION_DEFAULTS:
             if key in data:

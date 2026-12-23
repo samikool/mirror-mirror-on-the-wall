@@ -37,7 +37,7 @@ def days(db, store, repo: str) -> dict[str, list[int]]:
     from mmw.site.timeline import is_complete
     per_track = []
     for t in db.tracks(repo):
-        pts = [p for p in db.points(t.id) if p.held and not is_complete(db, store, p.id)]
+        pts = [p for p in db.points(t.id, waiting=False) if p.held and not is_complete(db, store, p.id)]
         if pts:
             per_track.append(sorted(pts, key=lambda p: (p.date, p.stamp)))
     out = {}

@@ -14,7 +14,9 @@ from types import SimpleNamespace
 from mmw.core import disk_io
 from mmw.core.snapshots import repo_digests
 from mmw.core.apt_index import release_body
-from mmw.site.tracks import _fields, placeholder_blob, release_date, release_ident, split_tracks
+from mmw.site.tracks import (
+    _fields, placeholder_blob, release_date, release_ident, split_tracks, untied_sources,
+)
 
 
 @dataclass
@@ -96,9 +98,20 @@ def import_rows(db, store, repo: str, label: str, bases: list[str], rows: dict[s
     for pid in here:                     # its files had landed: marked only now the import is in
         db.set_complete(pid, True)
     lines = follow_up(db, store, repo)
+    _rejoined(db, repo, zip(drafts, out))
     if said is not None:
         said.extend(lines)
     return out
+
+
+def _rejoined(db, repo: str, outcomes) -> None:
+    """An outcome of a part that waited and has just joined its point names
+    that point: `(draft, outcome)` pairs."""
+    tracks = {t.name: t.id for t in db.tracks(repo)}
+    for d, o in outcomes:
+        if o.point is not None and db.point(o.point) is None:
+            into = db.point_by_ident(tracks[d.track], d.ident)
+            o.point, o.status, o.missing = (into.id if into else None), "widened", 0
 
 
 def _read_blob(store, cs: str) -> bytes:
@@ -189,7 +202,7 @@ def upgrade_placeholders(db, store, repo: str, said: list[str] | None = None) ->
                 ident, date, fields, _ = _release_of(store, blob, p.date)
                 db.ensure_track(repo, t.name, fields, commit=False)
                 clashes: list[str] = []
-                db.reident_point(p.id, ident, date=date, clashes=clashes)
+                db.reident_point(p.id, ident, date=date, clashes=clashes, available=store.has)
                 n += 1
                 if said is not None:
                     said.extend(f"{_point_said(db, repo, t, date)}: {path} differs between its placeholder and "
@@ -203,6 +216,7 @@ def follow_up(db, store, repo: str) -> list[str]:
     warning line, never a failed import (it runs again with the next one)."""
     lines: list[str] = []
     for step in (lambda: upgrade_placeholders(db, store, repo, lines),
+                 lambda: [db.join_waiting(t.id, store.has) for t in db.tracks(repo)],
                  lambda: lines.extend(check_pending_releases(db, store, repo))):
         try:
             step()
@@ -248,12 +262,74 @@ def check_pending_releases(db, store, repo: str) -> list[str]:
     return lines
 
 
+def _with_sources(store, points) -> list:
+    """Points an older mmw split: a Debian suite's source files, sent with the
+    files no Release names, join the suite's point (`untied_sources`)."""
+    points = list(points)
+    donors: dict[str, set[str]] = {}
+    for d, *_ in points:
+        if not d.track and any(p.endswith(".dsc") for p in d.files):
+            for path, cs in d.files.items():
+                donors.setdefault(path, set()).add(cs)
+    if not donors:
+        return points
+    out = []
+    for d, *rest in points:
+        found = untied_sources(d.files, d.track, _reader(store, d.files), donors) if d.track else {}
+        out.append((replace(d, files={**d.files, **{p: cs for p, (cs, _i) in found.items()}}) if found else d, *rest))
+    return out
+
+
+SOURCES_TIED = "sources-tied"
+
+
+def tie_sources(db, roots) -> None:
+    """Once: the source files of Debian suites recorded by an older mmw join
+    their suites' points, so serving an earlier day serves its sources too.
+    What is served now is placed again where it lacked some."""
+    if db.get_meta(SOURCES_TIED):
+        return
+    from mmw.site.ops import _served_points
+    from mmw.site.switch import switch_in
+    for st in db.repo_states():
+        root = roots.of(st)
+        try:
+            roots.check_mounted(root)
+        except (OSError, ValueError):
+            return                              # its store isn't here: the next run finds it
+        store = roots.store(root)
+        donors: dict[str, set[str]] = {}
+        tracks = db.tracks(st.repo)
+        for p in (p for t in tracks if not t.name for p in db.points(t.id)):
+            files = db.point_files(p.id)
+            if any(path.endswith(".dsc") for path in files):
+                for path, cs in files.items():
+                    if store.has(cs):
+                        donors.setdefault(path, set()).add(cs)
+        if not donors:
+            continue
+        for t in tracks:
+            for p in db.points(t.id) if t.name else ():
+                files = db.point_files(p.id)
+                found = untied_sources(files, t.name, _reader(store, files), donors)
+                if found:
+                    db.add_files(p.id, {path: cs for path, (cs, _i) in found.items()})
+        served = _served_points(db, st.repo)
+        if served:
+            vid, _said = ensure_state(db, store, st.repo, served)
+            if vid != st.serving.id:
+                switch_in(db, roots, st.repo, vid, held=st.held)
+            db.drop_unused_states(st.repo)
+    db.set_meta(SOURCES_TIED, "1")
+
+
 def import_points(db, store, repo: str, label: str, bases: list[str], points, sizes: dict[str, int],
                   arrived: set[str], said: list[str] | None = None) -> list[TrackOutcome]:
     """Points that arrive already split (a far side's export, format 3):
     each checked — a Release point must carry the Release its ident names,
     else it alone is refused — then added to its track. Never retires a
     suite. `points`: [(PointDraft, stamp, snap_label)]."""
+    points = _with_sources(store, points)
     out: list[TrackOutcome] = []
     here: list[int] = []                 # complete in the store itself, not only by what arrived
     unchecked: list[str] = []            # points whose Release can't be checked until its InRelease is here
@@ -291,6 +367,7 @@ def import_points(db, store, repo: str, label: str, bases: list[str], points, si
     for key in unchecked:
         db.set_meta(key, "1")
     lines = follow_up(db, store, repo)
+    _rejoined(db, repo, zip((d for d, *_ in points), out))
     if said is not None:
         said.extend(lines)
     return out
@@ -354,10 +431,10 @@ def choose(db, store, repo: str, *, lag: str | None = None,
         behind = lag_of(site, t)
         if behind is None or t.pinned is not None:
             # Newest first: the first complete one is it — no need to look further.
-            pick = next((p for p in db.points(t.id) if not is_complete(db, store, p.id, cached=False)), None)
+            pick = next((p for p in db.points(t.id, waiting=False) if not is_complete(db, store, p.id, cached=False)), None)
         else:
             cutoff = _cutoff(behind, now or _now())
-            complete = [p for p in db.points(t.id) if not is_complete(db, store, p.id, cached=False)]
+            complete = [p for p in db.points(t.id, waiting=False) if not is_complete(db, store, p.id, cached=False)]
             pick = next((p for p in complete if p.date <= cutoff), None)
             if pick is None and complete:
                 if served is None:

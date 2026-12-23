@@ -29,7 +29,9 @@ from mmw.site.reader import SourceError, open_source
 from mmw.site.store import ChecksumMismatch, Store
 from mmw.site.roots import Roots
 from mmw.site.switch import resume_switches, switch_in
-from mmw.site.timeline import choose, ensure_state, import_points, import_rows, lag_of, migrate, site_lag
+from mmw.site.timeline import (
+    choose, ensure_state, import_points, import_rows, lag_of, migrate, site_lag, tie_sources,
+)
 from mmw.site.tracks import PointDraft, content_ident
 
 
@@ -178,6 +180,7 @@ class RootApply:
                 self.store.sweep_tmp()
                 migrate(self.db, self.roots)
                 resume_switches(self.db, self.roots)
+                tie_sources(self.db, self.roots)
         except BaseException:
             if getattr(self, "db", None) is not None:
                 self.db.close()
@@ -512,8 +515,10 @@ class RootApply:
                            f"on {header.network}'s far side: mmw site bundle --to {self.settings.network} "
                            f"--repo '{label}' --all" if self.points_bundle else
                            f"mmw bundle -n {header.network} --repo '{label}' --full")
-                    result.lines.append(f"  {label}  {what} stored, incomplete: {o.missing} file(s) missing — "
-                                        f"bring them: {fix}")
+                    part = db.point(o.point).waiting
+                    result.lines.append(
+                        f"  {label}  {what} stored, incomplete: {o.missing} file(s) missing — "
+                        + ("waiting beside the complete one of that day; " if part else "") + f"bring them: {fix}")
                 elif o.status == "kept":
                     result.lines.append(f"  {label}  {what}: kept this mirror's copy of {o.note} — "
                                         "mmw site verify --points shows which matches its Release")

@@ -119,7 +119,10 @@ applied 20261031T101500Z
 - A point whose files aren't all here (the root missed an earlier bundle)
   is stored as **incomplete** and said, with the connected-side command that
   brings the rest; each suite keeps serving its newest complete point, and
-  the rest of the bundle applies. A later bundle completes it.
+  the rest of the bundle applies. A later bundle completes it. When the day
+  is already here and complete, say from another network's bundle, it goes on
+  being served: the part with files missing waits beside it, listed as a
+  second, incomplete point of that day, and joins it once its files are here.
 - An older bundle, or one already applied, never moves what a repository
   serves: its points join the timeline, and `mmw site serve` can use them.
 - A bundle made with history (`mmw bundle --history`, or the network's

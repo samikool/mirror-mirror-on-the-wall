@@ -350,14 +350,14 @@ class _TargetClosure:
 def collect_release(keep: KeepSet, target: Target, matcher: TagMatcher, files: list[DistFile],
                     how: str, sdists: bool) -> None:
     """The files a kept release contributes on `target` — the one rule both
-    flows use. `how`: "wheel", "sdist" (installed from source) or "yanked"
-    (an exact pin to a yanked release)."""
+    flows use. `how`: "wheel", "sdist" (installed from source), or "yanked" /
+    "yanked-sdist" (an exact pin to a yanked release)."""
     for f in files:
-        if (f.yanked and how != "yanked") or not requires_python_ok(f.requires_python, target):
+        if (f.yanked and not how.startswith("yanked")) or not requires_python_ok(f.requires_python, target):
             continue
         if f.kind == "wheel" and matcher.keeps(f.wheel_tags):
             keep.add(UNIVERSAL if is_universal(f.wheel_tags) else target.key, f)
-        elif f.kind == "sdist" and (sdists or how == "sdist"):
+        elif f.kind == "sdist" and (sdists or how.endswith("sdist")):
             keep.add(UNIVERSAL, f)
 
 

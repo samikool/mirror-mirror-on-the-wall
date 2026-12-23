@@ -138,6 +138,8 @@ def dry_run_network(
         from mmw.providers import preview_all
         preview_all(network, cfg, pool, mirror_dir, result)
     from mmw.core.points import network_signature_notes
+    from mmw.core.resolve import unsynced
+    result.warnings += unsynced(network, cfg, mirror_dir)
     result.warnings += network_signature_notes(network, cfg, mirror_dir)
 
     return result

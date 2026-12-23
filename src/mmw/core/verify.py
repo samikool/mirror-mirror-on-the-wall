@@ -29,7 +29,7 @@ from time import perf_counter
 from mmw.core import disk_io
 from mmw.core.config import MirrorConfig
 from mmw.core.format import fmt_timings
-from mmw.core.pool import Pool
+from mmw.core.pool import KIND_PKG, Pool
 
 _STAT_REPORT_EVERY = 5000
 
@@ -81,21 +81,31 @@ class VerifyResult:
         )
 
 
+NEVER = "nothing recorded to ship: no sync of {} has completed yet — run mmw sync, and fix what it says failed"
+
+
 def verify_publish_unit(mirror, network, mirror_dir, pool, **options):
     """Check the retained view being published, independent of live sync refs."""
     from mmw.core.repos import repository_key
     from mmw.core.transfer_ranges import repository_targets
-    from mmw.core.repository_points import selected_point_files
+    from mmw.core.repository_points import provider_scoped, provider_view, selected_point_files
     repo = repository_key(mirror)
     ids = repository_targets(pool, repo)
     if not ids:
-        return verify_mirror(mirror, mirror_dir, pool, **options)
+        result = verify_mirror(mirror, mirror_dir, pool, **options)
+        if result.complete and pool.failed_units(repo):          # its other parts failed: no point yet
+            from mmw.providers import get_provider
+            result.error = NEVER.format(get_provider(repo).label if provider_scoped(repo)
+                                        else mirror.suite or mirror.name)
+        return result
     # What the network serves of it: a layer's view too.
     files = {p: cs for pid in ids for p, cs in selected_point_files(pool, pid, [mirror], network).items()}
     result = VerifyResult(mirror.name, mirror.provider, total=len(files))
     if not files:
-        result.error = (f"nothing recorded to ship: no sync of {mirror.suite or mirror.name} has completed yet — "
-                        "run mmw sync, and fix what it says failed")
+        view = provider_view(pool, repo, ids, units=[mirror], network=network) if provider_scoped(repo) else None
+        if view is not None and view.units:
+            return result                    # synced, and nothing public in it: only pure wheels, say
+        result.error = NEVER.format(mirror.suite or mirror.name)
         return result
     known = pool.blob_info(files.values())
     missing = [(p, cs) for p, cs in files.items() if cs not in known]
@@ -159,6 +169,8 @@ def _check_refs(pool: Pool, mirror_name: str, result: VerifyResult) -> None:
     binary packages.
     """
     missing = pool.missing_for(mirror_name)
+    if not result.total:                     # a provider with no witness of its own (PyPI)
+        result.total = len(pool.mirror_files([mirror_name], kinds=(KIND_PKG,))) + len(missing)
     result.missing_refs_count = len(missing)
     result.missing_refs = missing[:20]
 

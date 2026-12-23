@@ -558,7 +558,7 @@ def record_network_points(network: NetworkConfig, cfg: Config, mirror_dir: Path,
                 continue
             if repo != net_repo and pool.repository_points(repo, stubs=True):
                 continue                  # no current point: its recording stands, its points are read
-            if after_sync and repo != net_repo and any(u.source == repo for u in selected):
+            if after_sync and repo != net_repo and any(repository_key(u) == repo for u in selected):
                 continue                  # this track has never completed a sync
             # The network's own track, and a repository no sync ever recorded
             # (its refs are all there is): what the walk laid out.
@@ -596,6 +596,56 @@ def record_network_points(network: NetworkConfig, cfg: Config, mirror_dir: Path,
     return report
 
 
+def _some(names: list[str], limit: int = 3) -> str:
+    return ", ".join(names[:limit]) + (f" and {len(names) - limit} more" if len(names) > limit else "")
+
+
+def _behind(pool, repo, units) -> list[str]:
+    """The configured units of `repo` whose last sync failed."""
+    from mmw.core.repository_points import coordinates
+    failed = pool.failed_units(repo)
+    return sorted(u.name for u in units
+                  if json.dumps(coordinates(u), sort_keys=True, separators=(",", ":")) in failed) if failed else []
+
+
+UNREAD = "unread-units"      # pool meta: units whose last sync couldn't read what upstream has
+
+
+def _note_unread(pool, attempted, outcomes) -> None:
+    """Which units' last sync failed before its files: a retry of missing
+    files doesn't bring those up to date (`cured_by_retry`)."""
+    if outcomes is None:
+        return
+    summaries = {o.mirror: o for o in outcomes}
+    unread = set(json.loads(pool.get_meta(UNREAD) or "[]"))
+    before = set(unread)
+    for u in attempted:
+        s = summaries.get(u.name)
+        (unread.add if s is None or not getattr(s, "metadata_ok", True) else unread.discard)(u.name)
+    if unread != before:
+        pool.set_meta(UNREAD, json.dumps(sorted(unread)))
+
+
+def cured_by_retry(mirror_dir: Path, mirrors, outcomes) -> list:
+    """The outcomes of a retry of missing files that completed a unit: its
+    last sync failed only for the files the retry has now fetched. Recording
+    these (`record_points_after_sync`) is what lets publish and bundle ship
+    them. [] when the retry completed nothing."""
+    from mmw.core.repos import repository_key
+    from mmw.core.repository_points import coordinates
+    by_name = {m.name: m for m in mirrors}
+    done = []
+    with Pool(mirror_dir, read_only=True) as pool:
+        unread = set(json.loads(pool.get_meta(UNREAD) or "[]"))
+        for o in outcomes:
+            m = by_name.get(o.mirror)
+            if m is None or not o.ok or not o.total or o.mirror in unread:
+                continue
+            if json.dumps(coordinates(m), sort_keys=True, separators=(",", ":")) in pool.failed_units(repository_key(m)):
+                done.append(o)
+    return done
+
+
 def record_points_after_sync(cfg: Config, mirror_dir: Path, synced_sources: set[str],
                              say=print, *, outcomes=None, attempted=None, failed=None) -> list[PointsReport]:
     """Record the points of every network that selects a source that just
@@ -624,7 +674,23 @@ def record_points_after_sync(cfg: Config, mirror_dir: Path, synced_sources: set[
             requested_all = [u for u in (attempted or units)
                              if outcomes is not None and (attempted is not None or any(o.mirror == u.name for o in outcomes))]
             pool.record_unit_outcomes((repository_key(u), coordinates(u), u.name in successes) for u in requested_all)
+            _note_unread(pool, requested_all, outcomes)
             for repo, mine in by_repo_units.items():
+                if successes is not None and provider_scoped(repo):
+                    # One point holds every unit: with one behind, it would mix
+                    # two days (an app without the library it needs).
+                    behind = _behind(pool, repo, mine)
+                    if behind:
+                        from mmw.core.repos import repository_label
+                        from mmw.core.repository_points import current_repository_points
+                        from mmw.site.versionref import day
+                        now = [p for p in pool.points_of(current_repository_points(pool, repo)).values() if p.held]
+                        label = repository_label(repo, cfg)
+                        say(f"  ⚠ {label}: no point recorded — {_some(behind)} didn't sync whole; publish and bundle "
+                            + (f"stay at {day(max(p.date for p in now))}" if now else "have nothing of it yet")
+                            + " until every part does (mmw sync, or mmw retry-failed)")
+                        failed.append(label)
+                        continue
                 try:
                     view, mine = accumulated_refs(pool, repo, mine, successes)
                 except Exception as e:  # noqa: BLE001 — report history failure without failing the sync
@@ -634,8 +700,6 @@ def record_points_after_sync(cfg: Config, mirror_dir: Path, synced_sources: set[
                 if not mine:
                     continue
                 complete = None
-                # A content track has no suites to complete: a failed unit
-                # keeps its last recorded files (accumulated_refs).
                 if successes is not None and not provider_scoped(repo):
                     requested = [u for u in (attempted or units) if repository_key(u) == repo
                                  and (attempted is not None or any(o.mirror == u.name for o in outcomes))]

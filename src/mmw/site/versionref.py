@@ -137,6 +137,8 @@ def resolve_point(points, text: str, today: date | None = None):
     a date or stamp (of the Release, else of the bundle it came in), or six
     or more hex characters of its digest."""
     text = text.strip()
+    # A part waiting beside a point for its files is named by its digest alone.
+    everything, points = points, [p for p in points if not getattr(p, "waiting", False)] or points
     if _NUMBER.fullmatch(text) and text.lower().startswith("v"):
         raise ValueError(f"versions are named by date now — e.g. 2026-11-03, or a label; kept: "
                          f"{_points_kept(points)}")
@@ -152,7 +154,7 @@ def resolve_point(points, text: str, today: date | None = None):
             if not found and assumed:
                 hint = _other_years([VersionInfo(0, "", 0, "", "", p.date, None) for p in points], prefix)
         elif _HEX.fullmatch(text):
-            found = [p for p in points if p.ident.split(":", 1)[-1].lower().startswith(text.lower())]
+            found = [p for p in everything if p.ident.split(":", 1)[-1].lower().startswith(text.lower())]
     if len(found) == 1:
         return found[0]
     if not found:
@@ -169,7 +171,8 @@ def as_of_points(points, when: str, today: date | None = None):
         raise ValueError(f"{when!r} isn't a date or stamp")
     prefix = dated[0]
     within = [p for p in points if p.date.upper()[:len(prefix)] <= prefix]
-    return max(within, key=lambda p: (p.date, p.stamp, p.ident), default=None)
+    # Two of one moment: the one that arrived later, as what is served by itself is chosen.
+    return max(within, key=lambda p: (p.date, p.stamp, getattr(p, "id", 0)), default=None)
 
 
 def is_when(text: str, today: date | None = None) -> bool:

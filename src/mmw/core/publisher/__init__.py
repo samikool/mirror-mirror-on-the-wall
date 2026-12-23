@@ -131,6 +131,8 @@ def publish_network(
                          mirror_start_callback=mirror_start_callback,
                          **({'repository_files': projection, 'point_views': views} if projection else {}))
             from mmw.core.points import signature_notes
+            from mmw.core.resolve import unsynced
+            result.warnings += unsynced(network, cfg, mirror_dir)
             result.warnings += [n.text for n in signature_notes(pool, cfg, selected_ids)]
             if not (stop_event and stop_event.is_set()):
                 _render_derived(network.root, progress, stop_event)

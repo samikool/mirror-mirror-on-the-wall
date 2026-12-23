@@ -18,7 +18,8 @@ SENT = "sent"
 ONE_MODEL = "one-model"
 OLD_TABLES = "old-tables"
 # The one history upgrade chain, in order; each step marked in `history_upgrades`.
-CHAIN = ("manual-snapshots", UPGRADE, SENT, ONE_MODEL, OLD_TABLES)
+SOURCES = "debian-sources"
+CHAIN = ("manual-snapshots", UPGRADE, SENT, ONE_MODEL, OLD_TABLES, SOURCES)
 # What the network walk kept before history belonged to repositories: its
 # per-network cache of a repository's points, and the live layer overlay.
 # Read by the steps before (`_one_model`), dropped after.
@@ -43,6 +44,7 @@ def upgrade(pool) -> list[str]:
         _migrate_sent(pool)
         notes += _one_model(pool)
         _drop_old_tables(pool)
+        _tie_sources(pool)
     return notes
 
 
@@ -71,6 +73,85 @@ def _migrate_sent(pool) -> None:
     for network in sorted(pool.network_names()):
         migrate_sent(pool, network)
     _mark(pool, SENT)
+
+
+def _tie_sources(pool) -> None:
+    """Once: a Debian suite's source files join its points. mmw up to 1.5.14
+    recorded them with the files no Release names, dated by the sync, so
+    going back a day lost them. What a far side was sent of such a point is
+    noted as its new self, or the next bundle would carry the sources again."""
+    if SOURCES in done(pool):
+        return
+    with pool._read() as c:
+        repos = [r[0] for r in c.execute(
+            "SELECT DISTINCT t.repo FROM snapshot_paths sp JOIN point_files f ON f.path = sp.id "
+            "JOIN points p ON p.id = f.point JOIN tracks t ON t.id = p.track "
+            "WHERE sp.path LIKE '%.dsc' AND t.name = '' AND p.held = 1")]
+    for repo in repos:
+        _tie_repository(pool, repo)
+    _mark(pool, SOURCES)
+
+
+def _tie_repository(pool, repo: str) -> None:
+    import sqlite3
+
+    from mmw.core.points import _reader
+    from mmw.core.repository_points import _point_memberships, files_for_settings, slice_ident, state_identity
+    from mmw.core.transfer_ranges import recorded_settings
+    from mmw.site.tracks import content_ident, untied_sources
+    points = [(p, pool.track_of_point(p.id).name) for p in pool.repository_points(repo)]
+    donors: dict[str, set[str]] = {}
+    how: dict[str, tuple[str, int]] = {}
+    for p, name in points:
+        if not name:
+            for _dims, rows in _point_memberships(pool, p.id):
+                for path, (cs, kind, hashed) in rows.items():
+                    donors.setdefault(path, set()).add(cs)
+                    how[path] = (kind, int(hashed))
+    selections = {n: {s for s in recorded_settings(pool, n) if s} for n in pool.network_names()}
+    for p, name in points:
+        if not name:
+            continue
+        files = pool.point_files(p.id)
+        found = untied_sources(files, name, _reader(pool, files), donors)
+        if not found:
+            continue
+        was = [(n, s, slice_ident(pool, p.id, f, s)) for n, every in selections.items() for s in every
+               if (f := files_for_settings(pool, p.id, s))]
+        with pool._lock:
+            c = pool._conn
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                for path, (cs, index) in found.items():
+                    ids = (p.id, path, cs)
+                    c.execute("INSERT OR IGNORE INTO point_files SELECT ?, sp.id, b.id FROM snapshot_paths sp, "
+                              "snapshot_blobs b WHERE sp.path = ? AND b.checksum = ?", ids)
+                    c.execute("INSERT OR IGNORE INTO point_unit_files SELECT u.point, u.unit, sp.id, b.id, ?, ? "
+                              "FROM point_unit_files u, snapshot_paths sp, snapshot_blobs b WHERE u.point = ? "
+                              "AND u.path = (SELECT id FROM snapshot_paths WHERE path = ?) AND sp.path = ? "
+                              "AND b.checksum = ?", (*how[path], p.id, index, path, cs))
+                c.commit()
+            except BaseException:
+                c.rollback()
+                raise
+        rows = _point_memberships(pool, p.id)
+        with pool._lock:
+            try:
+                pool._conn.execute("UPDATE points SET ident = ?, files = ? WHERE id = ?",
+                                   ("state:" + state_identity(repo, rows), content_ident(pool.point_files(p.id)), p.id))
+                pool._conn.commit()
+            except sqlite3.IntegrityError:       # that very state is recorded already: this one stays named as it was
+                pool._conn.rollback()
+        for n, settings, before in was:
+            mine = files_for_settings(pool, p.id, settings)
+            now = slice_ident(pool, p.id, mine, settings)
+            brought = {cs for path, (cs, _i) in found.items() if path in mine}
+            if pool.network_slice(n, p.id) == before:
+                pool.set_network_slice(n, p.id, now)
+            if pool.sent_slice(n, p.id) == before and pool.sent_checksums(n, brought) == brought:
+                with pool._lock:
+                    pool._conn.execute("UPDATE sent_slices SET files = ? WHERE network = ? AND point = ?", (now, n, p.id))
+                    pool._conn.commit()
 
 
 def _drop_old_tables(pool) -> None:

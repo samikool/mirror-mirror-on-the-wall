@@ -83,6 +83,11 @@ from today: publishing or transferring a point lays out what its own day's
 window held, the same tree every time. The pool keeps a file while a kept
 point holds it (history is kept in full unless `keep_points` says otherwise).
 
+A sync is recorded as a point only when every part of the source synced: a
+wheel that couldn't be fetched may be what another one needs. Until then sync
+says so and exits 1, and publish and bundle stay on the last complete point.
+Sync again, or `mmw retry-failed` for the missing files alone.
+
 ## The far side
 
 Publishing writes `pypi.org/…` (generated PEP 503/691 pages and

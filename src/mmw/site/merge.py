@@ -229,7 +229,7 @@ def _carry_marks(db, old, new, old_base: str, new_base: str, *, joined: bool) ->
         db.set_meta(f"{UNCHECKED}{new.track}:{new.ident}", unchecked, commit=False)
 
 
-def _carry_history(db, result, o, n):
+def _carry_history(db, result, o, n, store):
     """Copy points, marks, pins and retirement in the caller's transaction."""
     from mmw.core.repos import rebase_files
     from mmw.site.tracks import PointDraft
@@ -246,7 +246,13 @@ def _carry_history(db, result, o, n):
             files = rebase_files(db.point_files(point.id), old_base, new_base)
             sizes = db.blob_sizes(files.values())
             draft = PointDraft(p.tracks[t.name], point.ident, point.date, {}, files)
-            pid, status = db.import_point(tid, draft, sizes, point.stamp, point.snap_label, commit=False)
+            there = db.point_by_ident(tid, point.ident)
+            if there is not None and there.held and not point.held:
+                mapped[point.id] = there.id           # deleted there, kept here: its file list is no news
+                result.same += 1
+                continue
+            pid, status = db.import_point(tid, draft, sizes, point.stamp, point.snap_label, commit=False,
+                                          available=store.has)
             mapped[point.id] = pid
             if status.startswith("kept:"):
                 raise ValueError(f"{status.split(':', 1)[1]} differs between {o.label} and {n.label} inside one "
@@ -304,7 +310,7 @@ def merge_site_repositories(home: Path, older: str, newer: str, *, dry_run: bool
             if n is None or _plan(db, p.older, p.newer) != p:
                 raise ValueError("the repositories changed while the merge was being planned — run the merge again")
             try:
-                _carry_history(db, result, o, n)
+                _carry_history(db, result, o, n, roots.store(roots.of(n)))
                 pending = {"plan": asdict(p), "old_label": o.label, "moved": result.moved, "same": result.same}
                 db.set_meta(PENDING, json.dumps(pending))  # commit the points, pins and record together
             except BaseException:
@@ -318,7 +324,7 @@ def merge_site_repositories(home: Path, older: str, newer: str, *, dry_run: bool
             fresh = _plan(db, p.older, p.newer).tracks
             again = SiteMergeResult(replace(p, tracks={**fresh, **p.tracks}))
             try:
-                _carry_history(db, again, o, n)
+                _carry_history(db, again, o, n, roots.store(roots.of(n)))
                 pending["moved"] += again.moved
                 db.set_meta(PENDING, json.dumps(pending))
             except BaseException:

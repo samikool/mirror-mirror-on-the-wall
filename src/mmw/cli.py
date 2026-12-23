@@ -354,10 +354,11 @@ def cmd_retry_failed(
     network: str = typer.Option(None, "--network", "-n", help="Limit recovery to this network"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Count missing files without downloading"),
 ):
-    """Retry missing VS Code files from saved metadata, without a full sync.
+    """Fetch the PyPI and VS Code files the last sync couldn't, without a full sync.
 
-    Runs headless. Uses the existing snapshot and HTTP retry/backoff policy;
-    does not refresh the marketplace or update metadata.
+    Runs headless. Reads neither the index nor the marketplace again: it goes by
+    what the last sync wanted. Once nothing is missing, the result is recorded, so
+    publish and bundle ship it.
     """
     from mmw.commands.retry_failed import run
     raise typer.Exit(run(_cfg_dir(), network=network, dry_run=dry_run))

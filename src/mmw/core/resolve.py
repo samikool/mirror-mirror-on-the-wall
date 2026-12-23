@@ -181,5 +181,42 @@ def network_mirrors(network, cfg, mirror_dir, *, include_unpublishable: bool = F
     return [m for m in available if get_provider(m.provider).publishes]
 
 
+def unsynced(network, cfg, mirror_dir, *, repos=None) -> list[str]:
+    """What the network selects that no sync has brought yet, one line each:
+    `network_mirrors` can't list it, so a publish or a bundle leaves it out.
+    `repos`: only these repositories. A dimension the source leaves open is
+    upstream's to fill, so nothing in it can be missed."""
+    from mmw.core.config import normalize_url
+    from mmw.core.repos import repository_label
+    from mmw.providers import get_provider
+    pooled = pooled_mirrors(cfg, mirror_dir)
+    if not pooled:
+        return []                       # nothing at all: the completeness check says so
+    lines = []
+    for source in cfg.sources:
+        provider = get_provider(source.provider)
+        scoped = provider.repository_scope == "provider"
+        repo = source.provider if scoped else source.identity
+        picks = [sel for sel in network.select if normalize_url(sel.source) == source.identity]
+        if (not picks if network.select else not provider.publishes) or (repos is not None and repo not in repos):
+            continue
+        here = [u for u in pooled if u.source == source.identity]
+        label = repository_label(repo, cfg)
+        if not here:
+            lines.append(f"{label}: no sync has brought any of it yet — left out; run mmw sync")
+            continue
+        if not scoped and provider.needs_resolving(source):       # expands to nothing: its suites are all that is said
+            have = {u.suite for u in here}
+            missing = [s for s in getattr(source, "suites", []) if s not in have
+                       and (not picks or any(s in (sel.dims.get("suites") or [s]) for sel in picks))]
+        else:
+            have = {u.name for u in here}
+            missing = [u.name for u in provider.expand(source) if u.name not in have
+                       and (not picks or any(sel.matches(u) for sel in picks))]
+        if missing:
+            lines.append(f"{label}: {_preview(missing)} not synced yet — left out; run mmw sync")
+    return lines
+
+
 def network_mirror_names(network, cfg, mirror_dir) -> list[str]:
     return [m.name for m in network_mirrors(network, cfg, mirror_dir)]

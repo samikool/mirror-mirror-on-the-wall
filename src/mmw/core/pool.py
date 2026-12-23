@@ -427,7 +427,7 @@ CREATE TABLE IF NOT EXISTS pool_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)
 """
 
 _CHUNK = 900
-_NETWORK_META = ("walk-fingerprint:", "walk-warnings:")     # pool_meta keys, one per network: `{prefix}{name}`
+_NETWORK_META = ("walk-fingerprint:", "walk-warnings:", "slices-arrived:")     # pool_meta keys, one per network: `{prefix}{name}`
 
 
 def _forget_network_meta(conn, *networks: str) -> None:
@@ -1628,8 +1628,12 @@ class Pool:
         return row is not None
 
     def blob_info(self, checksums) -> dict[str, tuple[Path, int]]:
-        """checksum → (where the pooled blob is, its size), for those in the pool."""
+        """checksum → (where the pooled blob is, its size), for those in the
+        pool — what was just added too: `add` only queues its row, and a file
+        said to be missing here refuses a publish or a bundle."""
         wanted = sorted(set(checksums))
+        if self._writer is not None and not self._writer.pending().isdisjoint(wanted):
+            self.flush_writes()
         out: dict[str, tuple[Path, int]] = {}
         with self._read() as c:
             for i in range(0, len(wanted), 500):
@@ -1642,6 +1646,8 @@ class Pool:
 
     def blob_file(self, checksum: str) -> Path | None:
         """Where a pooled blob is (None: not in the pool)."""
+        if self._writer is not None and self._writer.contains_pending(checksum):
+            self.flush_writes()
         with self._read() as c:
             row = c.execute("SELECT filename FROM packages WHERE checksum = ?", (checksum,)).fetchone()
         return self.blob_path(checksum, row[0]) if row else None

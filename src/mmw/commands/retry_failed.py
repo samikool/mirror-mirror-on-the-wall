@@ -1,4 +1,4 @@
-"""Targeted recovery from the locally saved VS Code snapshot."""
+"""Fetch what the last sync of PyPI or VS Code couldn't, without reading upstream's index again."""
 import asyncio
 import collections
 import concurrent.futures
@@ -33,7 +33,7 @@ async def _retry(cfg, network: str | None, dry_run: bool) -> int:
         eprint("Nothing to retry: no previously synced mirror of a kind that keeps a retry "
                "list. Run a normal sync first.")
         return 1
-    failed = False
+    failed, outcomes = False, []
     with Pool(mirror_dir, read_only=dry_run) as pool, concurrent.futures.ThreadPoolExecutor(
             max_workers=cfg.settings.max_connections) as executor:
         for mirror in mirrors:
@@ -56,6 +56,7 @@ async def _retry(cfg, network: str | None, dry_run: bool) -> int:
                     ),
                 )
                 failed |= not result.ok
+                outcomes.append(result)
                 typer.echo(f"  {result.total:,} missing; {result.downloaded:,} downloaded, "
                            f"{result.pooled + result.skipped:,} recovered from pool, "
                            f"{result.failed:,} failed" + (" (dry run)" if dry_run else ""))
@@ -66,6 +67,16 @@ async def _retry(cfg, network: str | None, dry_run: bool) -> int:
             except Exception as exc:
                 eprint(f"  {mirror.name}: {exc}")
                 failed = True
+    if not dry_run:
+        from mmw.core.points import cured_by_retry, record_points_after_sync
+        cured = cured_by_retry(mirror_dir, mirrors, outcomes)
+        if cured:                                  # what publish and bundle ship from now on
+            typer.echo("")
+            done = [m for m in mirrors if any(o.mirror == m.name for o in cured)]
+            unrecorded: list[str] = []
+            record_points_after_sync(cfg, mirror_dir, {m.source for m in done}, outcomes=cured, attempted=done,
+                                     failed=unrecorded, say=lambda line: typer.echo(line, err="⚠" in line))
+            failed |= bool(unrecorded)
     return int(failed)
 
 

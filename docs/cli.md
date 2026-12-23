@@ -55,7 +55,7 @@ codes — see [far-side.md](far-side.md#exit-codes).
 | [`mmw packages`](#mmw-packages) | Your own .debs: into a folder repository, or into an upstream mirror as one network serves it |
 | [`mmw prune`](#mmw-prune) | Remove orphaned pool packages not referenced by any mirror |
 | [`mmw publish`](#mmw-publish) | Publish mirrors to network targets |
-| [`mmw retry-failed`](#mmw-retry-failed) | Retry missing VS Code files from saved metadata, without a full sync |
+| [`mmw retry-failed`](#mmw-retry-failed) | Fetch the PyPI and VS Code files the last sync couldn't, without a full sync |
 | [`mmw signing-key`](#mmw-signing-key) | The keys mmw signs repositories with |
 | [`mmw site`](#mmw-site) | mmw on the far side of the airgap: apply bundles to your mirror's roots, serve any kept version |
 | [`mmw sources-file`](#mmw-sources-file) | Print the sources file a client saves in /etc/apt/sources.list.d/ — for a folder repository, or (with --network) an upstream mirror a network adds packages to |
@@ -399,10 +399,11 @@ Publish mirrors to network targets. Without --quiet opens the TUI
 
 ### `mmw retry-failed`
 
-Retry missing VS Code files from saved metadata, without a full sync.
+Fetch the PyPI and VS Code files the last sync couldn't, without a full sync.
 
-Runs headless. Uses the existing snapshot and HTTP retry/backoff policy;
-does not refresh the marketplace or update metadata.
+Runs headless. Reads neither the index nor the marketplace again: it goes by
+what the last sync wanted. Once nothing is missing, the result is recorded, so
+publish and bundle ship it.
 
 | Option | Default | Description |
 |--------|---------|-------------|

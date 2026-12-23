@@ -209,6 +209,9 @@ class BaseProvider(ABC):
     # Paths in a unit's refs that are the provider's own (records, history),
     # never served: kept in a repository point's unit rows, out of its files.
     private_prefixes: tuple[str, ...] = ()
+    # Those of them that move without anything having changed (install
+    # counts): a state that differs from another only there is the same point.
+    drifting_prefixes: tuple[str, ...] = ()
 
     def progress_unit(self, mirror) -> ProgressUnit:
         return ProgressUnit()

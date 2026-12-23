@@ -946,7 +946,7 @@ class SyncView(Vertical):
         if self._past is not None:
             self._recording = True
             self._record_past()
-        elif not (self._dry_run or self._retry_failed or self._stop_event.is_set()):
+        elif not (self._dry_run or self._stop_event.is_set()):
             self._recording = True
             self._record_points()
         _job_ended(self.app)                  # last: the sidebar is never in the way of the work
@@ -982,7 +982,13 @@ class SyncView(Vertical):
         own — said as a notice, never failing the sync."""
         notice, notes = None, []
         try:
-            notice = points_notice(self._cfg, self._mirrors, outcomes=self._point_summaries)
+            mirrors, outcomes = self._mirrors, self._point_summaries
+            if self._retry_failed:           # only what the retry completed is news
+                from mmw.core.points import cured_by_retry
+                outcomes = cured_by_retry(self._cfg.settings.mirror_dir, mirrors, outcomes)
+                mirrors = [m for m in mirrors if any(o.mirror == m.name for o in outcomes)]
+            if mirrors:
+                notice = points_notice(self._cfg, mirrors, outcomes=outcomes)
             notes = _signature_notes(self._cfg, self._mirrors)
         finally:
             self.warnings = [line.strip().removeprefix("⚠ ") for line in (notice or "").splitlines() if "⚠" in line]

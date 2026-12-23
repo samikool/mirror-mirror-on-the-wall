@@ -15,6 +15,7 @@ Deltas come from the on-disk manifest ledger (`manifest.py`), so a re-bundle a
 month later carries what changed since the last one and nothing else.
 """
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -99,6 +100,9 @@ def _write_checksum_file(target: Path, digest: str | None = None) -> Path:
     return dest
 
 
+ARRIVED = "slices-arrived:"     # pool meta, + the network: {point: when its part of it last changed}
+
+
 def _point_names(pool, repo, names, settings, pages) -> list[dict]:
     """{track, ident, label} for `repo`'s points named (or cleared) here
     that this network's selection holds, as the far side knows them.
@@ -139,7 +143,6 @@ def _far_nginx(settings: str, certs: bool, *, previous: bool = False) -> dict[st
     the far side enables HTTPS once its certificate fits its key.
     """
     include = f"{ROOT_PLACEHOLDER}/{TLS_DIR}/https*.conf" if certs else None
-    import json
     legacy = previous and not json.loads(settings or "{}").get("nginx_container", False)
     return recorded_nginx_files(settings, ROOT_PLACEHOLDER, tls_include=include, legacy=legacy)
 
@@ -415,6 +418,9 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
                 pool, network, cfg, mirror_dir, settings, current,
                 until=until, progress=progress, stop_event=stop_event)
         result.warnings.extend(notes)
+        if until is None:
+            from mmw.core.resolve import unsynced
+            result.warnings.extend(unsynced(network, cfg, mirror_dir, repos=repos))
     else:
         with Pool(mirror_dir) as pool:
             snap = find_snapshot(pool, network.name, to_ref)
@@ -512,6 +518,14 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
                        for repo, now in listed_tracks.items())
         summaries = []
         names = pool.point_labels(cleared=True)
+        # A state no Release dates is told from another of its day by when it
+        # arrived. This network's part of one changes with its selection: put
+        # back as it was, it arrives anew, or the far side stays on the other.
+        arrivals = json.loads(pool.get_meta(ARRIVED + network.name) or "{}")
+        for pid in {p for ids in listing.values() for p in ids}:
+            if not pool.track_of_point(pid).name and pool.sent_slice(network.name, pid) not in (
+                    None, slice_ident(pool, pid, slices[pid], settings)):
+                arrivals[str(pid)] = stamp
         from mmw.core.signatures import problem
         unverified = pool.point_signatures()
         for repo, ids in listing.items():
@@ -523,7 +537,7 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
                 from mmw.core.repository_points import wire_draft
                 wire = wire_draft(pool, pid, files[pid], settings, p.stamp)
                 entries.append({"track": t.name, "ident": wire.ident, "date": wire.date,
-                                "stamp": pool.network_point_stamp(network.name, pid) or p.stamp,
+                                "stamp": arrivals.get(str(pid)) or pool.network_point_stamp(network.name, pid) or p.stamp,
                                 "snap_label": names.get(pid),
                                 "fields": {k: v for k, v in wire.fields.items() if k in ("Suite", "Codename")}})
                 from mmw.core.point_check import check_suite
@@ -638,6 +652,8 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
                          slices={pid: slice_ident(pool, pid, f, settings) for pid, f in slices.items()},
                          targets={known[pid].track: (repo, point_date(pool, known[pid], settings))
                                   for repo in listing for pid in current[repo]})
+        if arrivals:
+            pool.set_meta(ARRIVED + network.name, json.dumps(arrivals, sort_keys=True))
         pool.set_listed_tracks(network.name, {**listed_tracks, **{r: set() for r in left}})
         pool.record_bundle(network.name, since, stamp, str(target), sink.sent, sink.sent_bytes, 0,
                            kind="stage" if stage else "stream" if streaming else "bundle")

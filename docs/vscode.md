@@ -75,6 +75,13 @@ the Sync section before the unit cards appear. Resolution failures stay visible
 and mark a partial sync incomplete. Stop discards a pending
 resolution result; an upstream request already in progress finishes first.
 
+A sync is recorded as a point only when every part of the source synced,
+extensions and builds alike. Until then sync says so and exits 1, and publish
+and bundle stay on the last complete point. Sync again, or fetch just the
+missing files with `mmw retry-failed` (**Retry missing** in the TUI). Install
+counts and ratings change daily: they make no point of their own, and the
+gallery shows them as they were when its point was recorded.
+
 Sync progress counts extensions, not individual assets. An extension finishes
 when all its selected assets are downloaded or already pooled; a failed asset
 makes that extension fail. Session totals count each extension once across

@@ -17,7 +17,7 @@ from mmw.site.lock import SiteLock
 from mmw.site.store import Store
 from mmw.site.roots import Roots
 from mmw.site.switch import SwitchResult, resume_switches, switch_in
-from mmw.site.timeline import UNCHECKED, migrate, point_phrase, track_suite
+from mmw.site.timeline import UNCHECKED, migrate, point_phrase, tie_sources, track_suite
 
 
 def resolve_repo(db: SiteDB, ref: str) -> str:
@@ -68,7 +68,7 @@ def _targets(db: SiteDB, repo: str, when: str, track: str | None, *,
         return [(tracks[0], resolve_point(db.points(tracks[0].id), when))]
     out = []
     for t in tracks:
-        points = db.points(t.id)
+        points = db.points(t.id, waiting=not dated)
         if dated:
             p = as_of_points(points, when)
         else:
@@ -172,6 +172,7 @@ def _session(home: Path, *, merging: tuple[str, str] | None = None):
     with SiteLock(home, merging=merging), SiteDB(home) as db:
         migrate(db, roots)
         resume_switches(db, roots)
+        tie_sources(db, roots)
         _finish_merge(db, roots, merging)
         yield db, roots
 
@@ -433,7 +434,7 @@ def _protected(db: SiteDB, repo: str, track: TrackInfo, point: PointInfo,
     if track.previous == point.id:
         return "previous", f"{what} is what {suite_of(track)} served before — kept for rolling back"
     if point.id in _served_points(db, repo).values():
-        nxt = next((p for p in db.points(track.id) if p.id != point.id), None)
+        nxt = next((p for p in db.points(track.id, waiting=False) if p.id != point.id), None)
         return "served", (f"{what} is being served — pass --yes to delete it anyway; {suite_of(track)} then "
                           f"serves {day(nxt.date) if nxt else 'nothing'}")
     if point.snap_label:
@@ -515,12 +516,17 @@ def clean_plan(db: SiteDB, settings, today: str | None = None) -> list[CleanItem
     that nothing protects (served, served before, pinned, mid-switch, a
     network's newest)."""
     from mmw.core.publisher.manifest import now_stamp
+    from mmw.site.tracks import waiting_ident
     from mmw.site.versionref import day
     today = today or now_stamp()
     out = []
     for st in db.repo_states():
         for t in db.tracks(st.repo):
-            past = _past(db.points(t.id), keep_of(settings, t), today)
+            past = _past(db.points(t.id, waiting=False), keep_of(settings, t), today)
+            # What waits beside a point goes when it does (or with one already deleted).
+            staying = {waiting_ident(p.ident) for p in db.points(t.id, waiting=False)} - {
+                waiting_ident(p.ident) for p in past}
+            past += [p for p in db.points(t.id) if p.waiting and p.ident not in staying]
             newest = _networks_newest(db, t) if past else {}
             for pt in past:
                 if _protected(db, st.repo, t, pt, newest) is None:
@@ -893,7 +899,7 @@ def diff(home: Path, ref: str, a: str, b: str | None = None, track: str | None =
 
         out, last, refused = [], [], None
         for t in [_track_named(db, repo, track)] if track else db.tracks(repo):
-            kept = sorted(db.points(t.id), key=lambda p: (p.date, p.stamp, p.ident))
+            kept = sorted(db.points(t.id, waiting=False), key=lambda p: (p.date, p.stamp, p.id))
             try:
                 old = resolve_point(kept, a)
                 new = resolve_point(kept, b) if b is not None else next(iter(kept[kept.index(old) + 1:]), None)
@@ -1017,7 +1023,7 @@ def point_rows(home: Path, ref: str) -> dict[int, dict]:
                             except sqlite3.OperationalError:   # a busy database: worked out again next time
                                 pass
                 out[p.id] = row
-                before = p
+                before = before if p.waiting else p
         return out
 
 
@@ -1813,11 +1819,12 @@ def bundle_plan(mset, when: str) -> list[BundleStep]:
         current, target, lost = {}, {}, []
         for t, rows in hist:
             suite = suite_of(t)
+            rows = [r for r in rows if not r[0].waiting]
             for p, _total, _frees, mark in rows:
                 if mark == "serving":
                     current[suite] = (p.date, p.ident)
             then = max(((p, mark) for p, *_x, mark in rows if p.stamp <= stamp),
-                       key=lambda pm: (pm[0].date, pm[0].stamp, pm[0].ident), default=None)
+                       key=lambda pm: (pm[0].date, pm[0].stamp, pm[0].id), default=None)
             if then is None:
                 continue
             if then[1] == "stub":

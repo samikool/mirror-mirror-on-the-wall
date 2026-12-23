@@ -40,16 +40,20 @@ def _release_files(universe, name: str, version: str) -> list:
 
 
 def _how(files, target: Target, matcher: TagMatcher):
-    """("wheel" | "yanked", None) when a wheel installs at the floor, ("sdist",
-    the sdist) when only the source does, (None, None) when neither."""
+    """("wheel" | "yanked", None) when a wheel installs at the floor, ("sdist" |
+    "yanked-sdist", the sdist) when only the source does, (None, None) when
+    neither. A yanked file only when nothing else installs: an exact pin."""
     for allow_yanked, how in ((False, "wheel"), (True, "yanked")):
         if any(f.kind == "wheel" and (allow_yanked or not f.yanked)
                and requires_python_ok(f.requires_python, target)
                and matcher.priority(f.wheel_tags) is not None for f in files):
             return how, None
-    sdist = next((f for f in files if f.kind == "sdist" and not f.yanked
-                  and requires_python_ok(f.requires_python, target)), None)
-    return ("sdist", sdist) if sdist is not None else (None, None)
+    for allow_yanked, how in ((False, "sdist"), (True, "yanked-sdist")):
+        sdist = next((f for f in files if f.kind == "sdist" and (allow_yanked or not f.yanked)
+                      and requires_python_ok(f.requires_python, target)), None)
+        if sdist is not None:
+            return how, sdist
+    return None, None
 
 
 def resolve_requirements(lines: list[str], targets: list[Target], floors: Floors, *, sdists: bool,
@@ -87,7 +91,7 @@ def resolve_requirements(lines: list[str], targets: list[Target], floors: Floors
                 failed = True
                 continue
             releases[(name, version)] = (how, files)
-            if how != "sdist":
+            if sdist is None:
                 continue
             report.built_from_source.append((key, release))
             result.built.append((key, release))

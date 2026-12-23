@@ -125,6 +125,13 @@ class PointInfo:
     snap_label: str | None
     held: bool                # False: a stub — its file list, not its files
 
+    @property
+    def waiting(self) -> bool:
+        """Part of another point's Release, waiting for its missing files
+        (`tracks.waiting_ident`): never served as it is."""
+        from mmw.site.tracks import WAITING_PREFIX
+        return self.ident.startswith(WAITING_PREFIX)
+
 
 @dataclass(frozen=True)
 class SiteLayer:
@@ -675,7 +682,15 @@ class SiteDB:
         the point is a deleted stub whose mark names its Release, not a file)
         (the mark clears; `available(checksum)`, when given, must say the file is
         here or arriving); "kept:<path>" when a path it has comes with another
-        checksum — this mirror's copy stays, any extra files are added."""
+        checksum — this mirror's copy stays, any extra files are added.
+
+        With `available`, files that aren't here never spoil a point that can
+        be served. Part of a Release that arrives with files missing waits
+        beside a complete point of it, as a point of its own (that one is
+        returned); a point that isn't complete takes the files of a part that
+        arrives whole, and what it had waits; a deleted point takes the files
+        it is brought back with. What waits joins once it is all here
+        (`join_waiting`)."""
         c = self._conn
         row = c.execute(f"SELECT {self._P} FROM points WHERE track = ? AND ident = ?",
                         (track_id, draft.ident)).fetchone()
@@ -687,6 +702,12 @@ class SiteDB:
                 status = "new"
             else:
                 point = self._point(row)
+                if available is not None and draft.ident.startswith("release:"):
+                    waits = self._keep_apart(point, draft, sizes, stamp, available)
+                    if waits is not None:
+                        if commit:
+                            c.commit()
+                        return waits
                 pid, have = point.id, self.point_files(point.id)
                 marked = self.unmatched(point)
                 clashing = {p: cs for p, cs in sorted(draft.files.items()) if p in have and have[p] != cs}
@@ -732,8 +753,93 @@ class SiteDB:
             raise
         return pid, status
 
+    def _keep_apart(self, point: PointInfo, draft, sizes, stamp: str, available) -> tuple[int, str] | None:
+        """`import_point`'s rule for files that aren't here, before the draft
+        is added to `point`: the waiting point the draft became instead, or
+        None — `point` made ready to take it."""
+        from dataclasses import replace
+
+        from mmw.site.tracks import waiting_ident
+        have = self.point_files(point.id)
+        kept = point.held and self.known_complete(point.id)
+        lacks = set() if kept else {p for p, cs in have.items() if not available(cs)}
+        rest = {p: cs for p, cs in have.items() if p not in draft.files}
+        whole = all(available(cs) for cs in draft.files.values())
+        beside = replace(draft, ident=waiting_ident(draft.ident))
+        waiting = self.point_by_ident(point.track, beside.ident)
+        if waiting is not None and not waiting.held:        # deleted here: it takes what comes now
+            self._drop_point_files(waiting.id, self.point_files(waiting.id))
+        if point.held and not lacks:
+            if all(available(cs) for p, cs in draft.files.items() if p not in have):
+                return None
+            # What it has of them can still mend it; the part itself waits.
+            _, status = self.import_point(point.track, replace(draft, files={p: draft.files[p] for p in have
+                                                                             if p in draft.files}),
+                                          sizes, stamp, None, commit=False, available=available)
+            pid, _ = self.import_point(point.track, beside, sizes, stamp, None, commit=False)
+            return pid, status if status.startswith("kept:") else "new"
+        if point.held and not (whole and lacks & rest.keys()):
+            return None                                  # incomplete either way; or the draft brings what it lacks
+        wrong = any(v.startswith("release:") for v in self.unmatched(point).values())
+        going = set(rest) if lacks & rest.keys() else set()
+        if point.held:
+            self.import_point(point.track, replace(beside, files=have), self.blob_sizes(have.values()),
+                              point.stamp, None, commit=False)
+        elif not wrong:                                  # a deleted point's own copies are gone with it
+            going |= {p for p in lacks if draft.files.get(p, have[p]) != have[p]}
+        self._drop_point_files(point.id, going)
+        self.mark_unmatched(point, {}, commit=False)
+        return None
+
+    def _drop_point_files(self, pid: int, paths) -> None:
+        if not paths:
+            return
+        self._conn.executemany("DELETE FROM point_files WHERE point = ? AND path = ?",
+                               [(pid, self._path_id(p)) for p in paths])
+        self._conn.execute("UPDATE points SET complete = NULL, selection = NULL WHERE id = ?", (pid,))
+        self._files_changed(pid)
+
+    def add_files(self, point_id: int, files: dict[str, str]) -> None:
+        """Files a point here should have had: added, whatever was built from
+        the point (its dated tree) made again."""
+        self._add_point_files(point_id, files, self.blob_sizes(files.values()))
+        self._conn.execute("UPDATE points SET complete = NULL, selection = NULL WHERE id = ?", (point_id,))
+        self._files_changed(point_id)
+        self._conn.commit()
+
+    def join_waiting(self, track_id: int, available) -> int:
+        """Each part of a Release whose files are all here now joins the
+        point it waited beside. How many did."""
+        from mmw.site.tracks import waiting_ident
+        points = self.points(track_id, stubs=True)
+        beside = {waiting_ident(p.ident): p for p in points if not p.waiting}
+        joined = 0
+        for w in points:
+            point = beside.get(w.ident)
+            if not w.waiting or not w.held or point is None:
+                continue
+            files = self.point_files(w.id)
+            if not all(available(cs) for cs in files.values()):
+                continue
+            have = self.point_files(point.id)
+            try:
+                if point.held and not all(available(cs) for cs in have.values()):
+                    # The point lost files meanwhile: the whole part is served, the point's own waits.
+                    for pid, takes in ((point.id, files), (w.id, have)):
+                        self._drop_point_files(pid, self.point_files(pid))
+                        self._add_point_files(pid, takes, self.blob_sizes(takes.values()))
+                        self.mark_unmatched(self.point(pid), {}, commit=False)
+                    self._conn.commit()
+                    continue
+                self.reident_point(w.id, point.ident, available=available)
+            except BaseException:
+                self._conn.rollback()
+                raise
+            joined += 1
+        return joined
+
     def reident_point(self, point_id: int, ident: str, *, date: str | None = None,
-                      commit: bool = True, clashes: list[str] | None = None) -> int:
+                      commit: bool = True, clashes: list[str] | None = None, available=None) -> int:
         """Name a point `ident` (its marks go with it; dated `date` when
         given — that Release's Date:). When its track already
         has a point of `ident`, the point joins that one as a second recording
@@ -741,7 +847,8 @@ class SiteDB:
         point takes none of them), dated by the older arrival, named, pinned
         and served in its place. That point's id, else `point_id`. A path the
         two have with different checksums stays as that point has it; each is
-        appended to `clashes`."""
+        appended to `clashes`. `available`: as `import_point` takes it."""
+        from mmw.site.tracks import waiting_ident
         c = self._conn
         point = self.point(point_id)
         if point is None or point.ident == ident:
@@ -750,6 +857,12 @@ class SiteDB:
         old_keys = {kind: f"{kind}:{point.track}:{point.ident}"
                     for kind in ("unmatched", "unverified", "release-unchecked")}
         try:
+            for old, new in ((point.ident, ident), (waiting_ident(point.ident), waiting_ident(ident))):
+                c.execute("UPDATE meta SET value = ? WHERE key LIKE ? AND value = ?",
+                          (new, f"brought:{point.track}:%", old))
+            if into is None or self.point_by_ident(point.track, waiting_ident(ident)) is None:
+                c.execute("UPDATE points SET ident = ? WHERE track = ? AND ident = ?",      # what waits beside it
+                          (waiting_ident(ident), point.track, waiting_ident(point.ident)))
             if into is None:
                 c.execute("UPDATE points SET ident = ?, date = COALESCE(?, date) WHERE id = ?",
                           (ident, date, point_id))
@@ -760,7 +873,7 @@ class SiteDB:
                 if point.held or not into.held:
                     draft = PointDraft(point.track, ident, into.date, {}, files)
                     _, status = self.import_point(point.track, draft, self.blob_sizes(files.values()), into.stamp,
-                                                  None, commit=False)
+                                                  None, commit=False, available=available)
                     if status.startswith("kept:") and clashes is not None:
                         clashes.append(status.split(":", 1)[1])
                     if not point.held:          # two stubs stay one stub
@@ -822,12 +935,14 @@ class SiteDB:
                                [(pid, self._path_id(p), self._blob_id(cs, sizes.get(cs, 0)))
                                 for p, cs in files.items()])
 
-    def points(self, track_id: int, *, stubs: bool = False) -> list[PointInfo]:
+    def points(self, track_id: int, *, stubs: bool = False, waiting: bool = True) -> list[PointInfo]:
         """Newest date first; one date's points (upstream re-published with
-        the same Date) in the order they arrived, then by ident."""
-        return [self._point(r) for r in self._conn.execute(
+        the same Date) in the order they arrived, then by ident. `waiting`
+        False: not the parts that wait beside a point for their files."""
+        found = [self._point(r) for r in self._conn.execute(
             f"SELECT {self._P} FROM points WHERE track = ? {'' if stubs else 'AND held = 1'} "
             "ORDER BY date DESC, stamp DESC, id DESC", (track_id,)).fetchall()]   # then the later arrival
+        return found if waiting else [p for p in found if not p.waiting]
 
     def point(self, point_id: int) -> PointInfo | None:
         row = self._conn.execute(f"SELECT {self._P} FROM points WHERE id = ?", (point_id,)).fetchone()

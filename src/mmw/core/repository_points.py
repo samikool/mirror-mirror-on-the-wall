@@ -401,6 +401,78 @@ def slice_files(pool, point_id: int, units: list[tuple[str, dict[str, str]]], *,
                     _blob_reader(pool), groups.values())
 
 
+AGAIN = "again:"        # ident prefix of a state that came back after another (`_state_ident`)
+
+
+def _drifting(repo: str) -> tuple[str, ...]:
+    from mmw.providers import get_provider
+    return get_provider(repo).drifting_prefixes if provider_scoped(repo) else ()
+
+
+def _content(repo: str, memberships) -> dict:
+    """Which file each unit has at each path: a state, however an older mmw
+    filed it (a file's kind is how it is laid out, not what it is)."""
+    drifting = _drifting(repo)
+    return {(json.dumps(dims, sort_keys=True), p): row[0] for dims, raw in memberships for p, row in raw.items()
+            if not (drifting and p.startswith(drifting))}
+
+
+def state_identity(repo: str, memberships) -> str:
+    """What tells one state of a repository from another: every unit's files,
+    less what drifts by itself (`BaseProvider.drifting_prefixes`)."""
+    from mmw.site.tracks import content_ident
+    drifting = _drifting(repo)
+    return content_ident({json.dumps([dims, p, k, bool(h)], sort_keys=True): cs
+                          for dims, raw in memberships for p, (cs, k, h) in raw.items()
+                          if not (drifting and p.startswith(drifting))})
+
+
+def _point_memberships(pool, point_id: int) -> list:
+    """A point's unit rows, as `record_unit_files` was given them."""
+    with pool._read() as c:
+        rows = c.execute("SELECT u.dims, p.path, b.checksum, f.kind, f.hashed FROM point_unit_files f "
+                         "JOIN snapshot_paths p ON p.id = f.path JOIN snapshot_blobs b ON b.id = f.blob "
+                         "LEFT JOIN units u ON u.id = f.unit WHERE f.point = ?", (point_id,)).fetchall()
+    out: dict = {}
+    for dims, path, cs, kind, hashed in rows:
+        out.setdefault(dims, {})[path] = (cs, kind, bool(hashed))
+    return [(json.loads(dims) if dims else None, files) for dims, files in out.items()]
+
+
+def _record_units(pool, pid: int, new: bool, repo, memberships) -> None:
+    """A new (or refilled) point's unit rows. One seen again keeps its own:
+    only what drifts can differ, and a point never changes."""
+    with pool._read() as c:
+        kept = c.execute("SELECT 1 FROM point_unit_files WHERE point = ? LIMIT 1", (pid,)).fetchone()
+    if new or kept is None:
+        pool.record_unit_files(pid, repo, memberships)
+
+
+def _state_ident(pool, repo, track: str, memberships, stamp, *, live=True) -> str:
+    """The ident a state is recorded under. A suite's Release dates it, so the
+    same state is the same point whenever it is seen. A state no Release dates
+    (`track` "") is dated by its sync: only the one current now is the same
+    point — compared by its rows, so one an older mmw named otherwise is still
+    it. A state that comes back after another is a new point, newer than both,
+    or a far side, which serves the newest, would never go back to it.
+    `live` False: a past state, which nothing goes back to."""
+    from mmw.core.transfer_ranges import repository_targets
+    from mmw.site.tracks import content_ident
+    identity = state_identity(repo, memberships)
+    ident = 'state:' + identity
+    if track or not live:
+        return ident
+    known = [p for p in pool.repository_points(repo, stubs=True) if pool.track_of_point(p.id).name == '']
+    targets = set(repository_targets(pool, repo))
+    now = next((p for p in known if p.id in targets), None)
+    if now is not None and (now.ident == ident or now.held
+                            and _content(repo, _point_memberships(pool, now.id)) == _content(repo, memberships)):
+        return now.ident
+    if any(p.ident == ident for p in known):
+        return AGAIN + content_ident({'state': identity, 'stamp': stamp}).split(':', 1)[1]
+    return ident
+
+
 def record_repository(pool, repo, units, mirror_dir, stamp, *, refs=None, complete_suites=None, say=None,
                       failed=None):
     """Freeze an accumulated suite state, preserving each unit's own metadata."""
@@ -410,7 +482,6 @@ def record_repository(pool, repo, units, mirror_dir, stamp, *, refs=None, comple
     from mmw.core.publisher.links import publish_group, publish_upstream_files, upstream_files, ROOT_RELATIVE_PREFIX, _dedup_rows
     from mmw.core.snapshots import RecordingSink
     from mmw.providers import get_provider
-    from mmw.site.tracks import content_ident
 
     if provider_scoped(repo):
         return _record_provider_repository(pool, repo, units, stamp, refs=refs)
@@ -443,7 +514,8 @@ def record_repository(pool, repo, units, mirror_dir, stamp, *, refs=None, comple
                              "or `mmw verify --repair`), then sync again")
         members.append((unit, raw, drafts))
     extra_sink = RecordingSink(pool)
-    if refs is None or getattr(refs, "live", False):
+    live = refs is None or getattr(refs, "live", False)
+    if live:
         extra = {p: f for p, f in upstream_files(mirror_dir, units).items()
                  if any(p.startswith(b + '/') for b in groups)}
         if errors := publish_upstream_files(extra_sink, extra):
@@ -486,11 +558,9 @@ def record_repository(pool, repo, units, mirror_dir, stamp, *, refs=None, comple
                         warned.add(label)
                 say(f'  ⚠ {draft.fields.get("Suite") or draft.track}: point not recorded — ' + '; '.join(problems[:5]))
             continue
-        identity = content_ident({json.dumps([dims, p, k, bool(h)], sort_keys=True): cs
-                                  for dims, raw in memberships for p, (cs, k, h) in raw.items()})
-        state = replace(draft, ident='state:' + identity, files=projection)
+        state = replace(draft, ident=_state_ident(pool, repo, draft.track, memberships, stamp, live=live), files=projection)
         pid, new = pool.record_point(repo, state, stamp)
-        pool.record_unit_files(pid, repo, memberships)
+        _record_units(pool, pid, new, repo, memberships)
         recorded.append((pid, new, state))
     return recorded
 
@@ -508,7 +578,6 @@ def _record_provider_repository(pool, repo, units, stamp, *, refs=None):
     from mmw.core.publisher.results import NetworkPublishResult
     from mmw.providers import get_provider
     from mmw.providers.base import PublishContext
-    from mmw.site.tracks import content_ident
 
     provider = get_provider(repo)
     view = refs or pool
@@ -537,11 +606,9 @@ def _record_provider_repository(pool, repo, units, stamp, *, refs=None):
     drafts = split_repo(pool, repo, files, settings, stamp)
     if [d.track for d in drafts] != ['']:
         raise ValueError(f'{repo}: expected one content track, found {sorted(d.track for d in drafts)}')
-    identity = content_ident({json.dumps([dims, p, k, bool(h)], sort_keys=True): cs
-                              for dims, raw in memberships for p, (cs, k, h) in raw.items()})
-    state = replace(drafts[0], ident='state:' + identity, files=files)
+    state = replace(drafts[0], ident=_state_ident(pool, repo, '', memberships, stamp), files=files)
     pid, new = pool.record_point(repo, state, stamp)
-    pool.record_unit_files(pid, repo, memberships)
+    _record_units(pool, pid, new, repo, memberships)
     return [(pid, new, state)]
 
 
@@ -556,7 +623,10 @@ def wire_draft(pool, point_id, files, settings, stamp):
                           {k: v for k, v in [('Suite', track.suite), ('Codename', track.codename)] if v}, files)
     if not track.name:
         from mmw.site.tracks import content_ident
-        return PointDraft('', content_ident(files), p.date, {}, files)
+        # One that came back is a point of its own there too: the day it was
+        # first served keeps its point (and its dated tree).
+        again = {'': p.date} if p.ident.startswith(AGAIN) else {}
+        return PointDraft('', content_ident({**files, **again}), p.date, {}, files)
     # Metadata needs only this track's Release; never re-read package indexes
     # merely to project or list a retained state.
     release_rows = {path: files[path] for name in ('Release', 'InRelease', 'Release.gpg')
@@ -564,6 +634,36 @@ def wire_draft(pool, point_id, files, settings, stamp):
     drafts = split_repo(pool, track.repo, release_rows, settings, p.stamp)
     from dataclasses import replace
     return replace(next(d for d in drafts if d.track == track.name), files=files)
+
+
+def distinct_states(points, identity, *, dated: bool) -> list:
+    """`points` less each one whose state another before it in the list has
+    (`identity(point)`; None: not known, always kept). `dated`: a suite's,
+    whose Release dates it — one state, one point. Otherwise only a run of
+    points with one state is one: a state that came back after another
+    stands for the days it was served on both sides of it."""
+    known = [(p, identity(p)) for p in points]
+    if dated:
+        seen, out = set(), []
+        for p, ident in known:
+            if ident is None or ident not in seen:
+                out.append(p)
+            seen.add(ident)
+        return out
+    rank = {p.id: i for i, (p, _) in enumerate(known)}
+    keep, last = {p.id for p, ident in known if ident is None}, None
+    best = None
+    for p, ident in sorted(known, key=lambda k: (k[0].date, k[0].stamp, k[0].id)):
+        if ident is None:
+            continue
+        if ident != last:
+            best = None
+        if best is None or rank[p.id] < rank[best]:
+            keep.discard(best)
+            keep.add(p.id)
+            best = p.id
+        last = ident
+    return [p for p, _ in known if p.id in keep]
 
 
 def current_repository_points(pool, repo):

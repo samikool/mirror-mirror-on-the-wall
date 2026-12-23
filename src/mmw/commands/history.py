@@ -67,7 +67,8 @@ def carried_by(cfg) -> dict[str, set[str]]:
 
 def prepare(cfg, *, network=None, repos=None, since=None):
     from mmw.core.points import prepare_history, resolve_when, retention_plan, unsent_points
-    from mmw.core.repository_points import current_repository_points, selected_point_files, slice_ident, wire_draft
+    from mmw.core.repository_points import (
+        current_repository_points, distinct_states, selected_point_files, slice_ident, wire_draft)
     from mmw.core.signatures import is_bad
     from mmw.site.tracks import suite_names
     from mmw.core.resolve import available_mirrors, network_mirrors
@@ -97,11 +98,10 @@ def prepare(cfg, *, network=None, repos=None, since=None):
                          unsent_points(pool, n, owned)) for n in cfg.networks}
         for repo in chosen:
             current = set(current_repository_points(pool, repo))
-            seen = set()
             with pool._read() as c:
                 ids = [r[0] for r in c.execute('SELECT p.id FROM points p JOIN tracks t ON t.id = p.track '
                                                'WHERE t.repo = ?', (repo,))]
-            found = []
+            found, idents = [], {}
             for point in sorted(pool.points_of(ids).values(),
                                 key=lambda p: (p.id in current, p.date, p.stamp, p.id), reverse=True):
                 track = pool.track_of_point(point.id)
@@ -114,15 +114,16 @@ def prepare(cfg, *, network=None, repos=None, since=None):
                     files = selected_point_files(pool, point.id, mine)
                     if not files:
                         continue
-                    identity = (point.track, slice_ident(pool, point.id, files, units=mine))
-                    if identity in seen:
-                        continue
-                    seen.add(identity)
+                    idents[point.id] = slice_ident(pool, point.id, files, units=mine)
                     settings = json.dumps({'repos': {repo: sorted({u.mirror_base for u in mine})}})
                     date = wire_draft(pool, point.id, files, settings, point.stamp).date
                 if cutoff and date < cutoff:
                     continue
                 found.append((point, track, date))
+            distinct = {p.id for tid in {p.track for p, _, _ in found} for p in distinct_states(
+                [p for p, _, _ in found if p.track == tid], lambda p: idents.get(p.id),
+                dated=next(bool(t.name) for p, t, _ in found if p.track == tid))}
+            found = [f for f in found if f[0].id in distinct]
             sizes = pool.points_sizes([p.id for p, _, _ in found])
             for point, track, date in found:
                 marks = []

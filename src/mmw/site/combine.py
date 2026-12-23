@@ -101,7 +101,7 @@ def narrowing(db, repo: str) -> list[str]:
             continue
         mine = _selection_of(db, pid, track.name)
         date = db.point(pid).date
-        wider = next((p.id for p in db.points(tid) if p.id != pid and p.date < date
+        wider = next((p.id for p in db.points(tid, waiting=False) if p.id != pid and p.date < date
                       and (set(_selection_of(db, p.id, track.name)["arches"]) - set(mine["arches"])
                            or set(_selection_of(db, p.id, track.name)["components"]) - set(mine["components"]))),
                      None)
@@ -119,7 +119,7 @@ def notes(db, repo: str) -> dict[int, str]:
     for t in db.tracks(repo):
         if not t.name:
             continue
-        pts = db.points(t.id)
+        pts = db.points(t.id, waiting=False)
         if not pts:
             continue
         sel = {p.id: _selection_of(db, p.id, t.name) for p in pts}

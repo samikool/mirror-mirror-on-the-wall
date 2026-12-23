@@ -169,6 +169,7 @@ class VscodeProvider(BaseProvider):
     retries_failures = True
     site_per_base = False
     private_prefixes = (".vscode-meta/",)
+    drifting_prefixes = (vpub.STATISTICS,)
     fields = (
         SourceField("name", "Name", "text"),
         SourceField("label", "Label", "text"),
@@ -195,6 +196,7 @@ class VscodeProvider(BaseProvider):
 
     def __init__(self):
         self.catalog: dict[str, dict[str, dict]] = {}
+        self.unresolved: dict[str, str] = {}        # source → why the gallery's answer couldn't be read
         self.malicious: dict[str, bytes | None] = {}    # the list this sync filters by, and stores
         self._lock = threading.Lock()
 
@@ -265,7 +267,12 @@ class VscodeProvider(BaseProvider):
                 catalog = self._select(client, source, say, notes, errors, mirror_dir)
         except Exception as e:  # noqa: BLE001 — reported; desktop/server need no gallery
             errors.append(f"{source.name}: extensions not resolved — {e}")
-            return ResolvedSource(source, builds_only, notes, errors)
+            # Its units still sync, and fail: a sync that left them out would
+            # look whole, and be recorded as a point without them.
+            with self._lock:
+                self.catalog.pop(source.identity, None)
+                self.unresolved[source.identity] = str(e)
+            return ResolvedSource(source, units, notes, errors)
         platforms = self._effective(source)[1]
         installable = any(mp.pick_versions(e, p, prerelease=sel.prerelease)
                           for e in catalog.values() for p in platforms)
@@ -275,6 +282,7 @@ class VscodeProvider(BaseProvider):
             return ResolvedSource(source, builds_only, notes, errors)
         with self._lock:
             self.catalog[source.identity] = catalog
+            self.unresolved.pop(source.identity, None)
         return ResolvedSource(source, units, notes, errors)
 
     def _select(self, client, source, say, notes, errors, mirror_dir) -> dict[str, dict]:
@@ -525,6 +533,8 @@ class VscodeProvider(BaseProvider):
 
     def _fetch_extensions(self, unit, say):
         catalog = self.catalog.get(unit.source)
+        if catalog is None and unit.source in self.unresolved:
+            raise RuntimeError(f"extensions not resolved — {self.unresolved[unit.source]}")
         if catalog is None:
             raise RuntimeError(f"{unit.name}: the extension selection was not resolved "
                                "in this process — sync resolves first; re-run the sync")

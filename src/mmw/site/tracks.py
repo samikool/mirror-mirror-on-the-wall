@@ -18,6 +18,7 @@ import posixpath
 from dataclasses import dataclass, field
 from datetime import timezone
 from email.utils import parsedate_to_datetime
+from itertools import chain
 from typing import Callable
 
 from mmw.core.apt_index import release_body
@@ -31,6 +32,16 @@ _DECOMPRESS = {"": lambda b: b, ".xz": lzma.decompress, ".lzma": lzma.decompress
 _INDEX_STEMS = ("Packages", "Sources")
 # A Release named before its only InRelease could be read: by that file's checksum.
 PLACEHOLDER_PREFIX = "release:inrelease-"
+
+
+WAITING_PREFIX = "waiting:"
+
+
+def waiting_ident(ident: str) -> str:
+    """The ident of what waits beside the point `ident`: a part of the same
+    Release that arrived with files missing, kept apart so the point it would
+    join is served meanwhile (`SiteDB.import_point`)."""
+    return WAITING_PREFIX + hashlib.sha256(ident.encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -149,20 +160,58 @@ def _referenced(lines, stem: str, base: str) -> set[str]:
             if ln.startswith("Filename:"):
                 out.add(_join(base, ln.split(":", 1)[1].strip()))
         return out
-    directory, in_files = None, False
-    for ln in lines:
+    for directory, names in _source_stanzas(lines):
+        out |= {_join(base, f"{directory}/{name}") for name in names}
+    return out
+
+
+def _source_stanzas(lines):
+    """(Directory:, {file name: its SHA256, or None}) per stanza of a Sources
+    index. A stanza's fields come in any order: Debian writes Directory:
+    after its file lists, Ubuntu before."""
+    directory, names, field_ = None, {}, ""
+    for ln in chain(lines, ("",)):
         if not ln.strip():
-            directory, in_files = None, False
+            if directory is not None:
+                yield directory, names
+            directory, names, field_ = None, {}, ""
         elif ln[0].isspace():
-            if in_files and directory is not None:
-                parts = ln.split()
-                if len(parts) >= 3:
-                    out.add(_join(base, f"{directory}/{parts[-1]}"))
+            parts = ln.split()
+            if len(parts) >= 3 and (field_ == "Files" or field_.startswith("Checksums-")):
+                if field_ == "Checksums-Sha256":
+                    names[parts[-1]] = parts[0]
+                else:
+                    names.setdefault(parts[-1], None)
         else:
-            key = ln.split(":", 1)[0]
-            in_files = key == "Files" or key.startswith("Checksums-")
-            if key == "Directory":
+            field_ = ln.split(":", 1)[0]
+            if field_ == "Directory":
                 directory = ln.split(":", 1)[1].strip()
+
+
+def untied_sources(files: dict[str, str], track: str, read, donors: dict[str, set[str]]) -> dict[str, tuple[str, str]]:
+    """Source files a suite's point should hold and doesn't: mmw up to 1.5.14
+    left Debian's in the repository's files no Release names. `{path:
+    (checksum, the Sources index naming it)}` for each one `donors` (path →
+    its checksums there) has as the index states it."""
+    base = track.split("/dists/", 1)[0] if "/dists/" in track else track
+    out: dict[str, tuple[str, str]] = {}
+    for stem, variants in _indexes(files, track).items():
+        if not stem.endswith("/Sources"):
+            continue
+        for v in variants:
+            data = read(v)
+            if data is None:
+                continue
+            try:
+                for directory, names in _source_stanzas(_index_lines(data, v[len(stem):])):
+                    for name, want in names.items():
+                        path = _join(base, f"{directory}/{name}")
+                        have = donors.get(path, ()) if path not in files else ()
+                        if want in have or (want is None and len(have) == 1):
+                            out[path] = (want or next(iter(have)), v)
+            except (OSError, EOFError, lzma.LZMAError, ValueError):
+                continue
+            break
     return out
 
 

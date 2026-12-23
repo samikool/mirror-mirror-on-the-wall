@@ -600,6 +600,7 @@ source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
     { name = "h2" },
+    { name = "httpcore" },
     { name = "httpx" },
     { name = "packaging" },
     { name = "pydantic" },
@@ -624,7 +625,8 @@ dev = [
 requires-dist = [
     { name = "cryptography", specifier = ">=44.0.0" },
     { name = "h2", specifier = ">=4.3.0" },
-    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "httpcore", specifier = ">=1.0.9,<1.1" },
+    { name = "httpx", specifier = ">=0.28.1,<0.29" },
     { name = "packaging", specifier = ">=25.0" },
     { name = "pydantic", specifier = ">=2.13.4,<3" },
     { name = "textual", specifier = ">=8.2.8,<9" },

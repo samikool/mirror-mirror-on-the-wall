@@ -712,7 +712,7 @@ class RootApply:
                 db.drop_unused_states(repo)
 
         if disk_io.ops.is_dir(root):
-            render_derived(str(root), say=lambda m: say(f"  {m}"))
+            render_derived(str(root), say=lambda m: say(f"  {m}"), keep=db.network_files())
         if self.record:
             db.record_applied(header.created, header.previous, "full" if header.full else "delta", header.network)
             if not self.stale and (header.format != 3 or header.selection):

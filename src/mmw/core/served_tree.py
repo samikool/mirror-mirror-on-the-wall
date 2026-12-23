@@ -184,9 +184,10 @@ def _write_pages(pages) -> int:
     return sum(disk_io.ops.write_if_changed(Path(path), data) for path, data in pages)
 
 
-def render_derived(root, say=None, **io) -> None:
+def render_derived(root, say=None, *, keep=(), **io) -> None:
     """Run each shipped renderer; with none left, remove the directory it
-    owned (only if it carries the renderer's mark — never someone else's).
+    owned (only if it carries the renderer's mark — never someone else's), and
+    its far-side notes — but for those in `keep`, what the tree still serves.
     `io` (`write_pages`, `stop`) is mmw's own disk layer, passed through."""
     import inspect
     import runpy
@@ -205,5 +206,6 @@ def render_derived(root, say=None, **io) -> None:
                 disk_io.ops.make_readable(page, disk_io.ops.ENTER if disk_io.ops.is_dir(page) else disk_io.ops.READ)
         elif disk_io.ops.is_dir(root / owned / RENDERED_MARK):
             disk_io.ops.rmtree(root / owned)
-            for name in companions:          # its far-side notes go with it
-                disk_io.ops.unlink(root / name, missing_ok=True)
+            for name in companions:
+                if name not in keep:
+                    disk_io.ops.unlink(root / name, missing_ok=True)

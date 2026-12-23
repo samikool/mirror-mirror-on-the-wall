@@ -253,3 +253,24 @@ def test_a_repository_with_nothing_served_yet_moves_whole(hosts, tmp_path):  # n
         assert [p.ident for t in db.tracks(key) for p in db.points(t.id, stubs=True)] == ["content:c1"]
     with SiteDB(read_root(str(r2)).home) as db:
         assert db.repo_state(key) is None
+
+
+def test_tidying_a_moved_pypi_takes_its_pages_and_leaves_the_notes(hosts, tmp_path):  # noqa: F811
+    from bandersnatch_tree import make_tree
+    from mmw.core.served_tree import render_derived
+    from mmw.providers.pypi.bandersnatch import find_bandersnatch
+    from mmw.site.provider_tree import adopt_provider_tree
+    *_, r1, r2 = _split(hosts, tmp_path)
+    home1, home2 = (read_root(str(r)).home for r in (r1, r2))
+    adopt_provider_tree(home2, find_bandersnatch(make_tree(tmp_path / "bs", {
+        "Demo": [("demo-1.0-py3-none-any.whl", b"w")]})))
+    ops.move_repo(open_set(), "pypi", "r1")
+    assert (r2 / "pypi.org/simple/demo").is_dir()                 # served there until tidy
+    ops.tidy_set(open_set())
+    assert not (r2 / "pypi.org").exists() and (r1 / "pypi.org/simple/demo").is_dir()
+    assert ops.verify(home1) == [] == ops.verify(home2)
+    # A mirror an older mmw tidied: the pages go, a note the tree still serves doesn't.
+    (r2 / "pypi.org/.mmw-rendered").mkdir(parents=True)
+    (r2 / "PYPI.md").write_text("notes")
+    render_derived(r2, keep={"PYPI.md"})
+    assert not (r2 / "pypi.org").exists() and (r2 / "PYPI.md").exists()

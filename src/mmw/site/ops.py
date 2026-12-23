@@ -175,7 +175,7 @@ def _render(roots: Roots, db: SiteDB | None = None) -> None:
         refresh(db, roots)
     for root in roots.all:
         if disk_io.ops.is_dir(root.path):
-            render_derived(str(root.path))
+            render_derived(str(root.path), keep=db.network_files())
 
 
 @contextmanager
@@ -1225,7 +1225,7 @@ def repair(home: Path) -> int:
         for r in roots.all:                       # derived, so not in the store either
             if pypi_render.unfinished(r.path):
                 pypi_render.forget(r.path)
-                render_derived(str(r.path))
+                render_derived(str(r.path), keep=db.network_files())
                 fixed += 1
     return fixed
 
@@ -1644,6 +1644,8 @@ def tidy_here(home: Path, progress=None) -> list[str]:
                         progress(rel)
             db.set_meta(k, "{}")
             done.append(rec.get("label", k.split(":", 1)[1]))
+        if done:                                  # PyPI's pages were made from the files that went
+            render_derived(str(path), keep=db.network_files())
         roots.store(roots.primary).gc(roots.referenced(db, roots.primary))
     return done
 

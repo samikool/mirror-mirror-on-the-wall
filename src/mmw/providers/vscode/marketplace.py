@@ -6,10 +6,11 @@ every version is needed), headers and paging by ResultCount.
 """
 import random
 import re
-import time
 import uuid
 
 import httpx
+
+from mmw.core.http import HostUnavailable, json_answer, network_error, pause
 
 GALLERY_URL = "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery"
 CLIENT_VERSION = "1.95.0"          # what the requests say they are, as vscodeoffline does
@@ -67,8 +68,10 @@ def query(client, criteria: list[dict], *, page_size: int, page: int = 1,
         retry_after = 0.0
         try:
             resp = client.post(GALLERY_URL, json=body, headers=_headers())
+        except HostUnavailable as e:
+            raise MarketplaceError(str(e)) from None
         except httpx.HTTPError as e:
-            last = f"{type(e).__name__}: {e}"
+            last = network_error(e)
         else:
             if resp.status_code == 200:
                 break
@@ -87,12 +90,16 @@ def query(client, criteria: list[dict], *, page_size: int, page: int = 1,
             wait = max(retry_after, delay * (1 + random.random() / 2))
             if on_wait:
                 on_wait(f"marketplace: {last} — retrying in {wait:.0f}s")
-            time.sleep(wait)
+            pause(wait)
             delay *= 2
     else:
         raise MarketplaceError(f"gallery still failing ({last}) after {ATTEMPTS} attempts")
     try:
-        result = resp.json()["results"][0]
+        answer = json_answer(resp.content)
+    except ValueError as e:
+        raise MarketplaceError(f"the gallery can't be read: {e}") from None
+    try:
+        result = answer["results"][0]
         exts = list(result["extensions"])
         total = next((m["metadataItems"][0]["count"] for m in result.get("resultMetadata") or []
                       if m.get("metadataType") == "ResultCount"), len(exts))

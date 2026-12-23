@@ -526,7 +526,12 @@ def record_repository(pool, repo, units, mirror_dir, stamp, *, refs=None, comple
                     read_blob, [raw for _, raw, _ in members])
     full.update(extra_sink.rows)
     recorded = []
-    for draft in split_repo(pool, repo, full, settings, stamp):
+    broken = False
+    for draft in sorted(split_repo(pool, repo, full, settings, stamp), key=lambda d: d.track == ''):
+        if broken and draft.track == '':
+            # Files no suite lists: what a suite that came half brought (upstream
+            # republished meanwhile). They are nobody's state; the next sync tells.
+            continue
         memberships = []
         for unit, raw, drafts in members:
             own = drafts.get(draft.track)
@@ -542,6 +547,7 @@ def record_repository(pool, repo, units, mirror_dir, stamp, *, refs=None, comple
                                for p, (cs, k, h) in raw.items()), read_blob, [raw for _, raw in memberships])
         problems = check_suite(projection, draft.track, _reader(pool, projection))
         if problems:
+            broken = True
             if failed is not None:
                 failed.append(f'{repo}: {draft.fields.get("Suite") or draft.track}')
             if say is not None:

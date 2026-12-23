@@ -290,16 +290,23 @@ class StepCustom(WizardStep):
     def _resolve_url_placeholder_worker(self, url: str, placeholder: str, gen: int) -> None:
         try:
             drafts = []
-            for arch, result in discover.probe_arch_placeholder(url, placeholder):
+            with discover.watching() as missed:
+                found = discover.probe_arch_placeholder(url, placeholder)
+            for arch, result in found:
                 draft = SourceDraft(url=url.replace(placeholder, arch), provider=result.provider)
                 if result.provider == "apt":
                     draft.set_dimension("suites", result.suites, chosen=[], enumerated=True)
                 drafts.append(draft)
-            self.app.call_from_thread(self._on_url_placeholder_resolved, drafts, gen)
+            self.app.call_from_thread(self._on_url_placeholder_resolved, drafts, gen, discover.unasked_arches(missed))
         except Exception as exc:
             self.app.call_from_thread(self._worker_failed, "architecture probe", exc)
 
-    def _on_url_placeholder_resolved(self, drafts: list[SourceDraft], gen: int) -> None:
+    def _say_unasked(self, unasked: str) -> None:
+        if unasked:
+            self.app.notify(f"{unasked}. If the repository has it, it isn't listed here: try again.",
+                            title="$(ARCH)", severity="warning", timeout=20)
+
+    def _on_url_placeholder_resolved(self, drafts: list[SourceDraft], gen: int, unasked: str = "") -> None:
         if gen != self._probe_gen:
             return                                  # a newer probe is in flight
         if not drafts:
@@ -307,10 +314,11 @@ class StepCustom(WizardStep):
             self._bundle = []
             status = self.query_one("#detect-status", Label)
             status.update(
-                "[$mmw-error]✗ $(ARCH) resolved to no architecture — repository unreachable?[/]"
+                f"[$mmw-error]✗ $(ARCH) resolved to no architecture — {escape(unasked or 'repository unreachable?')}[/]"
             )
             status.display = True
             return
+        self._say_unasked(unasked)
         self._display_drafts(len(drafts), drafts)
 
     def _on_detect(self, url: str, result: "discover.DetectResult", gen: int) -> None:
@@ -440,14 +448,16 @@ class StepCustom(WizardStep):
     @work(thread=True, exit_on_error=False)
     def _resolve_placeholder_worker(self, entries: list[AptEntry], gen: int) -> None:
         try:
-            resolved = resolve_placeholders(entries)
+            with discover.watching() as missed:
+                resolved = resolve_placeholders(entries)
             drafts = drafts_from_entries(resolved)
-            self.app.call_from_thread(self._on_placeholders_resolved, resolved, drafts, gen)
+            self.app.call_from_thread(self._on_placeholders_resolved, resolved, drafts, gen,
+                                      discover.unasked_arches(missed))
         except Exception as exc:
             self.app.call_from_thread(self._worker_failed, "architecture probe", exc)
 
     def _on_placeholders_resolved(
-        self, entries: list[AptEntry], drafts: list[SourceDraft], gen: int
+        self, entries: list[AptEntry], drafts: list[SourceDraft], gen: int, unasked: str = ""
     ) -> None:
         if gen != self._probe_gen:
             return                                  # a newer paste is in flight
@@ -456,12 +466,13 @@ class StepCustom(WizardStep):
             self._bundle = []
             status = self.query_one("#detect-status", Label)
             status.update(
-                "[dim]$(ARCH) resolved to no architecture — repository unreachable?[/]"
+                f"[dim]$(ARCH) resolved to no architecture — {escape(unasked or 'repository unreachable?')}[/]"
             )
             status.display = True
             self.query_one("#fields-container").display = False
             self.query_one("#bulk-row").display = False
             return
+        self._say_unasked(unasked)
         self._display_drafts(len(entries), drafts)
 
     def _display_drafts(self, entry_count: int, drafts: list[SourceDraft]) -> None:

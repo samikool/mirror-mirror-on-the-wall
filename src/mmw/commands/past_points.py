@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from mmw.commands.common import eprint, interruptible, load_config_or_none
+from mmw.commands.common import eprint, interruptible, load_config_or_none, stop_on_interrupt
 from mmw.core import past_points as pp
 from mmw.core.config import MirrorConfig
 
@@ -131,7 +131,6 @@ def report_lines(target: Target, report: pp.PastPointsReport) -> list[str]:
 def run(cfg_dir: Path, *, as_of: str | None, from_url: str | None, repo: str | None) -> int:
     import typer
 
-    from mmw.core.sync_engine import SyncEvents
     cfg = load_config_or_none(cfg_dir)
     if cfg is None:
         return 1
@@ -141,14 +140,22 @@ def run(cfg_dir: Path, *, as_of: str | None, from_url: str | None, repo: str | N
     except (ValueError, LookupError) as e:
         eprint(str(e))
         return 1
+    from mmw.commands.mirror import Progress
     code = 0
     for target in targets:
         typer.echo(f"Found: {target.describe()}")
+        progress = Progress()
         try:
-            report = pp.add_past_points(cfg, mirror_dir, target.repo, target.archive, target.name,
-                                        target.stamp, events=SyncEvents(phase=lambda t: typer.echo(f"  {t}")))
+            with stop_on_interrupt() as stop:
+                report = pp.add_past_points(
+                    cfg, mirror_dir, target.repo, target.archive, target.name, target.stamp, stop_event=stop,
+                    around=progress.ticking, events=progress.events(
+                        progress=lambda name, result: progress.file(name, result) if result.error else None,
+                        phase=lambda t: typer.echo(f"  {t}")))
         except (pp.PastPointsFailed, LookupError, InterruptedError) as e:
             eprint(f"{target.label}: {e}")
+            if stop.is_set():
+                raise KeyboardInterrupt from None
             code = 1
             continue
         for line in report_lines(target, report):

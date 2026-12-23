@@ -160,9 +160,9 @@ class RealFetcher:
     def _get(self, url: str) -> bytes:
         import httpx
 
-        from mmw.core.http import retrying_client
+        from mmw.core.http import network_error, request_scope, retrying_client
         try:
-            with retrying_client(timeout=self.timeout, follow_redirects=True) as c, c.stream("GET", url) as r:
+            with request_scope(self.stop_event), retrying_client(timeout=self.timeout, follow_redirects=True) as c, c.stream("GET", url) as r:
                 r.raise_for_status()
                 buf = bytearray()
                 for chunk in r.iter_bytes():
@@ -170,7 +170,7 @@ class RealFetcher:
                     buf += chunk
                 return bytes(buf)
         except httpx.HTTPError as e:
-            raise FetchError(f"couldn't fetch {url}: {e}") from e
+            raise FetchError(f"couldn't fetch {url}: {network_error(e)}") from e
 
     def _run(self, cmd: list[str]) -> subprocess.CompletedProcess:
         """`cmd`'s output, killed when Stop is pressed or it overruns."""

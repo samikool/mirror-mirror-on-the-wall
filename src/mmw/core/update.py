@@ -33,8 +33,10 @@ def checks_disabled(cfg=None) -> bool:
 
 
 def _http_fetch(url: str, timeout: float) -> bytes:
-    import httpx
-    return httpx.get(url, timeout=timeout, follow_redirects=True).raise_for_status().content
+    """`timeout` is for the whole answer: read by read, a trickle never ends."""
+    from mmw.core.http import plain_client, request_scope
+    with request_scope(within=timeout), plain_client(timeout=timeout, follow_redirects=True) as client:
+        return client.get(url).raise_for_status().content
 
 
 def newest_release(fetch=None, timeout: float = 2.0, current: str | None = None) -> str | None:

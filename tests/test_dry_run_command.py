@@ -46,9 +46,9 @@ def env(tmp_path, monkeypatch):
              "cfg_dir": tmp_path}
 
     monkeypatch.setattr(dry_run_cmd, "resolve_and_report",
-                        lambda cfg, echo=None: (state["mirrors"], state["errors"]))
+                        lambda cfg, **_kw: (state["mirrors"], state["errors"]))
 
-    def fake_fetch(provider, mirror):
+    def fake_fetch(provider, mirror, **_kw):
         if state["raise"] is not None:
             raise state["raise"]
         return state["packages"]

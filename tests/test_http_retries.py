@@ -1,5 +1,6 @@
 """Server cooldowns are shared by all HTTP paths, including streams."""
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from email.utils import formatdate
 
@@ -134,13 +135,13 @@ def test_transport_failure_retries_and_closes_error_response_before_wait(clock):
 def test_redirects_respect_retry_after(clock):
     def respond(request):
         if request.url.path == "/old":
-            return httpx.Response(302, headers={"Location": "/new", "Retry-After": "600"})
+            return httpx.Response(302, headers={"Location": "/new", "Retry-After": "200"})
         return httpx.Response(200)
 
     with http.retrying_client(transport=httpx.MockTransport(respond), trust_env=False,
                              follow_redirects=True) as client:
         assert client.get("https://repo.test/old").status_code == 200
-    assert clock.now == 600
+    assert clock.now == 200
 
 
 def test_no_header_rate_limit_uses_conservative_default(clock):
@@ -151,30 +152,30 @@ def test_no_header_rate_limit_uses_conservative_default(clock):
 
 
 def test_retry_after_on_permanent_answer_still_pauses_next_request(clock):
-    responses = iter([httpx.Response(403, headers={"Retry-After": "600"}), httpx.Response(200)])
+    responses = iter([httpx.Response(403, headers={"Retry-After": "200"}), httpx.Response(200)])
     with http.retrying_client(transport=httpx.MockTransport(lambda r: next(responses)), trust_env=False) as client:
         assert client.get("https://repo.test/private").status_code == 403
         assert clock.now == 0  # don't retry a permanent refusal
         assert client.get("https://repo.test/public").status_code == 200
-    assert clock.now == 600
+    assert clock.now == 200
 
 
 def test_stop_interrupts_wait_and_does_not_clear_shared_cooldown(clock):
     stop = threading.Event()
     stop.set()
-    http.COOLDOWNS.defer("repo.test", 600)
+    http.COOLDOWNS.defer("https://repo.test", 200)
     with http.request_scope(stop), pytest.raises(InterruptedError):
-        http.COOLDOWNS.wait("repo.test")
+        http.COOLDOWNS.wait("https://repo.test")
     assert clock.now == 0
-    http.COOLDOWNS.wait("repo.test")
-    assert clock.now == 600
+    http.COOLDOWNS.wait("https://repo.test")
+    assert clock.now == 200
 
 
 def test_later_shorter_delay_cannot_shorten_existing_cooldown(clock):
-    http.COOLDOWNS.defer("repo.test", 600)
-    http.COOLDOWNS.defer("repo.test", 1)
-    http.COOLDOWNS.wait("repo.test")
-    assert clock.now == 600
+    http.COOLDOWNS.defer("https://repo.test", 200)
+    http.COOLDOWNS.defer("https://repo.test", 1)
+    http.COOLDOWNS.wait("https://repo.test")
+    assert clock.now == 200
 
 
 def test_worker_client_waits_for_another_clients_limit_and_stop_interrupts_it(monkeypatch):
@@ -183,12 +184,8 @@ def test_worker_client_waits_for_another_clients_limit_and_stop_interrupts_it(mo
     waiting = threading.Event()
     requests = []
 
-    class Stop(threading.Event):
-        def wait(self, timeout=None):
-            waiting.set()
-            return super().wait(timeout)
-
-    stop = Stop()
+    stop, sleep = threading.Event(), time.sleep
+    monkeypatch.setattr(http.time, "sleep", lambda seconds: (waiting.set(), sleep(seconds)))
 
     def worker():
         def respond(request):
@@ -201,7 +198,7 @@ def test_worker_client_waits_for_another_clients_limit_and_stop_interrupts_it(mo
             client.get("https://repo.test/Release")
 
     with http.retrying_client(transport=httpx.MockTransport(
-        lambda r: httpx.Response(429, headers={"Retry-After": "3600"}),
+        lambda r: httpx.Response(429, headers={"Retry-After": "300"}),
     ), trust_env=False) as first:
         assert first.get("https://repo.test/package.deb").status_code == 429
 

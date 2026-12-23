@@ -24,8 +24,12 @@ own answer to the same three questions and they disagreed:
   indistinguishable from a successful sync. `@interruptible` turns it into one
   line and exit 130 for every verb.
 """
+import contextlib
 import functools
+import os
+import signal
 import sys
+import threading
 from pathlib import Path
 
 from mmw.core import config
@@ -68,6 +72,31 @@ def load_config_or_none(cfg_dir: Path = Path("."), err=eprint) -> "config.Config
     except ConfigError as e:
         err(str(e))
         return None
+
+
+@contextlib.contextmanager
+def stop_on_interrupt():
+    """An Event that Ctrl-C sets, for work that ends itself when it is: the
+    caller then raises KeyboardInterrupt. A second Ctrl-C ends mmw at once
+    (every write is one a kill may cut off)."""
+    stop = threading.Event()
+    on_main = threading.current_thread() is threading.main_thread()
+    if not on_main or signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+        yield stop
+        return
+
+    def pressed(*_):
+        # os.write: a print here could interrupt one it can't be called within.
+        if stop.is_set():
+            os.write(2, b"\nStopped at once.\n")
+            os._exit(INTERRUPTED)
+        stop.set()
+        os.write(2, b"\nStopping\xe2\x80\xa6 (Ctrl-C again: at once)\n")
+    previous = signal.signal(signal.SIGINT, pressed)
+    try:
+        yield stop
+    finally:
+        signal.signal(signal.SIGINT, previous)
 
 
 def interruptible(fn):

@@ -13,7 +13,6 @@ project documents itself against: "a cron sync that silently did nothing is
 worse than one that fails". Nothing covered `commands/mirror.py`'s exit
 logic at all, which is why it stayed alive.
 """
-import concurrent.futures
 from pathlib import Path
 
 import pytest
@@ -156,14 +155,14 @@ def test_executor_is_shut_down_even_when_the_pool_cannot_open(tmp_path, monkeypa
     monkeypatch.setattr(mirror_cmd, "resolve_sources", lambda *a, **k: ([_mirror()], [], []))
 
     shut = []
-    real = concurrent.futures.ThreadPoolExecutor
+    real = mirror_cmd.NetworkExecutor
 
     class Tracking(real):
         def shutdown(self, *a, **k):
             shut.append(True)
             return super().shutdown(*a, **k)
 
-    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", Tracking)
+    monkeypatch.setattr(mirror_cmd, "NetworkExecutor", Tracking)
 
     def boom(*a, **k):
         raise OSError(28, "No space left on device")

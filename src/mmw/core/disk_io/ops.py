@@ -152,16 +152,17 @@ def copy_file(src, dst) -> None:
     shutil.copyfile(src, dst)
 
 
-def reap_older_than(directory, cutoff: float) -> None:
-    """Remove the plain files in `directory` last modified before `cutoff`;
-    anything that will not go, or a missing directory, is left alone."""
+def reap_older_than(directory, cutoff: float, *, but: str = "") -> None:
+    """Remove the plain files in `directory` last modified before `cutoff`
+    (`but`: not those whose name starts so); anything that will not go, or a
+    missing directory, is left alone."""
     try:
         entries = list(Path(directory).iterdir())
     except OSError:
         return
     for f in entries:
         try:
-            if f.is_file() and f.stat().st_mtime < cutoff:
+            if not (but and f.name.startswith(but)) and f.is_file() and f.stat().st_mtime < cutoff:
                 f.unlink()
         except OSError:
             pass
@@ -206,6 +207,10 @@ open_file = open
 open_fd = os.open
 fsync = os.fsync
 gzip_open = gzip.open
+
+
+def touch_now(path) -> None:
+    os.utime(path)
 
 
 def stat(path) -> os.stat_result:

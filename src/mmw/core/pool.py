@@ -699,6 +699,8 @@ def exclusive_pool_lock(mirror_dir: Path, what: str = "operation"):
 
 
 _TMP_MAX_AGE = 24 * 3600  # crash leftovers older than this are reaped at init
+KEPT_PART = "kept-"        # …except the parts of files a sync couldn't finish (`downloader._kept_part`)
+_KEPT_MAX_AGE = 14 * 24 * 3600
 
 
 def _write_download_sources(conn: sqlite3.Connection, rows: list[tuple]) -> None:
@@ -1258,7 +1260,9 @@ class Pool:
     def _reap_stale_tmp(self) -> None:
         """Remove crash leftovers from .pool/tmp — but never fresh files that a
         concurrently running sync may still be writing."""
-        disk_io.ops.reap_older_than(self._tmp_dir, time.time() - _TMP_MAX_AGE)
+        now = time.time()
+        disk_io.ops.reap_older_than(self._tmp_dir, now - _TMP_MAX_AGE, but=KEPT_PART)
+        disk_io.ops.reap_older_than(self._tmp_dir, now - _KEPT_MAX_AGE)
 
     @contextmanager
     def _read(self):

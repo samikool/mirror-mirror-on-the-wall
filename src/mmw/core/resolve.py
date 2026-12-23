@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from mmw.core.config import MirrorConfig, SourceConfig
+from mmw.core.http import network_error, request_scope
 
 
 @dataclass
@@ -57,6 +58,11 @@ def _dimension_notes(
     return lines
 
 
+def _why(e: Exception) -> str:
+    import httpx
+    return network_error(e) if isinstance(e, httpx.HTTPError) else f"{type(e).__name__}: {e}"
+
+
 def resolve_sources(
     sources: list[SourceConfig],
     *,
@@ -71,11 +77,15 @@ def resolve_sources(
     mirrors: list[MirrorConfig] = []
     notes: list[str] = []
     errors: list[str] = []
+    stop = getattr(context, "stop_event", None)
     for src in sources:
+        if stop is not None and stop.is_set():
+            break
         try:
-            r = resolve_source(src, progress=progress, context=context)
+            with request_scope(stop):
+                r = resolve_source(src, progress=progress, context=context)
         except Exception as e:  # noqa: BLE001 — one source must not sink the rest
-            errors.append(f"{src.name}: could not be resolved — {type(e).__name__}: {e}")
+            errors.append(f"{src.name}: could not be resolved — {_why(e)}")
             continue
         mirrors.extend(r.mirrors)
         notes.extend(r.notes)

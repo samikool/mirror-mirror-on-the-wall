@@ -184,7 +184,7 @@ def test_repair_cannot_add_metadata_and_rolls_back(tmp_path):
 
 
 def test_retry_respects_server_backoff(incomplete, tmp_path, monkeypatch):
-    from mmw.core.http import RetryTransport
+    from mmw.core.http import RetryTransport, host_of
 
     _, unit, missing, _, _ = incomplete
     events = []
@@ -195,6 +195,12 @@ def test_retry_respects_server_backoff(incomplete, tmp_path, monkeypatch):
 
         def defer(self, host, seconds):
             events.append(("defer", seconds))
+
+        def failed(self, host, why, **_kw):
+            pass
+
+        def answered(self, host):
+            pass
 
     calls = []
 
@@ -209,8 +215,8 @@ def test_retry_respects_server_backoff(incomplete, tmp_path, monkeypatch):
     with Pool(tmp_path) as pool:
         assert repair(pool, unit).ok
     assert calls == [missing.url, missing.url]
-    assert events == [("wait", httpx.URL(missing.url).host), ("defer", 7),
-                      ("wait", httpx.URL(missing.url).host)]
+    assert events == [("wait", host_of(missing.url)), ("defer", 7),
+                      ("wait", host_of(missing.url))]
 
 
 def test_tui_retry_button_repairs_without_discovery(incomplete, tmp_path):

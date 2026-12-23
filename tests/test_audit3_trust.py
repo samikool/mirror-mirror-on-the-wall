@@ -221,7 +221,7 @@ def test_a_signature_upstream_doesnt_have_is_left_out(read, missing):
 
 
 def test_a_flat_repository_without_a_release_is_still_one():
-    assert [f.repo_path for f in _flat_files(_Upstream(Packages=b"x"))] == ["Packages"]
+    assert [f.repo_path for f in _flat_files(_Upstream(Packages=b"Package: x\nFilename: x.deb\n"))] == ["Packages"]
 
 
 # ── what was adopted into a root over ssh is asked there ────────────────────

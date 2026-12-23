@@ -8,9 +8,10 @@ latest — vscodeoffline's trick.
 """
 import json
 import random
-import time
 
 import httpx
+
+from mmw.core.http import HostUnavailable, json_answer, network_error, pause
 
 UPDATE_URL = "https://update.code.visualstudio.com/api/update/{ident}/{quality}/{commit}"
 OLD_COMMIT = "7c4205b5c6e52a53b81c69d2b2dc8a627abaa0ba"
@@ -37,8 +38,10 @@ def latest(client, ident: str, quality: str, *, on_wait=None) -> dict | None:
     for attempt in range(ATTEMPTS):
         try:
             resp = client.get(url)
+        except HostUnavailable as e:
+            raise RuntimeError(f"update API: {e}") from None
         except httpx.HTTPError as e:
-            last = f"{type(e).__name__}: {e}"
+            last = network_error(e)
         else:
             if resp.status_code in (204, 404):
                 return None
@@ -51,12 +54,15 @@ def latest(client, ident: str, quality: str, *, on_wait=None) -> dict | None:
             wait = delay * (1 + random.random() / 2)
             if on_wait:
                 on_wait(f"update API: {last} for {ident} — retrying in {wait:.0f}s")
-            time.sleep(wait)
+            pause(wait)
             delay *= 2
     else:
         raise RuntimeError(f"update API still failing ({last}) for {ident}/{quality} "
                            f"after {ATTEMPTS} attempts")
-    data = resp.json()
+    try:
+        data = json_answer(resp.content)
+    except ValueError as e:
+        raise RuntimeError(f"update API for {ident}/{quality}: {e}") from None
     missing = [k for k in _REQUIRED if not data.get(k)]
     if missing:
         raise ValueError(f"update API answer for {ident}/{quality} lacks {', '.join(missing)}")

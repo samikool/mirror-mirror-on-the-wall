@@ -121,7 +121,8 @@ def test_persistent_403_still_fails_with_bounded_retries():
 def test_rate_limit_respects_retry_after(monkeypatch):
     import httpx
     waits = []
-    monkeypatch.setattr(mp.time, 'sleep', waits.append)
+    from mmw.core import http
+    monkeypatch.setattr(http.time, 'sleep', waits.append)
     up = FakeUpstream()
     calls = []
     def respond(request):

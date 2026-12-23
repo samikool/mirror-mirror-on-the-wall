@@ -34,7 +34,7 @@ from packaging.version import InvalidVersion
 from mmw.core import disk_io
 from mmw.core.disk_io import DiskStats, Lane
 from mmw.core.disk_io.writer import BatchWriter
-from mmw.core.http import retrying_client
+from mmw.core.http import json_answer, network_error, retrying_client
 
 SIMPLE_URL = "https://pypi.org/simple/"
 ACCEPT = "application/vnd.pypi.simple.v1+json"
@@ -399,7 +399,7 @@ def _fetch_page(client: httpx.Client, name: str):
     if resp.status_code == 404:
         return None
     resp.raise_for_status()
-    body = resp.json()
+    body = json_answer(resp.content)
     if not isinstance(body, dict) or not isinstance(body.get("files"), list):
         raise ValueError("the answer isn't a project page")
     meta = body.get("meta")
@@ -421,7 +421,7 @@ def refresh(cache: IndexCache, client_factory, *, threads: int, say=None, stop_e
         resp = client.get(SIMPLE_URL, headers={"Accept": ACCEPT})
         resp.raise_for_status()
         listed = {canonicalize_name(p["name"]): int(p.get("_last-serial") or 0)
-                  for p in resp.json().get("projects", [])}
+                  for p in json_answer(resp.content).get("projects", [])}
         have = cache.serials()
         gone = [n for n in have if n not in listed]
         if len(gone) > MAX_DROP and len(gone) > MAX_DROP_FRACTION * len(have):
@@ -557,7 +557,7 @@ def fetch_metadata(cache: IndexCache, files: list[DistFile], client_factory, *, 
                     return f, body, None
                 resp.raise_for_status()
             except httpx.HTTPError as e:
-                return f, None, str(e)
+                return f, None, network_error(e)
             if sha256(resp.content).hexdigest() != f.metadata_sha256:
                 return f, None, "core metadata does not match its sha256"
             return f, resp.content, None

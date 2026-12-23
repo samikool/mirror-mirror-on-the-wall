@@ -270,7 +270,7 @@ class MmwApp(SectionedApp):
             self._resolve_stop.set()
         self._resolve_gen += 1
         if self._resolve_section is not None:
-            self._resolve_section.end_resolution("Resolution cancelled; the current request is finishing.")
+            self._resolve_section.end_resolution("Resolution cancelled.")
 
     def on_unmount(self) -> None:
         # Quitting must not wait for a resolve still running in its thread.
@@ -310,6 +310,8 @@ class MmwApp(SectionedApp):
             self.notify("No sources configured — press a in Sources to add one.",
                         severity="warning")
             return
+        from mmw.core import http
+        http.COOLDOWNS.forgive()        # a new run asks every host again
         cfg = self.cfg
         self._resolving = True
         self._resolve_stop = threading.Event()

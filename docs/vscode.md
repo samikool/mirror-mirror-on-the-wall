@@ -87,7 +87,9 @@ What Microsoft itself doesn't have doesn't hold the rest back for good. A file
 that is listed but answered with 404 fails that sync. If the next sync gets the
 same answer, it is left out and named (⚠): the version or build before it stays
 in its place, and every sync asks for it again. A build the update API stops
-naming stays too, with a warning. When Microsoft pulls a build and names an
+naming stays too, with a warning. An extension the Marketplace no longer names is
+kept for one sync, with a warning, and leaves if the next sync doesn't find it
+either. When Microsoft pulls a build and names an
 older one the latest, so does the mirror.
 
 A package is checked against the SHA-256 the Marketplace states. Files with

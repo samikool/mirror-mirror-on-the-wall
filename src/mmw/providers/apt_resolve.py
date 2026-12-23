@@ -54,9 +54,10 @@ def resolve_apt(src: SourceConfig, *, progress: Callable[[str], None] | None = N
 
     if not resolved.suites:
         say(f"{src.name}: listing suites…")
-        found = discover.list_suites(src.url)
+        with discover.watching() as missed:
+            found = discover.list_suites(src.url)
         if not found:
-            errors.append(f"{src.name}: no suites found at {src.url}/dists/")
+            errors.append(f"{src.name}: no suites found at {src.url}/dists/" + (f" ({missed[0][1]})" if missed else ""))
             return ResolvedSource(resolved, [], notes, errors)
         resolved.suites = found
         notes.append(f"{src.name}: all suites → {len(found)} ({_preview(found)})")
@@ -78,6 +79,7 @@ def resolve_apt(src: SourceConfig, *, progress: Callable[[str], None] | None = N
     components_resolved = False
     arches_resolved = False
     dropped: list[str] = []
+    unread: dict[str, tuple[str, str]] = {}       # suites that couldn't be asked about: not empty ones
 
     for suite in list(resolved.suites):
         # `SuiteOverride(components=[])` used to mean "mirror nothing": the
@@ -89,13 +91,17 @@ def resolve_apt(src: SourceConfig, *, progress: Callable[[str], None] | None = N
         if not comps:
             components_resolved = True
             say(f"{src.name}: listing components in {suite}…")
-            comps = discover.list_components(src.url, suite)
-            via = "listing"
-            if not comps:
-                # No directory listing at all — read the Release file instead.
-                comps, _ = discover.release_dimensions(src.url, suite)
-                via = "Release file"
+            with discover.watching() as missed:
+                comps = discover.list_components(src.url, suite)
+                via = "listing"
+                if not comps:
+                    # No directory listing at all — read the Release file instead.
+                    comps, _ = discover.release_dimensions(src.url, suite)
+                    via = "Release file"
             comps_via[suite] = via
+            if not comps and missed:
+                unread[suite] = missed[0]
+                continue
         if not comps:
             if stated_suites:
                 errors.append(f"{src.name}: no components found under suite {suite}")
@@ -108,19 +114,23 @@ def resolve_apt(src: SourceConfig, *, progress: Callable[[str], None] | None = N
             say(f"{src.name}: listing architectures in {suite}…")
             # The arch set does not vary between components of a suite, so the
             # first component that answers settles it.
-            for comp in comps:
-                arches = discover.list_arches(src.url, suite, comp)
-                if arches:
-                    break
-            via = "listing"
-            if not arches:
-                # Only reached when listing produced NOTHING: where a listing
-                # exists it is authoritative, because Ubuntu's archive and
-                # ports hosts both advertise every architecture while each
-                # serves a subset.
-                _, arches = discover.release_dimensions(src.url, suite)
-                via = "Release file"
+            with discover.watching() as missed:
+                for comp in comps:
+                    arches = discover.list_arches(src.url, suite, comp)
+                    if arches:
+                        break
+                via = "listing"
+                if not arches:
+                    # Only reached when listing produced NOTHING: where a listing
+                    # exists it is authoritative, because Ubuntu's archive and
+                    # ports hosts both advertise every architecture while each
+                    # serves a subset.
+                    _, arches = discover.release_dimensions(src.url, suite)
+                    via = "Release file"
             arches_via[suite] = via
+            if not arches and missed:
+                unread[suite] = missed[0]
+                continue
         if not arches:
             if stated_suites:
                 errors.append(
@@ -133,7 +143,16 @@ def resolve_apt(src: SourceConfig, *, progress: Callable[[str], None] | None = N
         comps_by_suite[suite] = comps
         arches_by_suite[suite] = arches
 
+    if stated_suites and unread:
+        errors += [f"{src.name}: couldn't read what {suite} holds ({url}: {why})" for suite, (url, why) in unread.items()]
+    elif unread:
+        suites = list(unread)
+        url, why = unread[suites[0]]
+        unread_error = (f"{src.name}: couldn't read what {len(suites)} suite(s) hold ({_preview(suites)}) — they stay as "
+                        f"they were; sync again. {url}: {why}")
     if not comps_by_suite:
+        if unread and not stated_suites:
+            errors.append(unread_error)
         if not errors:
             errors.append(f"{src.name}: no components found under any suite")
         return ResolvedSource(resolved, [], notes, errors)
@@ -184,4 +203,6 @@ def resolve_apt(src: SourceConfig, *, progress: Callable[[str], None] | None = N
         per.suite_overrides = []
         mirrors.extend(per.to_mirrors())
 
+    if unread:
+        errors.append(unread_error)       # the others sync all the same
     return ResolvedSource(resolved, mirrors, notes, errors)

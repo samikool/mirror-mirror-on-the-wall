@@ -66,7 +66,7 @@ def test_classify_mirror(monkeypatch, tmp_path):
                         size=0, repo_path="c.deb", filename="c.deb", checksum_known=False),
         ]
         monkeypatch.setattr(sync_engine, "fetch_packages_threaded",
-                            lambda provider, mirror: pkgs)
+                            lambda provider, mirror, **_k: pkgs)
 
         async def run():
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
@@ -89,7 +89,7 @@ def test_grouped_dry_run_counts_partial_item_once_and_keeps_file_sizes(monkeypat
             PackageInfo('asset', 'url', checksum, 'sha256', len(content), 'cached', 'cached', item_id='one'),
             PackageInfo('asset', 'url', '0' * 64, 'sha256', 500, 'missing', 'missing', item_id='one'),
         ]
-        monkeypatch.setattr(sync_engine, 'fetch_packages_threaded', lambda *a: packages)
+        monkeypatch.setattr(sync_engine, 'fetch_packages_threaded', lambda *a, **_k: packages)
         async def scenario():
             with concurrent.futures.ThreadPoolExecutor(2) as executor:
                 return await classify_mirror(_mirror(), pool, executor)
@@ -105,7 +105,7 @@ def test_grouped_dry_run_does_not_trust_refs_to_missing_blobs(monkeypatch, tmp_p
         pool.reconcile_refs('m', [('0' * 64, 'missing', 'pkg')])
         packages = [PackageInfo('asset', 'url', '', 'sha256', 0, 'missing', 'missing',
                                 checksum_known=False, item_id='one')]
-        monkeypatch.setattr(sync_engine, 'fetch_packages_threaded', lambda *a: packages)
+        monkeypatch.setattr(sync_engine, 'fetch_packages_threaded', lambda *a, **_k: packages)
         async def scenario():
             with concurrent.futures.ThreadPoolExecutor(2) as executor:
                 return await classify_mirror(_mirror(), pool, executor)

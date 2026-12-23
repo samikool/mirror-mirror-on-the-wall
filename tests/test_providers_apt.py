@@ -115,6 +115,7 @@ class _Resp:
     def __init__(self, status: int, content: bytes = b""):
         self.status_code = status
         self.content = content
+        self.headers = {"content-length": str(len(content))}
 
     @property
     def text(self) -> str:
@@ -258,17 +259,11 @@ _FLAT_TEXT = (
 
 
 class _FlatRepo:
-    """A flat repo that answers HEAD, like most do."""
+    """A flat repo that isn't asked with HEAD: some CDNs answer it with 405."""
 
-    def __init__(self, head_ok=True):
+    def __init__(self):
         self.body = lzma.compress(_FLAT_TEXT)
-        self.head_ok = head_ok
         self.gets: list[str] = []
-
-    def head(self, url, **kw):
-        if not self.head_ok:
-            return _Resp(405)
-        return _Resp(200) if url.endswith("Packages.xz") else _Resp(404)
 
     def get(self, url, **kw):
         self.gets.append(url)
@@ -291,19 +286,10 @@ def test_flat_fetch_all_reuses_the_index_it_fetched():
     packages, metadata = AptFlatProvider().fetch_all(_flat_mirror(), repo)
 
     assert [p.name for p in packages] == ["cuda"]
-    index_gets = [u for u in repo.gets if "Packages" in u]
+    index_gets = [u for u in repo.gets if u.endswith("Packages.xz")]
     assert len(index_gets) == 1, f"index fetched {len(index_gets)}x: {index_gets}"
     idx = [m for m in metadata if m.repo_path == "Packages.xz"]
     assert idx and idx[0].content is not None
-
-
-def test_flat_fetch_all_still_works_when_head_is_refused():
-    """Some CDNs answer 405 to HEAD. `fetch_metadata` HEADs while
-    `fetch_packages` GETs, so keying enumeration off the HEAD result alone
-    would turn a repository that works today into a hard failure."""
-    repo = _FlatRepo(head_ok=False)
-    packages, _ = AptFlatProvider().fetch_all(_flat_mirror(), repo)
-    assert [p.name for p in packages] == ["cuda"]
 
 
 class _SignedFlatRepo(_FlatRepo):

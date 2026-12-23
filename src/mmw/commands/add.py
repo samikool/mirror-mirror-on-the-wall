@@ -94,7 +94,7 @@ def attach_keys(sources: list[config.SourceConfig], keys_dir: Path) -> tuple[int
 
 
 def _resolve_arch_placeholders(entries: list[AptEntry], arch: str, echo,
-                               echo_err=None) -> list[AptEntry] | None:
+                               echo_err=None, unanswered: list[str] | None = None) -> list[AptEntry] | None:
     """Fan out a `$(ARCH)`-templated entry into one concrete entry per
     architecture it actually serves.
 
@@ -104,8 +104,10 @@ def _resolve_arch_placeholders(entries: list[AptEntry], arch: str, echo,
     substitution has no local machine to run on here, and the repository root
     usually has nothing else at it to fall back to (see
     `apt_sources._parse_one_line_body`). Never writes an unresolved
-    placeholder into the config — resolving to nothing is a hard error.
+    placeholder into the config — resolving to nothing is a hard error. What
+    couldn't be asked about is added to `unanswered`.
     """
+    unanswered = [] if unanswered is None else unanswered
     resolved: list[AptEntry] = []
     for e in entries:
         if not e.arch_placeholder:
@@ -114,11 +116,17 @@ def _resolve_arch_placeholders(entries: list[AptEntry], arch: str, echo,
         if arch:
             resolved.extend(expand_placeholder_entry(e, [arch]))
             continue
-        found = discover.expand_arch_placeholder(e.url, e.arch_placeholder)
+        with discover.watching() as missed:
+            found = discover.expand_arch_placeholder(e.url, e.arch_placeholder)
+        unasked = discover.unasked_arches(missed)
         if not found:
-            echo(f"{e.url}: {e.arch_placeholder} resolved to no architecture — "
-                 "pass --arch to force one, or check the repository is reachable.")
+            (echo_err or echo)(f"{e.url}: {e.arch_placeholder} resolved to no architecture"
+                               + (f" — {unasked}" if unasked else "") +
+                               " — pass --arch to force one, or check the repository is reachable.")
             return None
+        if unasked:
+            unanswered.append(f"{e.url}: {unasked} — not added if the repository has it: run the same command again, "
+                              "or name it with --arch")
         echo(f"# {e.url}: {e.arch_placeholder} -> {', '.join(found)}")
         resolved.extend(expand_placeholder_entry(e, found))
     return resolved
@@ -166,7 +174,8 @@ def run(
         )
         return 1
 
-    entries = _resolve_arch_placeholders(entries, arch, echo, echo_err)
+    unanswered: list[str] = []
+    entries = _resolve_arch_placeholders(entries, arch, echo, echo_err, unanswered)
     if entries is None:
         return 1
 
@@ -183,7 +192,9 @@ def run(
         echo(_as_toml(new_sources))
         total = sum(len(get_provider(s.provider).expand(s)) for s in new_sources)
         echo(f"# {len(new_sources)} source(s), {total} mirror(s) — nothing written")
-        return 0
+        for line in unanswered:
+            echo_err(f"⚠ {line}")
+        return 1 if unanswered else 0
 
     try:
         cfg = load_config(cfg_dir)
@@ -206,4 +217,6 @@ def run(
     for s in new_sources:
         echo(f"  {s.name}  [{s.provider}] {', '.join(s.arches)}  {s.url}")
     echo(f"{added} source(s) added, {updated} updated → {config.config_path(cfg_dir)}")
-    return 0
+    for line in unanswered:
+        echo_err(f"⚠ {line}")
+    return 1 if unanswered else 0

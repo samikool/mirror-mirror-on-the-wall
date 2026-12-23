@@ -341,7 +341,8 @@ class PypiProvider(BaseProvider):
         result = resolve_requirements(
             lines, ts, source.floors, sdists=source.sdists, universe=universe,
             compile_fn=lambda reqs, t, exclude=(): uvmod.compile_for(
-                reqs, t, source.floors, index_url=uvmod.INDEX_URL, cache_dir=uv_cache, exclude=exclude),
+                reqs, t, source.floors, index_url=uvmod.INDEX_URL, cache_dir=uv_cache, exclude=exclude,
+                cancelled=context.stop_event.is_set if context.stop_event is not None else None),
             build_fn=lambda f: _build_requires(f, cache), stop_event=context.stop_event, progress=say)
         if context.stop_event is not None and context.stop_event.is_set():
             errors.append(f"{source.name}: stopped while resolving the requirements list")

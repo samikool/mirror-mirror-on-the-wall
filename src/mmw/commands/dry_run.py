@@ -1,13 +1,13 @@
 import asyncio
-import concurrent.futures
 import time
 from pathlib import Path
 
 import typer
 
-from mmw.commands.common import eprint, interruptible, load_config_or_none
+from mmw.commands.common import eprint, interruptible, load_config_or_none, stop_on_interrupt
 from mmw.core import config
 from mmw.core.format import fmt_size as _fmt_size
+from mmw.core.http import NetworkExecutor
 from mmw.core.pool import Pool
 from mmw.commands.mirror import resolve_and_report
 from mmw.core.sync_engine import classify_mirror
@@ -34,17 +34,17 @@ def _rule(char: str = "─") -> str:
     return char * W
 
 
-async def _check_all(cfg: config.Config) -> int:
+async def _check_all(cfg: config.Config, stop) -> int:
     """Report what a sync would fetch. Returns a process exit code."""
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=cfg.settings.max_connections)
+    executor = NetworkExecutor(cfg.settings.max_connections)
     try:
-        return await _check_all_inner(cfg, executor)
+        return await _check_all_inner(cfg, executor, stop)
     finally:
         # `finally`, so an exception or a Ctrl-C can't strand the workers.
         executor.shutdown(wait=False)
 
 
-async def _check_all_inner(cfg: config.Config, executor) -> int:
+async def _check_all_inner(cfg: config.Config, executor, stop) -> int:
     mirror_dir = cfg.settings.mirror_dir
 
     # Counted, not merely printed. Before this only `resolve_errors` reached
@@ -57,7 +57,7 @@ async def _check_all_inner(cfg: config.Config, executor) -> int:
 
     typer.echo()
     typer.echo(_rule("═"))
-    mirrors, resolve_errors = resolve_and_report(cfg)
+    mirrors, resolve_errors = resolve_and_report(cfg, stop=stop)
     items = ItemProgressSession(mirrors)
     typer.echo(f"  mmw dry-run  —  {len(mirrors)} mirror(s)")
     typer.echo(f"  mirror dir : {mirror_dir}")
@@ -78,7 +78,7 @@ async def _check_all_inner(cfg: config.Config, executor) -> int:
             typer.echo("  fetching metadata...")
             t0 = time.monotonic()
             try:
-                stats = await classify_mirror(mirror, pool, executor)
+                stats = await classify_mirror(mirror, pool, executor, stop_event=stop)
             except Exception as e:
                 typer.echo(f"  ERROR fetching metadata: {e}", err=True)
                 mirror_errors.append(f"{mirror.name}: {e}")
@@ -154,4 +154,5 @@ def run(cfg_dir: Path = Path(".")) -> int:
     if cfg is None:
         return 1
 
-    return asyncio.run(_check_all(cfg))
+    with stop_on_interrupt() as stop:
+        return asyncio.run(_check_all(cfg, stop))

@@ -89,7 +89,7 @@ os._exit(0)
 def test_dry_run_counts_interrupted_assets_as_pooled(tmp_path, monkeypatch):
     with Pool(tmp_path) as pool:
         pool.add(BODY, DIGEST, 'sha256', 'asset', len(BODY), source_url=URL)
-    monkeypatch.setattr(sync_engine, 'fetch_packages_threaded', lambda *_: [asset()])
+    monkeypatch.setattr(sync_engine, 'fetch_packages_threaded', lambda *_, **__: [asset()])
     unit = MirrorConfig(name='unit', source_url='https://example.test/repo', provider='apt')
     with Pool(tmp_path, read_only=True) as pool, ThreadPoolExecutor(2) as executor:
         stats = asyncio.run(sync_engine.classify_mirror(unit, pool=pool, executor=executor))

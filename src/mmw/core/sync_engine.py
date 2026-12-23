@@ -7,6 +7,7 @@ sync TUI again.
 """
 import asyncio
 import concurrent.futures
+import functools
 import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -26,6 +27,7 @@ from mmw.core.downloader import (
     lookup_packages,
 )
 from mmw.core import upstream
+from mmw.core.http import network_error, request_scope
 from mmw.core.keys import KeySyncResult, check_key, sync_custom_key, write_key
 from mmw.core.pool import Pool
 from mmw.core.item_progress import ItemInventory, ItemProgressSession, ItemResult, ItemTracker, item_id
@@ -44,11 +46,12 @@ class SyncEvents:
     phase: Callable[[str], None] | None = None          # human-readable status line
     started: Callable[[int], None] | None = None        # legacy file count, when items_started is absent
     progress: ProgressCallback | None = None            # per-package outcome
-    chunk: ChunkCallback | None = None                  # per 64 KB network chunk
+    chunk: ChunkCallback | None = None                  # bytes off the wire, as they come
     download_started: Callable[[], None] | None = None  # a thread began an actual download
     items_started: Callable[[ItemInventory], None] | None = None
     item_progress: Callable[[ItemResult], None] | None = None  # every asset of an item has finished
     download_finished: Callable[[], None] | None = None  # matches download_started, independent of pooled outcomes
+    planned: Callable[[int, int, bool], None] | None = None  # about to be fetched: files, bytes, every size known
 
 
 @dataclass
@@ -90,10 +93,11 @@ class KeySyncCoordinator:
             self._claimed.add(claim)
             return True
 
-    def sync_for(self, mirror: MirrorConfig) -> list[str]:
+    def sync_for(self, mirror: MirrorConfig, stop_event=None) -> list[str]:
         """Blocking — run in an executor thread. Returns failure descriptions."""
-        failures, raw = self._sync_key(mirror)
-        failures += self._sync_upstream(mirror, raw, key_failed=bool(failures))
+        with request_scope(stop_event):
+            failures, raw = self._sync_key(mirror)
+            failures += self._sync_upstream(mirror, raw, key_failed=bool(failures))
         return failures
 
     def _sync_key(self, mirror: MirrorConfig) -> tuple[list[str], bytes | None]:
@@ -124,7 +128,7 @@ class KeySyncCoordinator:
                 self.results[claim] = result
             return list(result.failed), result.raw
         except Exception as e:
-            return [f"{mirror.name} key: {e}"], None
+            return [f"{mirror.name} key: {network_error(e)}"], None
 
     def _sync_upstream(self, mirror: MirrorConfig, key_raw: bytes | None, *, key_failed: bool = False) -> list[str]:
         """upstream/{repository}/: the key URL and every extra file, as sent.
@@ -145,9 +149,11 @@ class KeySyncCoordinator:
                     upstream.fetch_bytes(u, _thread_client())
                 if u == url:
                     check_key(raw)          # never a web page over the last good key
+                elif upstream.is_a_page_instead(self._mirror_dir, group, u, raw):
+                    raise ValueError("a web page came instead of the file")
                 upstream.store(self._mirror_dir, group, u, raw)
             except Exception as e:
-                failures.append(f"{u}: {e}")
+                failures.append(f"{u}: {network_error(e)}")
         try:
             upstream.prune(self._mirror_dir, group, urls)
         except OSError as e:
@@ -206,7 +212,7 @@ async def retry_failed_mirror(
         stop_event=stop_event, dry_run=dry_run, repair_metadata=witness,
         progress=events.progress, phase_callback=events.phase, chunk_callback=events.chunk,
         start_callback=events.download_started, finish_callback=events.download_finished,
-        sem=sem, downloads=downloads, file_progress=tracker.complete,
+        sem=sem, downloads=downloads, file_progress=tracker.complete, planned=events.planned,
     )
     summary.items = tracker.counts
     return summary
@@ -216,11 +222,15 @@ async def classify_mirror(
     mirror: MirrorConfig,
     pool: Pool,
     executor: concurrent.futures.Executor,
+    *,
+    stop_event: threading.Event | None = None,
 ) -> DryRunStats:
-    """Dry-run: fetch the package index and diff it against the pool. No downloads."""
+    """Dry-run: fetch the package index and diff it against the pool. No
+    downloads. InterruptedError when stopped."""
     provider = get_provider(mirror.provider)
     loop = asyncio.get_running_loop()
-    packages = await loop.run_in_executor(executor, fetch_packages_threaded, provider, mirror)
+    packages = await loop.run_in_executor(executor, functools.partial(
+        fetch_packages_threaded, provider, mirror, stop_event=stop_event))
 
     def _classify() -> DryRunStats:
         # The one classification, shared by the sync TUI's dry run and
@@ -325,7 +335,6 @@ async def sync_mirror(
             root = next((f for f in metadata if f.is_release and f.content
                          and not f.repo_path.endswith(".gpg")), None)
             if root is not None:
-                from mmw.core.http import request_scope
                 with request_scope(stop_event):
                     releases.refresh(_thread_client(), root.url.rsplit("/", 1)[0], root.content)
         extra = {"releases": releases} if releases is not None else {}
@@ -358,6 +367,7 @@ async def sync_mirror(
         finish_callback=events.download_finished,
         track_failures=provider.retries_failures and commit_refs,
         commit_refs=commit_refs,
+        planned=events.planned,
     )
     summary.items = tracker.counts
     summary.warnings = warnings
@@ -366,8 +376,10 @@ async def sync_mirror(
         if events.phase:
             events.phase("Syncing GPG keys...")
         try:
-            summary.key_errors = await loop.run_in_executor(executor, keys.sync_for, mirror)
+            summary.key_errors = await loop.run_in_executor(executor, keys.sync_for, mirror, stop_event)
         except Exception as e:
             summary.key_errors = [f"key sync: {e}"]
+        if stop_event and stop_event.is_set():
+            summary.stopped, summary.key_errors = True, []
 
     return summary

@@ -1,21 +1,21 @@
 """Fetch what the last sync of PyPI or VS Code couldn't, without reading upstream's index again."""
 import asyncio
 import collections
-import concurrent.futures
 from pathlib import Path
 
 import typer
 
-from mmw.commands.common import eprint, interruptible, load_config_or_none
-from mmw.commands.mirror import _make_progress
+from mmw.commands.common import eprint, interruptible, load_config_or_none, stop_on_interrupt
+from mmw.commands.mirror import Progress
 from mmw.core.downloader import Status, failure_reason, reason_summary
 from mmw.core.pool import Pool
 from mmw.core.resolve import network_mirrors, pooled_mirrors
-from mmw.core.sync_engine import SyncEvents, retry_failed_mirror
+from mmw.core.http import NetworkExecutor
+from mmw.core.sync_engine import retry_failed_mirror
 from mmw.providers import get_provider, retry_scope
 
 
-async def _retry(cfg, network: str | None, dry_run: bool) -> int:
+async def _retry(cfg, network: str | None, dry_run: bool, stop) -> int:
     mirror_dir = cfg.settings.mirror_dir
     if network is not None:
         net = next((n for n in cfg.networks if n.name == network), None)
@@ -34,27 +34,29 @@ async def _retry(cfg, network: str | None, dry_run: bool) -> int:
                "list. Run a normal sync first.")
         return 1
     failed, outcomes = False, []
-    with Pool(mirror_dir, read_only=dry_run) as pool, concurrent.futures.ThreadPoolExecutor(
-            max_workers=cfg.settings.max_connections) as executor:
+    with Pool(mirror_dir, read_only=dry_run) as pool, NetworkExecutor(cfg.settings.max_connections) as executor:
         for mirror in mirrors:
             typer.echo(f"\nRetrying missing files: {mirror.name}")
             reasons: collections.Counter[str] = collections.Counter()
-            printed = _make_progress(mirror.name)
+            printed = Progress()
 
             def progress(name, result, printed=printed, reasons=reasons):
                 if result.status == Status.FAILED:
                     reasons[failure_reason(result.error)] += 1
-                printed(name, result)
+                printed.file(name, result)
             try:
-                result = await retry_failed_mirror(
-                    mirror, pool=pool, max_connections=cfg.settings.max_connections,
-                    executor=executor, dry_run=dry_run,
-                    events=SyncEvents(
-                        phase=lambda text: typer.echo(f"  {text}"),
-                        started=lambda n: typer.echo(f"  {n:,} missing file(s)"),
-                        progress=progress,
-                    ),
-                )
+                async with printed.ticking():
+                    result = await retry_failed_mirror(
+                        mirror, pool=pool, max_connections=cfg.settings.max_connections,
+                        executor=executor, dry_run=dry_run, stop_event=stop,
+                        events=printed.events(
+                            phase=lambda text: typer.echo(f"  {text}"),
+                            started=lambda n: typer.echo(f"  {n:,} missing file(s)"),
+                            progress=progress,
+                        ),
+                    )
+                if stop.is_set():
+                    raise KeyboardInterrupt
                 failed |= not result.ok
                 outcomes.append(result)
                 typer.echo(f"  {result.total:,} missing; {result.downloaded:,} downloaded, "
@@ -65,6 +67,8 @@ async def _retry(cfg, network: str | None, dry_run: bool) -> int:
                 for error in result.pool_write_errors:
                     eprint(f"  Pool write: {error}")
             except Exception as exc:
+                if stop.is_set():
+                    raise KeyboardInterrupt from None
                 eprint(f"  {mirror.name}: {exc}")
                 failed = True
     if not dry_run:
@@ -87,7 +91,8 @@ def run(cfg_dir: Path = Path("."), *, network: str | None = None,
     if cfg is None:
         return 1
     try:
-        return asyncio.run(_retry(cfg, network, dry_run))
+        with stop_on_interrupt() as stop:
+            return asyncio.run(_retry(cfg, network, dry_run, stop))
     except OSError as exc:
         eprint(f"Cannot repair the pool: {exc}")
         return 1

@@ -167,8 +167,12 @@ computed checksum in the pool database. Restarting an interrupted sync can
 reuse them as pooled items even before the unit has finished its first sync.
 This resume information is committed with the blob records in the normal
 write batches; it does not publish a partially synced unit or change its
-previous index. Files interrupted partway through downloading are not
-completed assets.
+previous index. A large package interrupted partway is gone on with by the
+next sync, when upstream gives its checksum; other files start again.
+
+With `--quiet`, while no file finishes, a line now and then (every minute, or
+every ten seconds in a terminal) says how far the files are, how fast, and how
+long is left.
 
 The footer's **stored** size is the pool's current content size, not a measure
 of avoided downloads. **Transferred** measures network bytes, including

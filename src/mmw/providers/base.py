@@ -58,6 +58,13 @@ class MetadataFile:
     # specifically so a client mid-`apt update` never sees a release file whose
     # indexes are not there yet. Naming the kind removes the inference.
     is_release: bool = False
+    # A file nothing vouches for (no checksum, no signature): "json" when it
+    # has to parse as that. A web page never passes for one.
+    reads_as: str = ""
+    # When it can't be had, the last sync's copy stays, and that is said.
+    # `group`: files that only go together, so all of them stay as they were.
+    keeps_last: bool = False
+    group: str = ""
 
 
 @dataclass(frozen=True)

@@ -1,5 +1,7 @@
 """Human-readable formatting helpers shared by all frontends."""
 
+import collections
+
 STALLED = object()  # sentinel for fmt_eta: no activity for too long
 
 
@@ -34,6 +36,30 @@ def fmt_eta(secs) -> str:
     if secs <= 0:
         return "..."
     return fmt_duration(secs)
+
+
+class Speed:
+    """Bytes per second over the last `WINDOW` seconds: what a slow link
+    delivers in bursts, read as the rate it is. Not thread-safe."""
+    WINDOW = 10.0
+
+    def __init__(self):
+        self._came: collections.deque[tuple[float, int]] = collections.deque()
+        self._since: float | None = None        # when the bytes it counts began
+
+    def add(self, count: int, now: float) -> None:
+        if count:
+            if self._since is None:
+                self._since = now
+            self._came.append((now, count))
+
+    def at(self, now: float) -> float:
+        while self._came and self._came[0][0] <= now - self.WINDOW:
+            self._came.popleft()
+        if not self._came:
+            self._since = None
+            return 0.0
+        return sum(n for _t, n in self._came) / min(self.WINDOW, max(1.0, now - self._since))
 
 
 def fmt_timings(timings: dict[str, float]) -> str:

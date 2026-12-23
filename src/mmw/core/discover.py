@@ -5,17 +5,49 @@ distro catalog. Nothing in this module
 holds state between calls: what a repository publishes is re-read every time it
 is asked for, so a suite or architecture appearing upstream simply shows up.
 """
+import contextlib
+import contextvars
 import re
+import threading
 from dataclasses import dataclass, field
 
 import httpx  # noqa: F401 — retained for callers/tests injecting HTTP clients
 
-from mmw.core.http import retrying_client
+from mmw.core import net
+from mmw.core.http import network_error, request_scope, retrying_client
 
 from mmw.core.config import KNOWN_ARCHES
 
 # `binary-all` is Debian's arch-independent index, not an architecture.
 _APT_ARCH_DIR = re.compile(r"^binary-(?!all$)([a-z0-9][a-z0-9-]*)$")
+
+
+# Why something couldn't be asked just now, for `watching`: an empty answer
+# from here means "upstream has none" only when nothing is in it.
+_unanswered: contextvars.ContextVar[list | None] = contextvars.ContextVar("discover_unanswered", default=None)
+
+
+@contextlib.contextmanager
+def watching():
+    """The questions asked in here that got no answer (a host that is down,
+    an http 503), as (what was asked, why). A 404 is an answer."""
+    missed: list[tuple[str, str]] = []
+    token = _unanswered.set(missed)
+    try:
+        yield missed
+    finally:
+        _unanswered.reset(token)
+
+
+def _missed(what: str, why: str) -> None:
+    if (missed := _unanswered.get()) is not None:
+        missed.append((what, why))
+
+
+def _no_answer(response) -> str | None:
+    """Why a response is no answer to go by: the server's trouble, not ours."""
+    code = response.status_code
+    return f"http {code}" if code >= 500 or code in (408, 429) else None
 
 
 @dataclass
@@ -31,6 +63,10 @@ class DetectResult:
     candidates: list[str] = field(default_factory=list)
     signal: str = ""  # human-readable description shown in the TUI
     error: str = ""   # why detection failed (provider is None)
+    unanswered: bool = False  # …because it couldn't be asked: it may well be a repository
+
+
+_SUITES_TRIED = 12       # listed directories asked for a Release before giving up
 
 
 def detect_repository(url: str) -> DetectResult:
@@ -44,6 +80,9 @@ def detect_repository(url: str) -> DetectResult:
     """
     base = url.rstrip("/")
     last_error = ""
+
+    def unreachable(why):
+        return DetectResult(provider=None, error=why, unanswered=True)
     try:
         with retrying_client(timeout=8, follow_redirects=True) as client:
             # Flat repository: a release file — or, unsigned, just the index —
@@ -54,8 +93,9 @@ def detect_repository(url: str) -> DetectResult:
                 try:
                     r = client.get(f"{base}/{name}")
                 except Exception as e:
-                    last_error = str(e) or type(e).__name__
-                    break               # unreachable — the next names are too
+                    return unreachable(network_error(e))    # the next names are, too
+                if why := _no_answer(r):
+                    return unreachable(why)
                 if r.status_code == 200 and _looks_like(name, r.content):
                     result = DetectResult(provider="apt-flat",
                                           signal=f"APT flat  ({name} at root)")
@@ -66,28 +106,39 @@ def detect_repository(url: str) -> DetectResult:
             # Standard repository: a dists/ directory.
             try:
                 r = client.get(f"{base}/dists/")
-                if r.status_code == 200:
-                    suites = _listed_dirs(r.text)
-                    if suites:
-                        tail = ", ".join(suites[:4]) + ("…" if len(suites) > 4 else "")
-                        result = DetectResult(
-                            provider="apt",
-                            suite=suites[0],
-                            suites=suites,
-                            signal=f"APT  (dists/ — {len(suites)} suite(s): {tail})",
-                        )
-                        try:
-                            rel = client.get(f"{base}/dists/{suites[0]}/InRelease")
-                            if rel.status_code == 200:
-                                _parse_release_headers(rel.text, result)
-                        except Exception:
-                            pass
-                        return result
+                if why := _no_answer(r):
+                    return unreachable(why)
+                suites = _listed_dirs(r.text) if r.status_code == 200 else []
+                # A page with links isn't an archive (a login page has them
+                # too): one of what it lists has to be a suite.
+                first, release = None, ""
+                for suite in suites[:_SUITES_TRIED]:
+                    for name in ("InRelease", "Release"):
+                        rel = client.get(f"{base}/dists/{suite}/{name}")
+                        if why := _no_answer(rel):
+                            return unreachable(why)
+                        if rel.status_code == 200 and _looks_like(name, rel.content):
+                            first, release = suite, rel.text
+                            break
+                    if first is not None:
+                        break
+                if first is not None:
+                    tail = ", ".join(suites[:4]) + ("…" if len(suites) > 4 else "")
+                    result = DetectResult(
+                        provider="apt",
+                        suite=first,
+                        suites=suites,
+                        signal=f"APT  (dists/ — {len(suites)} suite(s): {tail})",
+                    )
+                    _parse_release_headers(release, result)
+                    return result
+                if suites:
+                    last_error = "nothing it lists under dists/ has a Release file"
                 last_error = last_error or f"no dists/ (HTTP {r.status_code})"
             except Exception as e:
-                last_error = str(e) or type(e).__name__
+                return unreachable(network_error(e))
     except Exception as e:
-        last_error = str(e) or type(e).__name__
+        return unreachable(network_error(e))
 
     # Not a repository — but it may be the directory holding several.
     candidates = [d for d in _list_dirs(base + "/") if d not in ("dists", "pool")]
@@ -160,6 +211,8 @@ def list_components(url: str, suite: str) -> list[str]:
                             if any(path.startswith(c + "/") for _, path, _ in entries)
                             or not is_suite_alias(client, url, suite, c, name, response.content)]
                 break
+    except InterruptedError:
+        raise
     except Exception:
         pass  # An unavailable Release must not hide genuine components.
     return components
@@ -205,8 +258,13 @@ def release_dimensions(url: str, suite: str) -> tuple[list[str], list[str]]:
             with retrying_client(timeout=10, follow_redirects=True) as client:
                 r = client.get(f"{base}/dists/{suite}/{name}")
                 if r.status_code != 200:
+                    if why := _no_answer(r):
+                        _missed(f"{base}/dists/{suite}/{name}", why)
                     continue
-        except Exception:
+        except InterruptedError:
+            raise
+        except Exception as e:
+            _missed(f"{base}/dists/{suite}/{name}", network_error(e))
             continue
         result = DetectResult(provider="apt")
         _parse_release_headers(r.text, result)
@@ -230,9 +288,14 @@ def _list_dirs(url: str) -> list[str]:
         with retrying_client(timeout=10, follow_redirects=True) as client:
             r = client.get(url)
             if r.status_code != 200:
+                if why := _no_answer(r):
+                    _missed(url, why)
                 return []
             return _listed_dirs(r.text)
-    except Exception:
+    except InterruptedError:
+        raise
+    except Exception as e:
+        _missed(url, network_error(e))
         return []
 
 
@@ -287,10 +350,29 @@ def probe_arch_placeholder(url_template: str, placeholder: str) -> list[tuple[st
     # 8 s timeouts, took minutes one after another against a slow host.
     from concurrent.futures import ThreadPoolExecutor
     arches = sorted(KNOWN_ARCHES)
+
+    interrupted = threading.Event()
+
+    def detect(arch):
+        _unanswered.set(None)           # said once, by architecture, below
+        with request_scope(interrupted if net.stop_signal.get() is None else None):
+            return detect_repository(url_template.replace(placeholder, arch))
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(
-            lambda a: detect_repository(url_template.replace(placeholder, a)), arches))
+        try:
+            results = [f.result() for f in [pool.submit(contextvars.copy_context().run, detect, a) for a in arches]]
+        except BaseException:           # Ctrl-C: the threads are waited for, so end their requests
+            interrupted.set()
+            raise
+    for arch, result in zip(arches, results):
+        if result.unanswered:
+            _missed(arch, result.error)
     return [(a, r) for a, r in zip(arches, results) if r.provider is not None]
+
+
+def unasked_arches(missed: list[tuple[str, str]]) -> str:
+    """What `watching` heard while a placeholder was resolved, for a person."""
+    from mmw.providers.absent import some
+    return f"{some(arch for arch, _why in missed)} couldn't be asked about ({missed[0][1]})" if missed else ""
 
 
 def expand_arch_placeholder(url_template: str, placeholder: str) -> list[str]:
@@ -313,4 +395,6 @@ __all__ = [
     "list_repositories",
     "list_suites",
     "release_dimensions",
+    "unasked_arches",
+    "watching",
 ]

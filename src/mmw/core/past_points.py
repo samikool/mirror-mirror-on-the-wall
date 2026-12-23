@@ -7,6 +7,7 @@ repositories a snapshot is a copy of.
 """
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass, field
 from typing import Callable
@@ -46,12 +47,12 @@ def fetch_release(url: str) -> bytes | None:
     """Read metadata without treating access or transport failures as absence."""
     import httpx
 
-    from mmw.core.http import retrying_client
+    from mmw.core.http import network_error, retrying_client
     try:
         with retrying_client(follow_redirects=True, timeout=30) as client:
             response = client.get(url)
     except httpx.HTTPError as e:
-        raise ArchiveUnavailable(f"{url}: {e}") from e
+        raise ArchiveUnavailable(f"{url}: {network_error(e)}") from e
     if response.status_code == 404:
         return None
     if response.status_code != 200:
@@ -444,16 +445,17 @@ def record_past_points(cfg, pool, plan: PastPlan, entries: dict[str, list[tuple[
 
 def add_past_points(cfg, mirror_dir, repo_key: str, archive: Archive, name: str, stamp: str, *,
                     base: str | None = None, events=None, stop_event=None,
-                    now: str | None = None, status=None) -> PastPointsReport:
+                    now: str | None = None, status=None, around=contextlib.nullcontext) -> PastPointsReport:
     """Record `repo_key`'s state in `archive` at `stamp` as repository points,
     linked to selecting networks — fetched with all configured units through
     the sync's own code, every URL taken from the archive (`base`, default
     the archive's), identity the repository's own, so files the pool has are
     never fetched again. Any failure raises PastPointsFailed (or
-    InterruptedError on a stop) before anything is recorded."""
+    InterruptedError on a stop) before anything is recorded. `around()`: an
+    async context the fetching runs in."""
     import asyncio
-    import concurrent.futures
 
+    from mmw.core.http import NetworkExecutor, request_scope
     from mmw.core.pool import Pool, shared_pool_lock
     from mmw.core.sync_engine import SyncEvents, sync_mirror
 
@@ -461,7 +463,8 @@ def add_past_points(cfg, mirror_dir, repo_key: str, archive: Archive, name: str,
     base = (base or archive.base(name, stamp)).rstrip("/")
     plan = plan_past_points(cfg, mirror_dir, repo_key)
     if plan.units:
-        plan = skip_missing_suites(plan, base, stamp, status=status)
+        with request_scope(stop_event):
+            plan = skip_missing_suites(plan, base, stamp, status=status)
     if not plan.units:
         return PastPointsReport(skipped=list(plan.skipped), warnings=list(plan.notes))
     entries: dict[str, list[tuple[str, str, str]]] = {}
@@ -471,11 +474,14 @@ def add_past_points(cfg, mirror_dir, repo_key: str, archive: Archive, name: str,
             nonlocal fetched, in_pool
             for unit in plan.fetching(base):
                 try:
-                    summary = await sync_mirror(unit, pool=pool, mirror_dir=mirror_dir,
-                                                max_connections=archive.connections, executor=executor,
-                                                events=events or SyncEvents(), stop_event=stop_event,
-                                                commit_refs=False)
+                    async with around():
+                        summary = await sync_mirror(unit, pool=pool, mirror_dir=mirror_dir,
+                                                    max_connections=archive.connections, executor=executor,
+                                                    events=events or SyncEvents(), stop_event=stop_event,
+                                                    commit_refs=False)
                 except Exception as e:  # noqa: BLE001 — named, with where it came from
+                    if stop_event is not None and stop_event.is_set():
+                        raise InterruptedError("stopped — nothing was recorded") from None
                     raise PastPointsFailed(f"{base}: {unit.suite}: {e}") from e
                 if summary.stopped:
                     raise InterruptedError("stopped — nothing was recorded")
@@ -486,7 +492,7 @@ def add_past_points(cfg, mirror_dir, repo_key: str, archive: Archive, name: str,
                 in_pool += summary.pooled
                 entries[unit.name] = summary.entries
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=archive.connections) as ex:
+        with NetworkExecutor(archive.connections) as ex:
             asyncio.run(fetch_all(ex))
         report = record_past_points(cfg, pool, plan, entries, now=now)
     report.fetched, report.in_pool = fetched, in_pool

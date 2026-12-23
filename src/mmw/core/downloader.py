@@ -3,6 +3,7 @@ import collections
 import concurrent.futures
 import functools
 import hashlib
+import json
 import os
 import posixpath
 import re
@@ -23,11 +24,12 @@ if TYPE_CHECKING:
 
 import httpx
 
-from mmw.core import disk_io
+from mmw.core import disk_io, http
 from mmw.core.format import failure_reason, fmt_timings  # noqa: F401 — failure_reason is read from here too
-from mmw.core.http import request_scope, retrying_client
+from mmw.core.http import HostPaused, HostUnavailable, is_web_page, network_error, pause, request_scope, retrying_client
 
 from mmw.core.pool import (
+    KEPT_PART,
     KIND_META,
     KIND_PKG,
     KIND_RELEASE,
@@ -80,6 +82,7 @@ class DownloadResult:
     bytes_transferred: int = 0
     error: str = ""
     checksum: str = ""  # computed checksum, for providers with no upstream one
+    unasked: bool = False   # FAILED without a request: its host has been given up on
 
 
 @dataclass
@@ -141,13 +144,14 @@ _thread_local = threading.local()
 
 def _thread_client() -> httpx.Client:
     if not hasattr(_thread_local, "client"):
-        _thread_local.client = retrying_client(follow_redirects=True, timeout=60)
+        _thread_local.client = retrying_client(shared=True, follow_redirects=True, timeout=60)
     return _thread_local.client
 
 
-def fetch_packages_threaded(provider, mirror_config, status_callback=None) -> list[PackageInfo]:
+def fetch_packages_threaded(provider, mirror_config, status_callback=None, stop_event=None) -> list[PackageInfo]:
     """Submit to an executor — calls provider.fetch_packages with the thread-local client."""
-    return provider.fetch_packages(mirror_config, _thread_client(), status_callback=status_callback)
+    with request_scope(stop_event):
+        return provider.fetch_packages(mirror_config, _thread_client(), status_callback=status_callback)
 
 
 def fetch_metadata_threaded(provider, mirror_config, stop_event=None, releases=None) -> list[MetadataFile]:
@@ -169,12 +173,14 @@ def fetch_all_threaded(provider, mirror_config, status_callback=None,
 _BY_HASH_RETRIES = 5
 _BY_HASH_BACKOFF  = 2  # seconds; doubles each retry: 2 4 8 16 32 → ~62 s total
 
-# Package downloads. Three attempts used to fire back to back with no delay at
-# all, so all three landed inside the same overloaded second — the moment least
-# likely to succeed — and a 404 for a package pulled from the archive mid-sync
-# cost three round trips to confirm what the first response already said.
-_PKG_RETRIES = 3
-_PKG_BACKOFF = 1.0     # seconds; doubles: 1, 2
+# Package downloads. Only an attempt that brought nothing counts: a link that
+# drops every few megabytes brings a file of any size, a piece at a time.
+_PKG_RETRIES = 3       # …that brought something else than the file
+_PKG_BREAKS = 6        # …that broke off, or were refused for the moment
+_PKG_CONNECTS = 40     # …that found no connection: the host's trouble, which `http.HostCooldowns` judges sooner
+_PKG_GAIN = 64 * 1024  # what an attempt has to bring to count as progress
+_PKG_BACKOFF = 1.0     # seconds; doubles: 1, 2, 4… while nothing comes
+_KEEP_PART = 1024 * 1024    # a part this big waits for the next sync (`Pool.kept_part`)
 _STOP_POLL   = 0.25    # granularity at which a backoff notices a stop
 
 # Headroom kept free when deciding whether a sync can fit. Other things share
@@ -213,7 +219,7 @@ def _fetch_metadata_content_scoped(mf: MetadataFile, stop_event=None) -> FetchRe
     try:
         resp = client.get(mf.url)
     except Exception as e:
-        return Fetch.FAILED, None, type(e).__name__
+        return Fetch.FAILED, None, network_error(e)
     if resp.status_code == 404:
         return Fetch.NOT_FOUND, None, None
     if not resp.is_success:
@@ -221,7 +227,24 @@ def _fetch_metadata_content_scoped(mf: MetadataFile, stop_event=None) -> FetchRe
     content = resp.content
     if mf.expected_sha256 and hashlib.sha256(content).hexdigest() != mf.expected_sha256:
         return Fetch.FAILED, None, "checksum mismatch"
+    if not mf.expected_sha256 and (why := _not_as_named(mf, content)):
+        return Fetch.FAILED, None, why
     return Fetch.OK, content, None
+
+
+_PAGE = "a web page came instead of the file"
+
+
+def _not_as_named(mf: MetadataFile, content: bytes) -> str | None:
+    """Why a file nothing vouches for can't be the one asked for."""
+    if is_web_page(content) and not mf.repo_path.lower().endswith((".html", ".htm")):
+        return _PAGE
+    if mf.reads_as == "json":
+        try:
+            json.loads(content)
+        except ValueError:
+            return "the answer isn't JSON"
+    return None
 
 
 def _fetch_by_hash(mf: MetadataFile, stop_event=None) -> FetchResult:
@@ -262,8 +285,10 @@ def _fetch_by_hash(mf: MetadataFile, stop_event=None) -> FetchResult:
             return Fetch.FAILED, None, "stopped"
         try:
             resp = client.get(mf.url)
+        except HostUnavailable as e:
+            return Fetch.FAILED, None, str(e)
         except Exception as e:
-            last = type(e).__name__
+            last = network_error(e)
         else:
             if resp.is_success:
                 content = resp.content
@@ -288,16 +313,12 @@ def _fetch_by_hash(mf: MetadataFile, stop_event=None) -> FetchResult:
         if outcome is not Fetch.FAILED:
             return outcome, content, reason
         if attempt < _BY_HASH_RETRIES - 1:
-            # `stop_event.wait(delay)` rather than `time.sleep(delay)`: this
-            # runs on one of `max_connections` executor threads and the total
-            # backoff is ~62 s per file, so an uninterruptible sleep held the
-            # sync TUI's `on_unmount` (which shuts the executor down with
-            # wait=True) for minutes after the user pressed quit.
-            if stop_event is not None:
-                if stop_event.wait(delay):
-                    return Fetch.FAILED, None, "stopped"
-            else:
-                time.sleep(delay)
+            # A sleep a stop ends: this runs on one of `max_connections`
+            # executor threads and the total backoff is ~62 s per file.
+            try:
+                pause(delay)
+            except InterruptedError:
+                return Fetch.FAILED, None, "stopped"
             delay *= 2
 
     return Fetch.FAILED, None, f"by-hash {last}, canonical checksum mismatch"
@@ -309,7 +330,7 @@ def _fetch_canonical(mf: MetadataFile, client, by_hash_status: str) -> FetchResu
     try:
         resp = client.get(mf.fallback_url)
     except Exception as e:
-        return Fetch.FAILED, None, f"by-hash {by_hash_status}, canonical {type(e).__name__}"
+        return Fetch.FAILED, None, f"by-hash {by_hash_status}, canonical {network_error(e)}"
     if resp.status_code == 404:
         return Fetch.NOT_FOUND, None, None       # absent upstream — settled, no retries
     if not resp.is_success:
@@ -403,6 +424,43 @@ def _partial_path(pool: Pool, pkg: PackageInfo) -> Path:
     return pool._tmp_dir / fit_name(f"{os.getpid()}-part-{key}-{uuid.uuid4().hex[:12]}-{pkg.filename}")
 
 
+def _kept_part(pool: Pool, pkg: PackageInfo) -> Path:
+    """Where the part of `pkg` a sync couldn't finish waits for the next one.
+    Only a file with a known checksum: that is what proves the whole."""
+    return pool._tmp_dir / f"{KEPT_PART}{pkg.checksum_type}-{pkg.checksum}"
+
+
+def _take_part(pool: Pool, pkg: PackageInfo, partial: Path) -> int:
+    """Make the last sync's part this download's own (a rename: two
+    downloads never share one); how much of the file it is."""
+    if not (pkg.checksum_known and pkg.checksum):
+        return 0
+    try:
+        disk_io.ops.replace(_kept_part(pool, pkg), partial)
+        disk_io.ops.touch_now(partial)
+        return disk_io.ops.stat(partial).st_size
+    except OSError:
+        return 0
+
+
+def _leave_part(pool: Pool, pkg: PackageInfo, partial: Path) -> None:
+    """What came of a file that isn't whole: kept when it is worth it."""
+    try:
+        if pkg.checksum_known and pkg.checksum and disk_io.ops.stat(partial).st_size >= _KEEP_PART:
+            disk_io.ops.replace(partial, _kept_part(pool, pkg))
+            return
+    except OSError:
+        pass
+    disk_io.ops.unlink(partial, missing_ok=True)
+
+
+def _size_of(path: Path) -> int:
+    try:
+        return disk_io.ops.stat(path).st_size
+    except OSError:
+        return 0
+
+
 def _download_sync(
     pkg: PackageInfo,
     pool: Pool,
@@ -479,9 +537,9 @@ def _download_sync(
                 tag = resp.headers.get("etag", "")
                 validator["etag"] = tag if tag and not tag.startswith("W/") else None
             if pkg.reads_as and not verifiable and resp.headers.get("content-type", "").startswith("text/html"):
-                raise httpx.RemoteProtocolError("a web page came instead of the file")
+                raise httpx.RemoteProtocolError(_PAGE)
             with disk_io.ops.open_append(tmp, offset) as f:
-                for chunk in resp.iter_bytes(65536):
+                for chunk in resp.iter_bytes():        # as it arrives: it is counted, and a stop noticed
                     if stop_event and stop_event.is_set():
                         raise InterruptedError("sync stopped")
                     f.write(chunk)
@@ -493,14 +551,13 @@ def _download_sync(
             disk_io.ops.unlink(tmp, missing_ok=True)
             raise httpx.RemoteProtocolError(f"{bytes_written} of {total} bytes came")
         return _pool_verified(pkg, pool, tmp, h.hexdigest(), bytes_written)
-    except (PermanentFetchError, InterruptedError):
+    except InterruptedError:
+        _leave_part(pool, pkg, tmp)
+        raise
+    except PermanentFetchError:
         disk_io.ops.unlink(tmp, missing_ok=True)
         raise
-    except Exception:
-        # Deliberately NOT unlinked: whatever landed is what the next attempt
-        # resumes from. Only a clean finish, a permanent answer or a bad digest
-        # discards it; anything left behind is swept by the tmp reaper.
-        raise
+    # (Any other failure leaves what landed: the next attempt goes on from it.)
 
 
 def _content_range(value: str) -> tuple[int | None, int | None]:
@@ -526,7 +583,7 @@ def _misread(path: Path, reads_as: str, size: int) -> str | None:
         body = f.read().removeprefix(b"\xef\xbb\xbf").strip()
     if reads_as == "json":
         return None if body.startswith(b"{") and body.endswith(b"}") else f"not a manifest ({size:,} bytes)"
-    return "a web page came instead of the file" if body[:15].lower().startswith((b"<!doctype html", b"<html")) else None
+    return _PAGE if is_web_page(body) else None
 
 
 def _pool_verified(pkg: PackageInfo, pool: Pool, tmp: Path, checksum: str,
@@ -718,6 +775,7 @@ async def download_mirror(
     repair_metadata: dict[str, str] | str | None = None,
     track_failures: bool = False,
     commit_refs: bool = True,
+    planned: Callable[[int, int, bool], None] | None = None,
 ) -> MirrorSummary:
     """Sync one mirror into the pool: blobs + a desired-state refs snapshot.
 
@@ -730,6 +788,8 @@ async def download_mirror(
 
     With commit_refs=False the blobs land in the pool but no refs change at
     all; `summary.entries` holds what would have been committed.
+
+    `planned(files, bytes, every size known)`: what is about to be fetched.
     """
     if repair_metadata is not None and metadata:
         raise ValueError("a repair cannot replace metadata")
@@ -868,6 +928,36 @@ async def download_mirror(
                     )
                     to_download = []
             _sem = sem if sem is not None else asyncio.Semaphore(max_connections)
+            if planned:
+                planned(len(to_download), sum(p.size for p in to_download), all(p.size for p in to_download))
+
+            consumers: set[asyncio.Task] = set()
+            announced: dict[str, float] = {}
+
+            async def _wait(seconds: float) -> bool:
+                """False when stopped meanwhile. Slept in slices, so that a
+                stop is noticed without parking a thread on an Event."""
+                until = loop.time() + seconds
+                while (left := until - loop.time()) > 0:
+                    if stop_event and stop_event.is_set():
+                        return False
+                    await asyncio.sleep(min(_STOP_POLL, left))
+                return True
+
+            async def _host_ready(paused: HostPaused) -> bool:
+                """Wait out a host's pause, another file taking this one's turn."""
+                if paused.seconds > 1 and (pending or parked):
+                    consumers.add(asyncio.create_task(_consume()))
+                if phase_callback and paused.seconds >= 5 and loop.time() >= announced.get(paused.host, 0):
+                    announced[paused.host] = loop.time() + paused.seconds
+                    phase_callback(f"{paused}; other hosts go on")
+                while (left := http.COOLDOWNS.pausing(paused.host)) > 0:
+                    if not await _wait(left):
+                        return False
+                return True
+
+            def _refused(url: str) -> str | None:
+                return None if url.startswith("file:") else http.COOLDOWNS.refusal(http.host_of(url))
 
             async def _do_one(pkg: PackageInfo) -> None:
                 started = False
@@ -895,55 +985,93 @@ async def download_mirror(
                             checksum = sources.get(key, "")
                         if checksum and await loop.run_in_executor(executor, pool.contains, checksum):
                             return DownloadResult(Status.POOLED, Path(pkg.repo_path), checksum=checksum)
-                        return await _fetch(candidate)
+                    return await _fetch(candidate)
 
                 async def _fetch(candidate):
-                    result = DownloadResult(Status.FAILED, Path(pkg.filename), error="not attempted")
-                    delay = _PKG_BACKOFF
+                    """Attempts until the file is here, or enough of them in a
+                    row brought nothing. A connection is held only while one
+                    runs: whatever this file waits for, others go on."""
+                    def failed(error, **kw):
+                        return DownloadResult(Status.FAILED, Path(pkg.filename), error=error, **kw)
+
+                    def stopped():                   # not a download failure
+                        # (Here, not on the executor: a stop may have shut that down.)
+                        _leave_part(pool, candidate, partial)
+
+                    async def waited(waiting) -> bool:
+                        """False when stopped meanwhile, the part put by. (A
+                        stop may also cancel this task, its waiters gone.)"""
+                        on = False
+                        try:
+                            on = await waiting
+                        finally:
+                            if not on:
+                                stopped()
+                        return on
+
+                    if (why := _refused(candidate.url)) is not None:
+                        return failed(why, unasked=True)
                     partial = _partial_path(pool, candidate)  # private to this URL and its retries
                     validator: dict = {}
-                    for attempt in range(_PKG_RETRIES):
-                        if stop_event and stop_event.is_set():
-                            return None  # teardown — not a download failure
+                    best = await loop.run_in_executor(executor, _take_part, pool, candidate, partial)
+                    fruitless, delay, resume = 0.0, _PKG_BACKOFF, best > 0
+                    result = failed("not attempted")
+
+                    def attempt():
                         try:
-                            fn = functools.partial(
-                                _download_sync, candidate, pool,
-                                chunk_callback, _started if attempt == 0 else None,
-                                stop_event, attempt > 0,     # resume after the first try
-                                partial=partial, validator=validator,
-                            )
-                            result = await loop.run_in_executor(executor, fn)
+                            with request_scope(stop_event, patient=False):
+                                return _download_sync(candidate, pool, chunk_callback, _started, stop_event, resume,
+                                                      partial=partial, validator=validator), 0
+                        except (PermanentFetchError, InterruptedError):
+                            raise
+                        except Exception as exc:  # noqa: BLE001 — judged below, with what landed
+                            return exc, _size_of(partial)
+
+                    while True:
+                        try:
+                            async with _sem:
+                                if stop_event and stop_event.is_set():
+                                    return stopped()
+                                outcome, landed = await loop.run_in_executor(executor, attempt)
                         except InterruptedError:
-                            return None  # stopped mid-stream — not a download failure
+                            return None              # stopped mid-stream: its part is kept
                         except PermanentFetchError as exc:
                             # A real answer (404/403/410): the package was
                             # pulled from the archive mid-sync, or we are not
-                            # allowed to have it. Asking twice more just spends
+                            # allowed to have it. Asking again just spends
                             # round trips confirming it.
-                            result = DownloadResult(
-                                Status.FAILED, Path(pkg.filename), error=str(exc)
-                            )
-                            break
-                        except Exception as exc:
-                            result = DownloadResult(
-                                Status.FAILED, Path(pkg.filename), error=str(exc) or type(exc).__name__
-                            )
-                        if result.status != Status.FAILED:
-                            break
-                        if attempt < _PKG_RETRIES - 1:
-                            # Back off before retrying. Three immediate attempts
-                            # put all of them inside the same overloaded second,
-                            # which is the moment least likely to succeed.
-                            # Slept in slices so a stop is noticed promptly
-                            # without parking an executor thread on an Event.
-                            slept = 0.0
-                            while slept < delay:
-                                if stop_event and stop_event.is_set():
+                            return failed(str(exc))
+                        if isinstance(outcome, DownloadResult):
+                            result = outcome
+                            if result.status != Status.FAILED:
+                                return result
+                            fruitless, resume, best = fruitless + _PKG_BREAKS / _PKG_RETRIES, False, 0
+                        else:
+                            if isinstance(outcome, HostPaused):
+                                if not await waited(_host_ready(outcome)):
                                     return None
-                                step = min(_STOP_POLL, delay - slept)
-                                await asyncio.sleep(step)
-                                slept += step
-                            delay *= 2
+                                continue             # it wasn't asked: no attempt
+                            result = failed(network_error(outcome), unasked=isinstance(outcome, HostUnavailable))
+                            if result.unasked:
+                                break
+                            resume = True
+                            if landed >= best + _PKG_GAIN:
+                                best, fruitless, delay = landed, 0.0, _PKG_BACKOFF
+                            elif isinstance(outcome, (httpx.ConnectError, httpx.ConnectTimeout)):
+                                # Charged to the host, which pauses, and is given up in its time.
+                                fruitless += _PKG_BREAKS / _PKG_CONNECTS
+                                if fruitless < _PKG_BREAKS - 0.01:
+                                    continue
+                            else:                    # (a full disk isn't better in a moment)
+                                fruitless += 1 if isinstance(outcome, httpx.HTTPError) else _PKG_BREAKS / _PKG_RETRIES
+                        if fruitless >= _PKG_BREAKS - 0.01:
+                            break
+                        # Back off before retrying: attempts made at once all land
+                        # inside the same overloaded second.
+                        if not await waited(_wait(delay)):
+                            return None
+                        delay = min(delay * 2, 16 * _PKG_BACKOFF)
+                    await loop.run_in_executor(executor, _leave_part, pool, candidate, partial)
                     return result
 
                 result = await downloads.run(pool, pkg, _fetch_candidate, stop_event, _finished)
@@ -986,22 +1114,45 @@ async def download_mirror(
             # alone at the end of the sync. Unknown sizes go last; the sort is
             # stable, so equal sizes keep the index's order.
             pending = collections.deque(sorted(to_download, key=lambda p: -(p.size or 0)))
+            # Files whose host has asked for a pause step aside for the others'.
+            parked: dict[str, list[PackageInfo]] = {}
+
+            def _next() -> PackageInfo | None:
+                for host in [h for h in parked if http.COOLDOWNS.pausing(h) <= 1]:
+                    pending.extendleft(reversed(parked.pop(host)))
+                while pending:                # single-threaded loop: no race
+                    pkg = pending.popleft()
+                    host = http.host_of(pkg.url)
+                    if http.COOLDOWNS.pausing(host) <= 1:
+                        return pkg
+                    parked.setdefault(host, []).append(pkg)
+                return None
 
             async def _consume() -> None:
-                while pending:
+                while pending or parked:
                     if stop_event and stop_event.is_set():
                         summary.stopped = True
                         return
-                    pkg = pending.popleft()   # single-threaded loop: no race
+                    pkg = _next()
+                    if pkg is None:
+                        await asyncio.sleep(_STOP_POLL or 0.01)
+                        continue
                     try:
                         await _do_one(pkg)
                     except Exception as exc:  # a progress callback must not
                         summary.failed += 1   # take the whole consumer down
                         summary.errors.append(f"{pkg.name}: {exc}")
 
-            await asyncio.gather(
-                *[_consume() for _ in range(min(max_connections, len(to_download)))]
-            )
+            consumers = {asyncio.create_task(_consume()) for _ in range(min(max_connections, len(to_download)))}
+            try:
+                while consumers:
+                    done, _ = await asyncio.wait(consumers, return_when=asyncio.FIRST_COMPLETED)
+                    consumers -= done
+                    for task in done:
+                        task.result()
+            finally:
+                for task in consumers:
+                    task.cancel()
 
         # ── Phase 3: metadata blobs ────────────────────────────────────────────
         # Verified files are ALL checked before any entry is recorded (their
@@ -1045,6 +1196,19 @@ async def download_mirror(
                     + ("…" if len(unsafe) > 3 else "")
                 )
                 metadata = []
+
+        async def _last_good(came) -> dict[str, str]:
+            """The last sync's copy of every file that `keeps_last` and
+            couldn't be had now, and of the files that only go with one."""
+            missed = [mf for mf, (err, _cs) in came if err and mf.keeps_last]
+            if not missed or not commit_refs or (stop_event and stop_event.is_set()):
+                return {}
+            groups = {mf.group for mf in missed if mf.group}
+            paths = {mf.repo_path for mf in missed} | {mf.repo_path for mf, _r in came if mf.group in groups}
+            refs = await loop.run_in_executor(executor, pool.ref_map, mirror_name)
+            held = await loop.run_in_executor(
+                executor, pool.batch_contains, [refs[p] for p in sorted(paths) if p in refs])
+            return {p: refs[p] for p in paths if refs.get(p) in held}
 
         # Up to two attempts: a long package phase can outlive the Release
         # snapshot we started from (Ubuntu republishes -updates/-security
@@ -1143,21 +1307,28 @@ async def download_mirror(
                     *[loop.run_in_executor(executor, _fetch_and_pool, mf, pool, stop_event) for mf in other_files],
                     return_exceptions=True,
                 )
-                for mf, r in zip(other_files, other_results):
-                    if isinstance(r, BaseException):
-                        summary.metadata_errors.append(str(r) or type(r).__name__)
-                        continue
-                    err, checksum = r
-                    if err:
+                came = [(mf, (str(r) or type(r).__name__, None) if isinstance(r, BaseException) else r)
+                        for mf, r in zip(other_files, other_results)]
+                last_good = await _last_good(came)
+                for mf, (err, checksum) in came:
+                    if mf.repo_path in last_good:
+                        checksum = last_good[mf.repo_path]
+                        if err:
+                            summary.metadata_errors.append(f"{err} — the last good copy stays")
+                    elif err:
                         summary.metadata_errors.append(err)
-                    elif checksum:
+                    if checksum:
                         meta_entries.append((checksum, mf.repo_path, KIND_META))
 
                 # Release files (the trust roots) — entries marked so publish
                 # places them last at the destination.
                 for mf in release_files:
                     err, checksum = await loop.run_in_executor(executor, _fetch_and_pool, mf, pool, stop_event)
-                    if err:
+                    if err and mf.repo_path in (kept := await _last_good([(mf, (err, checksum))])):
+                        checksum = kept[mf.repo_path]
+                        summary.metadata_errors.append(f"{err} — the last good copy stays")
+                        meta_entries.append((checksum, mf.repo_path, KIND_RELEASE))
+                    elif err:
                         summary.metadata_ok = False
                         summary.metadata_errors.append(err)
                     elif checksum:

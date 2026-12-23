@@ -1,6 +1,5 @@
 import asyncio
 import collections
-import concurrent.futures
 import threading
 import time
 from collections import deque
@@ -17,11 +16,13 @@ from mmw.core import disk_io
 from mmw.core import config
 from mmw.core.format import (
     STALLED as _ETA_STALLED,
+    Speed,
     fmt_eta as _fmt_eta,
     fmt_size as _fmt_size,
     fmt_speed as _fmt_speed,
 )
 from mmw.core.downloader import Status, failure_reason, reason_summary
+from mmw.core.http import NetworkExecutor
 from mmw.core.pool import Pool
 from mmw.core.item_progress import ItemCounts, ItemInventory, ItemProgressSession
 from mmw.core.download_coordinator import DownloadCoordinator
@@ -122,7 +123,9 @@ class MirrorCard(Static, can_focus=True):
         # Live chunk bytes — written by thread pool workers, drained by 60 Hz tick
         self._chunk_bytes: int = 0
         self._chunk_lock = threading.Lock()
-        self._speed_ema: float = 0.0
+        self._speed = Speed()
+        self._speed_now: float = 0.0
+        self._to_fetch = 0                  # bytes planned; 0 when a file's size isn't known
         self._speed_last_time: float = 0.0
         self._last_chunk_time: float = 0.0  # updated on every non-zero chunk batch
         # In-flight tracking — incremented by start_callback, decremented on completion
@@ -180,12 +183,16 @@ class MirrorCard(Static, can_focus=True):
             pass
 
     def add_chunk_bytes(self, n: int) -> None:
-        """Called from thread pool workers per 64 KB chunk."""
+        """Called from thread pool workers as bytes arrive."""
         with self._chunk_lock:
-            self._chunk_bytes += n      # drained by the speed EMA
+            self._chunk_bytes += n      # drained by the speed
             self._chunk_total += n      # cumulative, never drained
             if n:
                 self._last_chunk_time = time.monotonic()
+
+    def plan(self, files: int, size: int, sized: bool) -> None:
+        """What is about to be fetched, for the time left."""
+        self._to_fetch = size if sized else 0
 
     def inc_in_flight(self) -> None:
         """Called from thread pool worker when a download actually starts."""
@@ -199,7 +206,7 @@ class MirrorCard(Static, can_focus=True):
 
     @property
     def current_speed(self) -> float:
-        return 0.0 if self._done else self._speed_ema
+        return 0.0 if self._done else self._speed_now
 
     def record_file(self, pkg_name: str, status: Status, bytes_xfr: int, error: str = ""):
         """Transfer accounting stays per file, independent of item progress."""
@@ -322,7 +329,7 @@ class MirrorCard(Static, can_focus=True):
                 pass
 
         # Re-render the stats line only when something it shows actually moved —
-        # a new completion, or the speed EMA (which also drives stall detection,
+        # a new completion, or the speed (which also drives stall detection,
         # so this still catches a mirror going quiet). Re-rendering unconditionally
         # at 60 Hz per card was pure work, same as the footer's own throttle above.
         if n > 0 or speed_updated:
@@ -338,7 +345,7 @@ class MirrorCard(Static, can_focus=True):
             pass
         self._done = True
         elapsed = time.monotonic() - (self._start or time.monotonic())
-        for err in metadata_errors:
+        for err in () if metadata_ok else metadata_errors:      # else each is a `warn`
             self._log_history.append(f"  [$mmw-warn]⚠ {escape(err)}[/]")
         if resnapshotted and metadata_ok:
             # Upstream republished while packages were downloading and we picked
@@ -365,10 +372,12 @@ class MirrorCard(Static, can_focus=True):
             self.add_class("done")
             line = f"  ✓ Complete in {_fmt_eta(elapsed)}  —  {_fmt_size(self._bytes)} transferred"
         self.finish_line = line
-        try:
-            self.query_one("#pkg", Label).update(line)
-        except Exception:
-            pass
+        for place in ("#pkg", "#waiting-msg"):      # (the second: it ended before its index was read)
+            try:
+                self.query_one(place, Label).update(line)
+                break
+            except Exception:
+                continue
 
     def warn(self, text: str) -> None:
         """Something to know about what a finished card brought: it stays on
@@ -458,7 +467,7 @@ class MirrorCard(Static, can_focus=True):
     _SPEED_INTERVAL = 0.25
 
     def _update_speed(self, now: float) -> bool:
-        """Returns True if the EMA was recomputed (i.e. `_SPEED_INTERVAL` elapsed)."""
+        """Returns True if the speed was recomputed (i.e. `_SPEED_INTERVAL` elapsed)."""
         dt = now - self._speed_last_time
         if dt < self._SPEED_INTERVAL:
             return False
@@ -466,16 +475,15 @@ class MirrorCard(Static, can_focus=True):
             new_bytes = self._chunk_bytes
             self._chunk_bytes = 0
         self._speed_last_time = now
-        instant = new_bytes / dt
-        α = 0.3
-        self._speed_ema = α * instant + (1 - α) * self._speed_ema
+        self._speed.add(new_bytes, now)
+        self._speed_now = self._speed.at(now)
         return True
 
     _STALL_TIMEOUT = 30.0
 
     def _refresh_stats(self, now: float):
         completed = self._downloaded + self._pooled + self._skipped + self._failed
-        speed = self._speed_ema
+        speed = self._speed_now
 
         warmup = max(10, self._total // 50)
         with self._in_flight_lock:
@@ -483,8 +491,11 @@ class MirrorCard(Static, can_focus=True):
         # An idle unit may be waiting on another unit's shared download. Its
         # old chunk timestamp is not evidence that a network request stalled.
         stalled = in_flight > 0 and self._last_chunk_time > 0 and (now - self._last_chunk_time) > self._STALL_TIMEOUT
+        left = self._to_fetch - self.bytes_transferred
         if stalled:
             eta = _ETA_STALLED
+        elif speed and left > 0:            # the sizes tell, before a first file is done
+            eta = left / speed
         elif completed >= warmup and self._start:
             elapsed = now - self._start
             remaining = self._total - completed
@@ -508,7 +519,7 @@ class MirrorCard(Static, can_focus=True):
 
     @property
     def bytes_transferred(self) -> int:
-        """Bytes actually off the wire, counted per 64 KB chunk.
+        """Bytes actually off the wire, counted as they arrive.
 
         **Not** the sum of completed packages, which is what this used to
         report: a mirror pulling multi-gigabyte CUDA packages completes one
@@ -615,7 +626,7 @@ class SyncView(Vertical):
                                key=lambda m: m.name.lower())
         self._pool: Pool | None = None
         self._cards: dict[str, MirrorCard] = {}
-        self._executor: concurrent.futures.ThreadPoolExecutor | None = None
+        self._executor: NetworkExecutor | None = None
         self._stop_event = threading.Event()
         # Set while nothing is draining: cleared by stop(), set again once the
         # cleanup thread has waited out the workers and closed the pool.
@@ -694,11 +705,13 @@ class SyncView(Vertical):
         yield StatsFooter()
 
     def on_mount(self) -> None:
+        from mmw.core import http
+        http.COOLDOWNS.forgive()        # a new run asks every host again
         # Everything here is allocation, not I/O: the executor creates its
         # threads lazily, the semaphore is an object, and KeySyncCoordinator
         # just holds a path and a lock.
         connections = self._connections
-        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=connections)
+        self._executor = NetworkExecutor(connections)
         # Shared across all download_mirror calls: at most max_connections
         # package downloads in flight globally, competed for fairly.
         self._sem = asyncio.Semaphore(connections)
@@ -772,10 +785,10 @@ class SyncView(Vertical):
     def stop(self) -> None:
         """Stop the session. Idempotent.
 
-        Workers check the stop event per 64 KB chunk, but may still be inside
-        pool.add — closing the DB under them raises in the worker. So cleanup
+        Workers notice the stop event within a moment, also while they wait
+        for a server, but may still be inside pool.add — closing the DB under them raises in the worker. So cleanup
         goes to a daemon thread: wait for workers, then close the pool, without
-        blocking on a stalled socket."""
+        blocking the app."""
         self._stop_event.set()
         if self.is_attached:                  # no longer `running`: said now (not when the app is gone)
             _job_ended(self.app)
@@ -862,7 +875,7 @@ class SyncView(Vertical):
             except Exception:
                 pass
         # The footer aggregates values that move at most a few times a second
-        # (the pool query is already capped at 1 Hz, the speed EMA at 4 Hz), so
+        # (the pool query is already capped at 1 Hz, the speed at 4 Hz), so
         # re-rendering it on every 60 Hz tick is pure work.
         if now - self._last_footer_update < 1.0 / self._FOOTER_HZ:
             return
@@ -907,7 +920,7 @@ class SyncView(Vertical):
         if card := self._cards.get(msg.mirror_name):
             card.finish(metadata_ok=msg.metadata_ok, metadata_errors=msg.metadata_errors,
                         stopped=msg.stopped, resnapshotted=msg.resnapshotted)
-            for warning in msg.warnings:
+            for warning in (*msg.warnings, *(msg.metadata_errors if msg.metadata_ok else ())):
                 card.warn(warning)
         self._check_all_done()
 
@@ -1043,6 +1056,8 @@ class SyncView(Vertical):
         if not self._dry_run:
             done, total = self.progress()
             if self._stop_event.is_set():
+                if self.draining:
+                    return "Stopping…"
                 return f"Sync stopped — {done}/{total} mirrors finished or stopped."
             if self.item_failures:
                 return f"Sync finished — {done}/{total} mirrors; failed {self._item_label()}: {self.item_failures:,}."
@@ -1054,6 +1069,17 @@ class SyncView(Vertical):
         return (f"Dry run complete — {self._dr_total:,} {self._item_label()}: {self._dr_in_pool:,} in pool "
                 f"({pct_pool}), {self._dr_to_fetch:,} to download ({pct_fetch}), "
                 f"{_fmt_size(self._dr_fetch_size)} estimated.")
+
+    def _ended_by_stop(self, mirror: config.MirrorConfig, error: BaseException, start: float) -> bool:
+        """Whatever a unit ends with once Stop was pressed (the executor is
+        shut down under it) is the stop, not a failure of its own."""
+        if self._stop_event.is_set():
+            self.post_message(MirrorFinished(mirror.name, 0, 0, 0, time.monotonic() - start, stopped=True,
+                                             metadata_ok=False))
+            return True
+        if isinstance(error, asyncio.CancelledError):
+            raise error
+        return False
 
     @work(exit_on_error=False)
     async def _sync_mirror(self, mirror: config.MirrorConfig):
@@ -1067,8 +1093,10 @@ class SyncView(Vertical):
 
         if self._dry_run:
             try:
-                stats = await classify_mirror(mirror, self._pool, self._executor)
-            except Exception as e:
+                stats = await classify_mirror(mirror, self._pool, self._executor, stop_event=self._stop_event)
+            except (Exception, asyncio.CancelledError) as e:
+                if self._ended_by_stop(mirror, e, start):
+                    return
                 self.post_message(MirrorError(mirror.name, str(e) or type(e).__name__))
                 return
             self.post_message(MirrorDryRunResult(
@@ -1101,6 +1129,7 @@ class SyncView(Vertical):
             chunk=card.add_chunk_bytes if card else None,
             download_started=card.inc_in_flight if card else None,
             download_finished=card.dec_in_flight if card else None,
+            planned=card.plan if card else None,
             items_started=_on_items_started,
             item_progress=(lambda event: card.accumulate(event.name, event.result.status,
                                                        event.result.bytes_transferred, track_transfer=False,
@@ -1127,7 +1156,9 @@ class SyncView(Vertical):
                 downloads=self._downloads,
                 **extra,
             )
-        except Exception as e:
+        except (Exception, asyncio.CancelledError) as e:
+            if self._ended_by_stop(mirror, e, start):
+                return
             if self._past is not None:
                 self._past_failures.append(f"{mirror.fetch_base}: {mirror.suite}: {e}")
             self.post_message(MirrorError(mirror.name, str(e) or type(e).__name__))

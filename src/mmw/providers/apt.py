@@ -9,6 +9,7 @@ import httpx
 from mmw.core import disk_io
 from mmw.core.compress import decompress as _decompress
 from mmw.core.config import KNOWN_ARCHES
+from mmw.core.http import is_web_page, network_error
 from mmw.providers.base import BaseProvider, Dimension, MetadataFile, PackageInfo, SourceDescription
 
 
@@ -125,28 +126,40 @@ def _fetch_sources_file(url: str, base_url: str, client: httpx.Client) -> list[P
     return []  # sources are optional — don't raise if missing
 
 
-def _fetch_dist_upgrader_files(dist_base: str, component: str, suite: str, client: httpx.Client) -> list[MetadataFile]:
+def _fetch_dist_upgrader_files(dist_base: str, component: str, suite: str, client: httpx.Client,
+                               history=None, say=None) -> list[MetadataFile]:
     """
     Walk dist-upgrader-all/current/ via HTTP directory listing and return MetadataFile
     entries for every file found there.  These files are NOT listed in the Release SHA256
-    block so they can only be discovered this way.  Silently returns [] if absent.
+    block so they can only be discovered this way.  [] when upstream has none.
+
+    A listing that can't be read isn't one without files: those the last sync
+    had are asked for by name. They go together (a tarball and its
+    signature), so when one can't be had they all stay as they were.
     """
     dir_url = f"{dist_base}/{component}/dist-upgrader-all/current/"
+    folder = f"dists/{suite}/{component}/dist-upgrader-all/current/"
+    names, why, broken = [], None, False
     try:
         resp = client.get(dir_url)
-        if resp.status_code != 200:
-            return []
-        files = []
-        for match in re.finditer(r'href="([^"?#][^"]*)"', resp.text):
-            name = match.group(1).rstrip("/")
-            if "/" in name or name.startswith(".") or name.startswith("?"):
-                continue
-            url = f"{dir_url}{name}"
-            repo_path = f"dists/{suite}/{component}/dist-upgrader-all/current/{name}"
-            files.append(MetadataFile(url=url, repo_path=repo_path))
-        return files
-    except Exception:
-        return []
+        if resp.status_code == 200:
+            names = [n for m in re.finditer(r'href="([^"?#][^"]*)"', resp.text)
+                     if (n := m.group(1).rstrip("/")) and "/" not in n and not n.startswith((".", "?"))]
+            if not any(".tar" in n for n in names):
+                names, why = [], "the answer isn't its listing"
+        elif resp.status_code >= 500 or resp.status_code in (408, 429):
+            why, broken = f"http {resp.status_code}", True
+    except httpx.HTTPError as e:
+        why, broken = network_error(e), True
+    if why:
+        names = [p[len(folder):] for p in history.paths(folder)] if history is not None else []
+        if not names and broken:
+            raise RuntimeError(f"couldn't list the release upgrader's files at {dir_url}: {why}")
+        if say:
+            say(f"⚠ {suite}: the release upgrader's files couldn't be listed ({why})"
+                + ("; the ones known are asked for" if names else ", so none are mirrored"))
+    return [MetadataFile(url=f"{dir_url}{name}", repo_path=f"{folder}{name}", keeps_last=True, group=folder)
+            for name in names]
 
 
 def _fetch_packages_file(url: str, base_url: str, client: httpx.Client) -> list[PackageInfo]:
@@ -289,94 +302,119 @@ class AptFlatProvider(_AptCommon):
         return check_index(pool, result, unit.name, packages)
 
     def fetch_all(self, mirror_config, client: httpx.Client, status_callback=None, history=None, releases=None):
-        """One fetch of the index, handed to both halves.
-
-        A flat repository has no Release checksum block, so there is no
-        snapshot for the two views to disagree *about* — the consistency half
-        of `AptProvider.fetch_all` does not apply here. What does apply is the
-        second half: the index was GET twice per sync, once to enumerate and
-        once for the metadata phase to pool.
-
-        The fallback matters. `fetch_metadata` discovers variants with HEAD
-        while `fetch_packages` uses GET, and some CDNs answer 405 to HEAD — so
-        a repository that mirrors fine today would become a hard failure if
-        enumeration were keyed off the HEAD result alone. When no usable
-        metadata entry exists, this drops back to the GET loop unchanged.
-        """
+        """One fetch of the index, handed to both halves: the packages listed
+        and the files stored are of the same bytes."""
         base = mirror_config.fetch_url().rstrip("/")
-        files = self.fetch_metadata(mirror_config, client)
-
-        by_path = {f.repo_path: f for f in files}
+        files = self.fetch_metadata(mirror_config, client, history=history)
+        mf = next((f for suffix in (".xz", ".gz", "") for f in files if f.repo_path == f"Packages{suffix}"), None)
+        if mf is None:
+            raise ValueError(f"Could not fetch Packages from {base}/Packages[.xz/.gz]")
+        if mf.content is not None:
+            packages = _parse_packages_flat(_index_text(mf.content, mf.repo_path), base)
+            before = sum(1 for p in history.paths("") if p.endswith((".deb", ".udeb"))) if history is not None else 0
+            if before and not packages:
+                # Nothing vouches for this index, so an empty one is an answer that went wrong.
+                raise ValueError(f"{mf.url} names no packages now, and named {before:,} before — nothing was changed. "
+                                 "If the repository really is empty, take it out of the sources")
+            return packages, files
+        # Listed in the Release, with its hash.
+        failure = None
         for suffix in (".xz", ".gz", ""):
-            mf = by_path.get(f"Packages{suffix}")
+            mf = next((f for f in files if f.repo_path == f"Packages{suffix}"), None)
             if mf is None:
                 continue
             try:
                 resp = client.get(mf.url)
-            except Exception:
+            except httpx.HTTPError as e:
+                failure = f"{mf.url}: {network_error(e)}"
                 continue
             if resp.status_code != 200:
+                failure = f"{mf.url}: http {resp.status_code}"
                 continue
             if mf.expected_sha256 and hashlib.sha256(resp.content).hexdigest() != mf.expected_sha256:
                 # The Release read a moment ago names different bytes: the
                 # repository is mid-republish. Publishing either half would
                 # pair a Release with an index it does not describe.
-                raise ValueError(
-                    f"{mf.url} does not match the hash its Release gives — the "
-                    "repository is being updated; sync again shortly")
+                why = _not_an_index(mf.repo_path, resp)
+                raise ValueError(f"{mf.url}: {why}" if why else
+                                 f"{mf.url} does not match the hash its Release gives — the "
+                                 "repository is being updated; sync again shortly")
             mf.content = resp.content
-            text = _decompress(resp.content, mf.repo_path).decode("utf-8", errors="replace")
-            return _parse_packages_flat(text, base), files
-
-        # HEAD found nothing usable — enumerate the old way and let the
-        # metadata phase fetch whatever it can find for itself.
-        return self.fetch_packages(mirror_config, client, status_callback), files
+            return _parse_packages_flat(_index_text(resp.content, mf.repo_path), base), files
+        raise ValueError(f"Could not fetch Packages from {base}/Packages[.xz/.gz] — {failure}")
 
     def fetch_packages(self, mirror_config, client: httpx.Client, status_callback=None) -> list[PackageInfo]:
-        base = mirror_config.fetch_url().rstrip("/")
-        for suffix in (".xz", ".gz", ""):
-            try:
-                url = f"{base}/Packages{suffix}"
-                resp = client.get(url)
-                if resp.status_code == 200:
-                    text = _decompress(resp.content, url).decode("utf-8", errors="replace")
-                    return _parse_packages_flat(text, base)
-            except Exception:
-                continue
-        raise ValueError(f"Could not fetch Packages from {base}/Packages[.xz/.gz]")
+        return self.fetch_all(mirror_config, client, status_callback)[0]
 
-    def fetch_metadata(self, mirror_config, client: httpx.Client, releases=None) -> list[MetadataFile]:
-        """Release files fetched (not just HEADed) and every index variant
-        tied to the hash the Release gives it.
+    def fetch_metadata(self, mirror_config, client: httpx.Client, releases=None, history=None) -> list[MetadataFile]:
+        """Release files and every index variant, tied to the hash the
+        Release gives it.
 
         A flat repository that signs itself has the same consistency problem
-        as a `dists/` one: the Release used to be HEADed here and only
-        downloaded by the metadata phase, after the package downloads, while
-        the index was read up front. A republish in between published a
-        Release whose `Packages.xz` hash matched nothing in the tree. Reading
+        as a `dists/` one: a republish between the two reads would publish a
+        Release whose `Packages.xz` hash matches nothing in the tree. Reading
         the Release now and verifying each index against it keeps the pair
-        from one snapshot; a repository with no Release is unchanged.
+        from one snapshot.
+
+        An index no Release vouches for is read here, once, and has to look
+        like one: a login page parses as an index without packages, which
+        would empty the mirror.
         """
         base = mirror_config.fetch_url().rstrip("/")
         from mmw.core.release_snapshots import read_release_files
-        files = read_release_files(client, base, "", required=False)
+        known = (lambda name: history.checksum(name) is not None) if history is not None else (lambda _name: False)
+        files = read_release_files(client, base, "", required=False, known=known("InRelease") or known("Release"))
         listed: dict[str, str] = {}
         for mf in files:
             if mf.repo_path != "Release.gpg" and not listed:
                 listed = {path: cs for cs, path, _ in _parse_release_files(
                     mf.content.decode("utf-8", errors="replace"))}
+        indexes, odd = [], {}
         for suffix in (".xz", ".gz", ""):
             name = f"Packages{suffix}"
-            present = name in listed      # a Release naming it is as good as a HEAD
-            if not present:
-                try:
-                    present = client.head(f"{base}/{name}").status_code == 200
-                except Exception:
-                    present = False
-            if present:
-                files.append(MetadataFile(url=f"{base}/{name}", repo_path=name,
-                                          expected_sha256=listed.get(name)))
-        return files
+            url = f"{base}/{name}"
+            if name in listed:
+                indexes.append(MetadataFile(url=url, repo_path=name, expected_sha256=listed[name]))
+                continue
+            try:
+                resp = client.get(url)
+            except httpx.HTTPError as e:
+                raise ValueError(f"couldn't read {url}: {network_error(e)} — nothing was changed; try again") from e
+            if resp.status_code >= 500 or resp.status_code in (408, 429):
+                raise ValueError(f"couldn't read {url}: http {resp.status_code} — nothing was changed; try again")
+            if resp.status_code != 200:
+                continue
+            why = _not_an_index(name, resp)
+            if why is None:
+                indexes.append(MetadataFile(url=url, repo_path=name, content=resp.content))
+            else:
+                odd[name] = why
+        # (Some hosts have a page for any file they don't have.)
+        if wrong := [n for n in odd if known(n) or not indexes]:
+            raise ValueError(f"{base}/{wrong[0]}: {odd[wrong[0]]} — nothing was changed; try again")
+        return files + indexes
+
+
+def _index_text(body: bytes, name: str) -> str:
+    return _decompress(body, name).decode("utf-8", errors="replace")
+
+
+def _not_an_index(name: str, resp) -> str | None:
+    """Why an answer can't be the package index `name`, whole."""
+    if is_web_page(resp.content):
+        return "a web page came instead of the index"
+    try:
+        text = _index_text(resp.content, name)
+    except Exception:  # noqa: BLE001 — each decompressor has its own
+        return "what came can't be unpacked"
+    stanzas = [s for s in re.split(r"\n\s*\n", text.strip()) if s.strip()]
+    if not all(re.search(r"^Package:", s, re.M) for s in (stanzas[:1] + stanzas[-1:])):
+        return "what came isn't a package index"
+    # An answer that doesn't say how long it is may have been cut anywhere.
+    stated = any(h in resp.headers for h in ("content-length", "transfer-encoding"))
+    if stanzas and not stated and not (text.endswith("\n") and re.search(r"^Filename:", stanzas[-1], re.M)):
+        return "it came cut short"
+    return None
 
 
 def _wanted_index_file(path: str, component: str, other_arches: set[str], include_sources: bool) -> bool:
@@ -438,7 +476,7 @@ def _fetch_verified_index(mf: MetadataFile, client: httpx.Client) -> bytes:
         try:
             resp = client.get(url)
         except Exception as e:
-            attempts.append(f"{url}: {type(e).__name__}")
+            attempts.append(f"{url}: {network_error(e)}")
             continue
         if resp.status_code != 200:
             attempts.append(f"{url}: http {resp.status_code}")
@@ -598,7 +636,7 @@ class AptProvider(_AptCommon):
         """
         from mmw.core.release_snapshots import release_content
         try:
-            return self._fetch_all_snapshot(mirror_config, client, status_callback, releases)
+            return self._fetch_all_snapshot(mirror_config, client, status_callback, releases, history)
         except StaleReleaseIndex as error:
             if releases is None:
                 raise
@@ -606,9 +644,9 @@ class AptProvider(_AptCommon):
             refreshed = releases.refresh(client, dist_base, error.seen)
             if release_content(refreshed) == error.seen:
                 raise
-            return self._fetch_all_snapshot(mirror_config, client, status_callback, releases)
+            return self._fetch_all_snapshot(mirror_config, client, status_callback, releases, history)
 
-    def _fetch_all_snapshot(self, mirror_config, client, status_callback, releases):
+    def _fetch_all_snapshot(self, mirror_config, client, status_callback, releases, history=None):
         base = mirror_config.fetch_url().rstrip("/")
         component = mirror_config.component or "main"
         arch = mirror_config.arch
@@ -617,7 +655,7 @@ class AptProvider(_AptCommon):
         # Called first so that failure is what the caller sees, rather than a
         # generic "Could not fetch Packages file" from a package fetch that was
         # only ever going to fail for the same underlying reason.
-        files = self.fetch_metadata(mirror_config, client, releases=releases)
+        files = self.fetch_metadata(mirror_config, client, releases=releases, history=history, say=status_callback)
 
         packages: list[PackageInfo] = []
         from mmw.core.apt_index import apt_reads_arch_all, release_body
@@ -697,7 +735,8 @@ class AptProvider(_AptCommon):
 
         return packages
 
-    def fetch_metadata(self, mirror_config, client: httpx.Client, releases=None) -> list[MetadataFile]:
+    def fetch_metadata(self, mirror_config, client: httpx.Client, releases=None, history=None,
+                       say=None) -> list[MetadataFile]:
         base = mirror_config.fetch_url().rstrip("/")
         suite = mirror_config.suite
         component = mirror_config.component or "main"
@@ -739,12 +778,13 @@ class AptProvider(_AptCommon):
             # Not in the Release SHA256 block; walked directly. Only present
             # under "main". The changelogs.ubuntu.com files below are
             # identical regardless of suite, so last-write-wins across mirrors.
-            files += _fetch_dist_upgrader_files(dist_base, component, suite, client)
+            files += _fetch_dist_upgrader_files(dist_base, component, suite, client, history, say)
             for name in ("meta-release", "meta-release-lts"):
                 # repo_path prefix marks these as network-root-relative for publish
                 files.append(MetadataFile(
                     url=f"https://changelogs.ubuntu.com/{name}",
                     repo_path=f"changelogs.ubuntu.com/{name}",
+                    keeps_last=True,
                 ))
 
         return files

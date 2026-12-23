@@ -102,13 +102,30 @@ dist_upgrade = true
 
 HTTP reads, including initial Release/index fetches, use up to four attempts
 for connection failures, HTTP 408/429, and 5xx responses, with exponential
-backoff and jitter. `Retry-After` accepts seconds or an HTTP date and is never
-shortened by a local cap. A 429 without a valid header pauses for at least 60
+backoff and jitter. `Retry-After` accepts seconds or an HTTP date; on an answer
+that did work it is ignored. A 429 without a valid header pauses for at least 60
 seconds. Cooldowns apply to every client and worker requesting that hostname
-within the running mmw process; other hosts continue. Stop interrupts sync
-cooldown waits. Existing package/provider retries can add further attempts,
-but every attempt observes the shared cooldown. Requests already in flight
-when a limit arrives can finish.
+within the running mmw process; other hosts continue, and files of a paused
+host step aside for theirs.
+
+A host is given up for the moment, so that what needs it fails at once and
+the rest of the sync goes on:
+
+- when it asks for a pause of more than five minutes: sync says until when
+- when it has answered nothing for two minutes (20 seconds if it never answered
+  at all), or its certificate isn't trusted
+
+One request a minute checks whether it is back. The next sync asks it afresh.
+
+A connection has 15 seconds to come about, with IPv6 and IPv4 tried side by
+side. A server that sends nothing for a minute, or less than 6 KB in one, is
+asked again. A package download goes on where it broke off as long as each
+connection brings something, however many it takes. What has arrived of a large
+package with a known checksum is kept for the next sync, for up to 14 days.
+
+Ctrl-C, and Stop in the TUI, end a sync within a few seconds, also while it
+waits for a server. Ctrl-C a second time ends mmw at once. Nothing is lost
+either way: the next sync goes on from there.
 
 
 ## `[[sources]]`

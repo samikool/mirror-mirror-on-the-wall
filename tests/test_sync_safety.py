@@ -335,7 +335,7 @@ def test_concurrent_downloads_of_one_url_never_pool_a_partial(pool, monkeypatch)
         def raise_for_status(self):
             pass
 
-        def iter_bytes(self, n):
+        def iter_bytes(self):
             for i in range(0, len(data), 65536):
                 yield data[i:i + 65536]
                 if i == 0:

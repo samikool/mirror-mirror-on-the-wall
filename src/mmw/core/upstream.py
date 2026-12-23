@@ -112,6 +112,19 @@ def fetch_bytes(url: str, client) -> bytes:
     return bytes(data)
 
 
+def is_a_page_instead(mirror_dir: Path, group: str, url: str, raw: bytes) -> bool:
+    """Is `raw` a web page (a login page answers any URL with one) where
+    `url` is no page: its copy here isn't one, or its name says so?"""
+    from mmw.core.http import is_web_page
+    if not is_web_page(raw):
+        return False
+    rel = upstream_rel(url)
+    dest = group_dir(mirror_dir, group) / rel if rel is not None else None
+    if dest is not None and disk_io.ops.exists(dest):
+        return not is_web_page(disk_io.ops.read_bytes(dest))
+    return posixpath.splitext(urlparse(url).path)[1].lower() not in ("", ".html", ".htm")
+
+
 def store(mirror_dir: Path, group: str, url: str, raw: bytes) -> Path:
     """Keep `raw` as the copy of `url`. Written via rename, so a reader never
     sees a half-written file. Raises ValueError for a URL with no 1-to-1 path."""

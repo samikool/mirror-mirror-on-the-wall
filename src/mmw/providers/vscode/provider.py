@@ -17,7 +17,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from mmw.core import disk_io
-from mmw.core.http import retrying_client
+from mmw.core.http import json_answer, network_error, retrying_client
 
 from mmw.core.config import ExtensionSelection
 from mmw.core.history import UnitHistory
@@ -44,7 +44,9 @@ MALICIOUS_URL = "https://main.vscode-cdn.net/extensions/marketplace.json"
 WORKBENCH_URLS = tuple(f"https://main.vscode-cdn.net/{p}" for p in (
     "core/stable.json", "extensions/chat.json", "core/profile-templates.json",
     "mcp/servers.json"))
+MISSING_PATH = ".vscode-meta/missing.json"    # extensions the last sync kept, though the marketplace didn't name them
 ABSENT_PATH = ".vscode-meta/absent.json"  # `providers.absent`: each builds unit's own; the extensions' universal unit's
+MAX_DROP = 200            # a listing that drops more, and a tenth of them, is taken for a broken one
 IMAGE_CACHE = "vscode-gallery-image"      # under mirror_dir: the saved python image
 
 
@@ -131,7 +133,7 @@ def asset_repo_path(url: str) -> str | None:
 
 def _malicious_ids(body: bytes) -> set[str]:
     """The ids a malicious-extension list names. ValueError: it isn't one."""
-    data = json.loads(body)
+    data = json_answer(body)
     ids = data.get("malicious") if isinstance(data, dict) else None
     if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
         raise ValueError("the answer isn't that list")
@@ -159,6 +161,52 @@ def _last_malicious_list(mirror_dir, source) -> bytes | None:
     except Exception:  # noqa: BLE001 — no pool yet, or one that can't be read: no list
         return None
     return None
+
+
+class _Held:
+    """The extensions a source's last sync had, to go by when the marketplace
+    doesn't name one: as with a 404 (`providers.absent`), that is believed
+    the second time running."""
+
+    def __init__(self, mirror_dir, units):
+        self._dir, self._refs, self._doubted = mirror_dir, {}, set()
+        self.kept: set[str] = set()             # by this sync: named in MISSING_PATH
+        if mirror_dir is None:
+            return
+        from mmw.core.pool import Pool
+        try:
+            with Pool(Path(mirror_dir), read_only=True) as pool:
+                for unit in units:
+                    refs = pool.ref_map(unit)
+                    for path in refs:
+                        if path.startswith(".vscode-meta/extensions/"):
+                            self._refs.setdefault(path.rsplit("/", 1)[1].removesuffix(".json"), []).append(refs[path])
+                    if MISSING_PATH in refs and (blob := pool.blob_file(refs[MISSING_PATH])) is not None:
+                        self._doubted |= set(json.loads(disk_io.ops.read_bytes(blob)))
+        except Exception:  # noqa: BLE001 — no pool yet, or one that can't be read: nothing to go by
+            self._refs = {}
+
+    def ids(self) -> set[str]:
+        return set(self._refs)
+
+    def keep(self, missing) -> dict[str, dict]:
+        """Those of `missing` the last sync had and nobody missed then, as it had them."""
+        from mmw.core.pool import Pool
+        wanted = [i for i in sorted(missing) if i in self._refs and i not in self._doubted]
+        found: dict[str, dict] = {}
+        if not wanted:
+            return found
+        with Pool(Path(self._dir), read_only=True) as pool:
+            for ident in wanted:
+                try:
+                    parts = [json.loads(disk_io.ops.read_bytes(pool.blob_file(cs))) for cs in self._refs[ident]]
+                except (OSError, ValueError, TypeError):
+                    continue
+                versions = [v for part in parts for v in part.get("versions", [])]
+                versions.sort(key=lambda v: v.get("lastUpdated") or "", reverse=True)
+                found[ident] = {**parts[0], "versions": versions}
+        self.kept |= set(found)
+        return found
 
 
 def _json_meta(repo_path: str, obj, url: str = "") -> MetadataFile:
@@ -195,7 +243,7 @@ class VscodeProvider(BaseProvider):
     retries_failures = True
     site_per_base = False
     private_prefixes = (".vscode-meta/",)
-    drifting_prefixes = (vpub.STATISTICS, ABSENT_PATH, updates.PREVIOUS)
+    drifting_prefixes = (vpub.STATISTICS, ABSENT_PATH, MISSING_PATH, updates.PREVIOUS)
     fields = (
         SourceField("name", "Name", "text"),
         SourceField("label", "Label", "text"),
@@ -224,6 +272,7 @@ class VscodeProvider(BaseProvider):
         self.catalog: dict[str, dict[str, dict]] = {}
         self.unresolved: dict[str, str] = {}        # source → why the gallery's answer couldn't be read
         self.malicious: dict[str, bytes | None] = {}    # the list this sync filters by, and stores
+        self.missing: dict[str, set[str]] = {}      # source → the extensions kept (`_Held`)
         self.absent: dict[str, set[str]] = {}       # source → the files left out (`providers.absent`)
         self._lock = threading.Lock()
 
@@ -289,10 +338,13 @@ class VscodeProvider(BaseProvider):
             with self._lock:
                 self.catalog[source.identity] = {}
                 self.absent.pop(source.identity, None)
+                self.missing.pop(source.identity, None)
             return ResolvedSource(source, units, notes, errors)
         try:
             with _client() as client:
                 catalog = self._select(client, source, say, notes, errors, mirror_dir)
+        except InterruptedError:
+            raise
         except Exception as e:  # noqa: BLE001 — reported; desktop/server need no gallery
             errors.append(f"{source.name}: extensions not resolved — {e}")
             # Its units still sync, and fail: a sync that left them out would
@@ -316,20 +368,27 @@ class VscodeProvider(BaseProvider):
     def _select(self, client, source, say, notes, errors, mirror_dir) -> dict[str, dict]:
         sel = source.extensions
         chosen: dict[str, dict] = {}
+        units = [u.name for u in self.expand(source) if u.dims["kind"] == "extensions"]
+        held = _Held(mirror_dir, units)
         if sel.all:
             say(f"{source.name}: listing every extension…")
             chosen.update({mp.ext_id(e): e for e in mp.search_all(client, on_wait=say)})
+            missing = held.ids() - set(chosen)
+            if len(missing) > MAX_DROP and len(missing) > len(held.ids()) / 10:
+                raise mp.MarketplaceError(f"the listing would drop {len(missing):,} of {len(held.ids()):,} extensions; "
+                                          "refused as cut short")
+            chosen.update(held.keep(missing))
         if sel.top_n:
             say(f"{source.name}: top {sel.top_n} by installs…")
             chosen.update({mp.ext_id(e): e for e in mp.top_n(client, sel.top_n, on_wait=say)})
         if sel.ids:
             found = mp.by_names(client, sel.ids, on_wait=say)
+            found |= held.keep(set(sel.ids) - set(found))
             missing = sorted(set(sel.ids) - set(found))
             if missing:
                 notes.append(f"{source.name}: not found on the marketplace: {', '.join(missing)}")
             chosen.update(found)
-        absent = still_gone(client, source_candidates(
-            mirror_dir, [u.name for u in self.expand(source) if u.dims["kind"] == "extensions"], ABSENT_PATH))
+        absent = still_gone(client, source_candidates(mirror_dir, units, ABSENT_PATH))
         left_out: dict[str, str] = {}
         malicious = self._malicious(client, source, mirror_dir, errors)
         self._drop_malicious(chosen, malicious, source, notes)
@@ -359,6 +418,7 @@ class VscodeProvider(BaseProvider):
             if not wanted:
                 break
             found = mp.by_names(client, sorted(wanted), on_wait=say)
+            found |= held.keep(wanted - set(found))
             missing = sorted(wanted - set(found))
             if missing:
                 notes.append(f"{source.name}: {len(missing)} dependencies not on the marketplace: "
@@ -374,7 +434,11 @@ class VscodeProvider(BaseProvider):
         if left_out:
             notes.append(f"⚠ {source.name}: {len(left_out)} file(s) the marketplace lists but doesn't have, left out "
                          f"until it does: {some(left_out.values())}")
+        if kept := held.kept & set(chosen):
+            notes.append(f"⚠ {source.name}: the marketplace doesn't name {len(kept)} extension(s) any more: {some(kept)} — "
+                         "kept as they were; the next sync drops what it still doesn't name")
         with self._lock:
+            self.missing[source.identity] = kept
             self.absent[source.identity] = set(left_out)
         for platform in platforms:
             without = sorted(i for i, e in chosen.items()
@@ -394,8 +458,10 @@ class VscodeProvider(BaseProvider):
             resp = client.get(MALICIOUS_URL)
             resp.raise_for_status()
             malicious = _malicious_ids(body := resp.content)
+        except InterruptedError:
+            raise
         except Exception as e:  # noqa: BLE001 — said below
-            why = f"{source.name}: could not read the malicious-extension list ({e})"
+            why = f"{source.name}: could not read the malicious-extension list ({network_error(e)})"
             body = _last_malicious_list(mirror_dir, source)
             malicious = _malicious_ids(body) if body is not None else set()
             errors.append(f"{why} — filtered by the last one that could be read" if body is not None else
@@ -642,6 +708,9 @@ class VscodeProvider(BaseProvider):
             listed = self.malicious.get(unit.source)
             if listed is not None:
                 metadata.append(MetadataFile(url="", repo_path=asset_repo_path(MALICIOUS_URL), content=listed))
+            if self.missing.get(unit.source):
+                metadata.append(MetadataFile(url="", repo_path=MISSING_PATH,
+                                             content=json.dumps(sorted(self.missing[unit.source])).encode()))
             if self.absent.get(unit.source):
                 metadata.append(MetadataFile(url="", repo_path=ABSENT_PATH,
                                              content=absent_json(self.absent[unit.source])))
@@ -704,7 +773,7 @@ class VscodeProvider(BaseProvider):
             metadata.append(MetadataFile(url="", repo_path=ABSENT_PATH, content=absent_json(left_out)))
         if kind == "desktop" and quality == "stable":
             metadata.extend(MetadataFile(url=url, repo_path=asset_repo_path(url),
-                                         is_release=True) for url in WORKBENCH_URLS)
+                                         is_release=True, reads_as="json", keeps_last=True) for url in WORKBENCH_URLS)
         return packages, metadata
 
     def repair_packages(self, unit, pool, *, status_callback=None, stop_event=None):

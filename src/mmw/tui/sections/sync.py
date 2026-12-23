@@ -87,11 +87,22 @@ class SyncSection(Page):
         self.query_one("#btn-sync-stop", Button).disabled = True
         self.refresh_bindings()
         stopped = event.view._stop_event.is_set()
+        if stopped and event.view.draining:
+            self._say_stopped(event.view)
+            return
         summary = event.view.summary()
         if self.resolution_errors:
             summary += " Sources failed to resolve; sync is incomplete."
         failed = self.resolution_errors or getattr(event.view, "item_failures", 0)
         self.set_status(summary, "error" if failed else "info" if stopped else "ok")
+
+    def _say_stopped(self, view: SyncView) -> None:
+        """"Stopped" once it is: nothing runs any more, and a new sync can start."""
+        if view is not self.view:
+            return
+        self.set_status(view.summary(), "info")
+        if view.draining:
+            self.set_timer(0.1, lambda: self._say_stopped(view))
 
     @on(SyncView.PointsRecorded)
     def _points_recorded(self, event: SyncView.PointsRecorded) -> None:
@@ -141,7 +152,7 @@ class SyncSection(Page):
                 self.view.stop()
                 self.query_one("#btn-sync-stop", Button).disabled = True
                 self.refresh_bindings()
-                self.set_status("Stopping — downloads in flight finish, then the pool closes.")
+                self.set_status("Stopping…")
         self.app.push_screen(ConfirmDialog(
             "Stop the sync?", "Downloads stop; files already in the pool are kept.",
             "Stop", "Keep syncing"), answer)

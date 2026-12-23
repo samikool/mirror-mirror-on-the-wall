@@ -310,6 +310,11 @@ def test_a_unit_with_nothing_public_is_synced_all_the_same(tmp_path):
         assert "nothing recorded to ship" in verify_publish_unit(never, net, tmp_path, pool).error
 
 
+def test_a_selection_that_leaves_nothing_says_what_to_do(tmp_path):
+    with Pool(tmp_path) as pool, pytest.raises(ValueError, match="leaves no file of VS Code .* remove the source"):
+        _state(pool, _code_unit(), "20261201T120000Z", **{STATS: "{}"})
+
+
 def test_verify_counts_pypi_files(tmp_path, up):
     cfg = _cfg(tmp_path, [_src()], [])
     units = _sync(cfg)

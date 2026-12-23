@@ -603,6 +603,9 @@ def _record_provider_repository(pool, repo, units, stamp, *, refs=None):
     if sink.errors:
         raise ValueError(f'{repo}: ' + '; '.join(sink.errors[:5]))
     settings = json.dumps({'repos': {repo: sorted(bases, key=len, reverse=True)}})
+    if not files:
+        raise ValueError(f"the selection in mmw.toml leaves no file of {provider.label} — what was recorded before "
+                         "stays published; to stop publishing it, remove the source, or leave it out of the network")
     drafts = split_repo(pool, repo, files, settings, stamp)
     if [d.track for d in drafts] != ['']:
         raise ValueError(f'{repo}: expected one content track, found {sorted(d.track for d in drafts)}')

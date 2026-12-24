@@ -1163,10 +1163,11 @@ def _wrong(root: Path, store: Store, expected: dict[str, str]):
 
 def _unreadable(root: Path, rels):
     """(path under the root, bits it lacks) of every served file, and folder
-    on the way to one, that nginx's worker — another user — can't read."""
+    on the way to one, that nginx's worker — another user — can't read. What is
+    under `nginx/` is its setup, read by Docker and nginx's own root: not served."""
     from mmw.core.disk_io.ops import ENTER, READ, readable
     seen: set[str] = set()
-    for rel in sorted(rels):
+    for rel in sorted(r for r in rels if not r.startswith("nginx/")):
         parts = rel.split("/")
         for i in range(len(parts) + 1):
             at = "/".join(parts[:i])

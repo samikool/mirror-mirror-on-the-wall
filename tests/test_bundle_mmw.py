@@ -154,4 +154,6 @@ def test_mmw_manifest_carries_settings(two_mirrors, tmp_path):  # noqa: F811
     cfg, net, md = _mmw(two_mirrors)
     r = bundle_network(net, cfg, md, out_path=tmp_path, from_ref=None)
     header, *_ = _read(r.out_path)
-    assert header["settings"] == take_snapshot(net, cfg, md).settings          # the same walk
+    settings = json.loads(header["settings"])
+    assert settings.pop("lists_all") is True                                   # all the network has
+    assert settings == json.loads(take_snapshot(net, cfg, md).settings)        # the same walk

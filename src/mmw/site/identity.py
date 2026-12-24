@@ -98,7 +98,8 @@ def match(known: list[Known], header, *, foreign: bool = False) -> Matches:
     """`foreign`: another network's bundle — it adds history to what is
     here and never moves it: a repository it brings from another host is
     re-based onto the base it is served at here. So does a far side's
-    history, whoever sends it: only a network's own selection moves its host."""
+    history, whoever sends it: only a network's own selection moves its host,
+    and not back to an address merged away here (`site merge` chose the other)."""
     from mmw.core.repos import repository_identity, same_release_identity
     out = Matches()
     keys = {k.key for k in known}
@@ -106,6 +107,14 @@ def match(known: list[Known], header, *, foreign: bool = False) -> Matches:
     foreign = foreign or (header.format == 3 and not header.selection)
     for key, inc in sorted(arriving.items()):
         if key in keys:
+            # Its own key, at an address it was moved from here: with no Release in common
+            # to move it back by (`_rebase_to`), what comes goes where it is served.
+            # (Only one known by its URL: PyPI's and VS Code's hosts are what they are.)
+            k = next(k for k in known if k.key == key)
+            if ("://" in key and not key.startswith(ADOPTED) and len(k.bases) == len(inc["bases"]) == 1 and k.bases != inc["bases"]
+                    and k.idents and not same_release_identity(k.idents, inc["idents"])):
+                out.mapping[key], out.rebase[key] = key, (inc["bases"][0], k.bases[0])
+                out.lines.append(f"{k.label} stays served at {k.bases[0]} here")
             continue
         same, why = None, ""
         for k in known:
@@ -135,7 +144,7 @@ def match(known: list[Known], header, *, foreign: bool = False) -> Matches:
             out.lines.append(f"{inc['label']} is the same archive as {same.label}, which this bundle brings too "
                              f"— applied on its own: mmw site merge '{inc['label']}' '{same.label}'")
             continue
-        if foreign and sorted(same.bases) != sorted(inc["bases"]):
+        if (foreign or key in same.aliases) and sorted(same.bases) != sorted(inc["bases"]):
             if header.format != 3 or len(same.bases) != 1 or len(inc["bases"]) != 1:
                 out.lines.append(f"{inc['label']} looks like {same.label} ({why}) but is served elsewhere — "
                                  f"applied on its own: mmw site merge '{inc['label']}' '{same.label}'")
@@ -155,20 +164,21 @@ def match(known: list[Known], header, *, foreign: bool = False) -> Matches:
 def left_out(known: list[Known], header) -> list[str]:
     """The repositories here that a bundle says its network no longer has:
     those it names (`left`), and — a bundle that lists all the network's
-    repositories says so by having `left` at all — each one here it doesn't
+    repositories says so in its settings (`lists_all`) — each one here it doesn't
     list, or a drop said in a bundle that got lost would never be heard.
     Whoever applies it looks at whether that network sent it. One that may
     still be there under a key not matched yet (it shares a suite's name with
     a repository only the bundle knows) is left alone. `header`: re-keyed."""
-    if header.left is None or header.format != 3:
+    told = json.loads(header.settings or "{}")
+    if not told.get("lists_all") or header.format != 3:
         return list(header.left or [])
     listed = set(header.points or {})
     unmatched = {f[2] for key, inc in _incoming(header).items() if key not in {k.key for k in known}
                  for f in inc["fields"]}
-    waiting = set(json.loads(header.settings or "{}").get("unsynced") or ())      # selected there, not synced yet
+    waiting = set(told.get("unsynced") or ())      # selected there, not synced yet
     gone = [k.key for k in known if k.key not in listed and not {k.key, *k.aliases} & waiting
             and not {f[2] for f in k.fields} & unmatched]
-    return sorted({*header.left, *gone} - listed)
+    return sorted({*(header.left or ()), *gone} - listed)
 
 
 def _moved(path: str, bases: tuple[str, str] | None) -> str:

@@ -199,12 +199,11 @@ def f4(base, a):
     a.publish(2, many("2.0"))
     c.sync()
     far.mmw("site", "apply", c.bundle())
-    # A second root, made by a second hostname placed there.
+    # A second root, empty.
     big = base / "far/big"
     port = a.up.url.split(":")[2].split("/")[0]
-    y = Connected(base / "b", a.up, url=f"http://localhost:{port}/ubuntu")
-    y.sync()
-    far.mmw("site", "apply", y.bundle(), "--root", f"*={big}")
+    big.mkdir()
+    far.mmw("site", "open", big, "--new")
     d, moved = archive_dir(root), big / f"127.0.0.1_{port}/ubuntu"
 
     def after():

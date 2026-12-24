@@ -588,11 +588,12 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
         # Selected, but no sync brought it yet (a new pool, say): not in the list, and not gone either.
         from mmw.core.resolve import selected_repositories
         waiting = sorted(selected_repositories(network, cfg) - set(header_points) - set(left))
-        if waiting:
-            told = json.dumps({**json.loads(settings or "{}"), "unsynced": waiting}, sort_keys=True)
+        # Said among the settings: an mmw up to 1.5.6 ends on a header field it doesn't know.
+        told = json.dumps({**json.loads(settings or "{}"), "lists_all": True,
+                           **({"unsynced": waiting} if waiting else {})}, sort_keys=True)
     header = ManifestHeader(network=network.name, created=stamp, previous=since, full=full,
                             format=3, selection=True, points=header_points, settings=told,
-                            left=left)
+                            left=left or None)
     signing_files = _carried_keys(network, mirror_dir)
     name = stamp if since is None else f"{since}-to-{stamp}"
     target = _free_stage_dir(network, name, out_path) if stage else _free_target(network, name, out_path)

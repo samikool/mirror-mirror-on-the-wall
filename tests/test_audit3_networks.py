@@ -62,7 +62,8 @@ def _bundle(tmp_path, network, n, repos, *, label=None, keys=True, created=None,
             files[f"keys/{label(key)}/k.gpg"] = f"key of {key}".encode()
     return write_format3(tmp_path / (name or f"{network}-{created}.tar"), network, out, blobs,
                          network_files=files if selection else {k: v for k, v in files.items() if k.startswith("keys/")},
-                         settings=json.dumps({"network": {"name": network}, "mirrors": mirrors}),
+                         settings=json.dumps({"network": {"name": network}, "mirrors": mirrors,
+                                              **({"lists_all": True} if left is not None else {})}),
                          selection=selection or None, created=created, left=None if left is None else list(left))
 
 
@@ -234,6 +235,24 @@ def test_an_archive_at_another_address_is_remembered(far, tmp_path):
     assert _served(far) == ["noble_2.deb"]
     r = _apply(far, _bundle(tmp_path, "elm", 3, {}, left=[alt]))
     assert any("U  no longer in elm — still served for oak" in x for x in r.lines)
+
+
+@pytest.mark.parametrize("network", ["oak", "elm"])
+def test_a_merged_address_stays_the_one_chosen(far, tmp_path, network):
+    """A later bundle under the address merged away, with no Release in common: its day
+    was stored at that address, and clients of the chosen one got a 404."""
+    alt = "https://mirror.test/debian"
+    _apply(far, _bundle(tmp_path, "oak", 1, {U: ["noble"]}))
+    _apply(far, _bundle(tmp_path, network, 2, {alt: ["noble"]}, left=None, name="alt.tar"), deploy={alt})
+    out = _cli("merge", "U", "Alt", "--yes", "--root", far)
+    assert out.exit_code == 0, out.output
+    _apply(far, _bundle(tmp_path, network, 3, {alt: ["noble"]}, left=None, name="alt3.tar"))
+    _apply(far, _bundle(tmp_path, "oak", 4, {U: ["noble"]}, left=None))
+    with SiteDB(far / ".mmw/site") as db:
+        (st,) = db.repo_states()
+        assert st.bases == ["mirror.test/debian"]
+        assert [t.name for t in db.tracks(st.repo) if t.name.endswith("noble")] == ["mirror.test/debian/dists/noble"]
+    assert _served(far, alt) == ["noble_4.deb"] and not (far / "u.test/debian/dists").exists()
 
 
 def test_history_from_the_archive_at_another_address_joins_its_suites(far, tmp_path):
@@ -524,3 +543,14 @@ def test_a_kill_after_a_repository_left_still_takes_it_out(far, tmp_path, monkey
     with SiteDB(far / ".mmw/site") as db:
         served = {s.label: A._served_by_track(db, s) for s in db.repo_states()}
     assert served["U"] and not served["V"]
+
+
+def test_nginxs_own_setup_is_not_a_served_file(far, tmp_path):
+    """An image an old publish wrote for its owner alone: Docker reads it, nginx never does."""
+    from mmw.site.ops import _unreadable
+    tmp_path.chmod(0o755)
+    (tmp_path / "nginx").mkdir()
+    for rel in ("nginx/nginx-latest.tar", "deb"):
+        (tmp_path / rel).write_text("x")
+        (tmp_path / rel).chmod(0o600)
+    assert [rel for rel, _bits in _unreadable(tmp_path, ["nginx/nginx-latest.tar", "deb"])] == ["deb"]

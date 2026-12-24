@@ -9,6 +9,40 @@ point, and serves any other on request. `apply.py`, `sign.py` and
 Nothing needs converting by hand. Below is what happens on its own and what
 to do yourself, by where you start from. Do the connected side first.
 
+## Updating to 1.5.15
+
+Update both sides. Until every mmw that opens a pool is updated, don't run
+`mmw prune` with an older one on a pool that holds PyPI or VS Code: it deletes
+their history and files.
+
+On the connected side:
+
+- Run `mmw sync` once, then publish or bundle. VS Code packages that an older
+  mmw stored wrong are replaced.
+- Run `mmw publish --recheck` once if mmw ran with a strict umask such as 077
+  (clients got 403), or if a network with `prune` has dropped a suite.
+- Look at `mmw network list`. A network you once opened in Edit and saved
+  unchanged may list its repositories one by one, and so not follow those
+  added later. Remove its `select` from `mmw.toml` to follow all of them.
+- A signing key with a dot in its name now keeps its full name
+  (`postgresql.org.gpg`, before `postgresql.gpg`). Check the `signed-by=` of
+  clients that name such a file.
+- In cron and scripts, `mmw sync` and `mmw publish` need `--quiet`. Without a
+  terminal they now exit 2; they used to hang.
+
+On the far side:
+
+- Run `mmw site verify` once. It names files nginx can't read and PyPI pages
+  left half written, which `--repair` fixes, and a mirror whose private keys
+  were served, with what to do.
+- An adopted repository that stayed on its old day after you applied its first
+  bundle in the TUI: `mmw site forward REPO` once.
+- With several networks, a repository that lost its hostname or keys gets them
+  back with the next full bundle (`mmw bundle --full`) of the network that
+  still sends it.
+- A suite an older mmw combined stays as it was. Run `mmw site combine` again
+  to keep it combined from now on.
+
 ## Updating to 1.5.14
 
 Debian suites were frozen from 1.5.7 through 1.5.13. After updating, run

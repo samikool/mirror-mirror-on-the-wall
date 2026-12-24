@@ -62,7 +62,8 @@ def test_p_into_another_directory(two_mirrors, tmp_path):  # noqa: F811
 
     async def check(app, pilot):
         await pilot.press("p")
-        await until(pilot, lambda: type(app.screen).__name__ == "PublishPickPage" and app.screen.query("#pick-dir"))
+        await until(pilot, lambda: type(app.screen).__name__ == "PublishPickPage"
+                    and app.screen.query("#pick-dir #label"))              # (a Select set before its label is there fails)
         app.screen.query_one("#pick-dir", Select).value = "other"
         await until(pilot, lambda: app.screen.query_one("#field-pick-root").display)
         app.screen.query_one("#pick-root", Input).value = str(other)
@@ -79,7 +80,8 @@ def test_p_into_another_directory_needs_one(two_mirrors):  # noqa: F811
 
     async def check(app, pilot):
         await pilot.press("p")
-        await until(pilot, lambda: type(app.screen).__name__ == "PublishPickPage" and app.screen.query("#pick-dir"))
+        await until(pilot, lambda: type(app.screen).__name__ == "PublishPickPage"
+                    and app.screen.query("#pick-dir #label"))              # (a Select set before its label is there fails)
         app.screen.query_one("#pick-dir", Select).value = "other"
         await pilot.pause()
         app.screen.query_one("#btn-pick-go").press()

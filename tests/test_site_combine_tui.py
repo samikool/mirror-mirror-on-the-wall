@@ -6,7 +6,7 @@ from site_run import run_done
 from test_site_recipe import both, far  # noqa: F401  (fixtures)
 from textual.widgets import DataTable, Input
 from two_networks import apply, apt_bundle, apt_sees, pypi_bundle, pypi_sees, record
-from waiting import until
+from waiting import settle, until
 
 from mmw.site import recents
 from mmw.site.combine import change, recipes
@@ -32,7 +32,9 @@ def drive(root, steps):
 
 
 async def _confirm(app, pilot, *said):
-    await until(pilot, lambda: isinstance(app.screen, ConfirmDialog))
+    await until(pilot, lambda: isinstance(app.screen, ConfirmDialog) and app.screen.query("#confirm")
+                and any(str(w.render()).strip() for w in app.screen.query("Label")))
+    await settle(pilot)
     text = " ".join(str(w.render()) for w in app.screen.query("Label"))
     for words in said:
         assert words in text, text
@@ -44,7 +46,9 @@ async def _open(app, pilot, page, kind, key):
     await until(pilot, lambda: app.screen is page)
     page.query_one("#site-history", DataTable).focus()
     await pilot.press(key)
-    await until(pilot, lambda: isinstance(app.screen, kind))
+    await until(pilot, lambda: isinstance(app.screen, kind) and app.screen.query("Button")
+                and app.screen.query(app.screen.AUTO_FOCUS))
+    await settle(pilot)
     return app.screen
 
 

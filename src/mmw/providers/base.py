@@ -65,6 +65,9 @@ class MetadataFile:
     # `group`: files that only go together, so all of them stay as they were.
     keeps_last: bool = False
     group: str = ""
+    # Clients do without it: with other bytes than `expected_sha256` it is left
+    # out, as when it isn't there, and that is said. It is asked for again.
+    optional: bool = False
 
 
 @dataclass(frozen=True)

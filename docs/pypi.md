@@ -94,11 +94,19 @@ wheel that couldn't be fetched may be what another one needs. Until then sync
 says so and exits 1, and publish and bundle stay on the last complete point.
 Sync again, or `mmw retry-failed` for the missing files alone.
 
-What PyPI itself doesn't have doesn't hold the rest back for good:
+What PyPI itself doesn't have, or has wrong, doesn't hold the rest back for good:
 
 - A file PyPI lists but answers with 404 fails that sync. If the next sync gets
   the same answer, the file is left out, sync names it (⚠) and the newest
   release that does exist is taken instead. Every sync asks for it again.
+- The same goes for a file whose bytes don't match the checksum PyPI states. The
+  wrong bytes are never stored. To see whether the file has been put right, sync
+  reads it whole only when its ETag, date or size changes, or after a week. If
+  more than 200 files are missing or wrong at once, or a web page comes instead
+  of a file, a server or proxy is broken: nothing is left out, and sync goes on
+  failing until that is mended.
+- Core metadata (`.metadata`) that doesn't match its checksum is left off and
+  named; the release comes all the same, and pip reads the wheel instead.
 - A release whose dependencies can't be read is left for the next sync, and a
   project page that can't be read stays as it was. Both are said, and sync
   exits 1.

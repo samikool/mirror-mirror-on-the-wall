@@ -226,13 +226,18 @@ def _fetch_metadata_content_scoped(mf: MetadataFile, stop_event=None) -> FetchRe
         return Fetch.FAILED, None, f"http {resp.status_code}"
     content = resp.content
     if mf.expected_sha256 and hashlib.sha256(content).hexdigest() != mf.expected_sha256:
-        return Fetch.FAILED, None, "checksum mismatch"
+        if is_web_page(content):
+            return Fetch.FAILED, None, _PAGE
+        return Fetch.NOT_FOUND if mf.optional else Fetch.FAILED, None, MISMATCH
     if not mf.expected_sha256 and (why := _not_as_named(mf, content)):
         return Fetch.FAILED, None, why
     return Fetch.OK, content, None
 
 
 _PAGE = "a web page came instead of the file"
+# How the error of a download that isn't the file begins (`providers.absent`):
+MISMATCH = "checksum mismatch"                          # …by the checksum upstream states
+MISREAD = ("not a whole package", "not a manifest")     # …where it states none (`misread`)
 
 
 def _not_as_named(mf: MetadataFile, content: bytes) -> str | None:
@@ -566,7 +571,7 @@ def _content_range(value: str) -> tuple[int | None, int | None]:
     return (int(m[1]), None if m[2] == "*" else int(m[2])) if m else (None, None)
 
 
-def _misread(path: Path, reads_as: str, size: int) -> str | None:
+def misread(path: Path, reads_as: str, size: int) -> str | None:
     """Why the file isn't what it should read as (`PackageInfo.reads_as`)."""
     if reads_as == "zip":
         try:
@@ -576,21 +581,23 @@ def _misread(path: Path, reads_as: str, size: int) -> str | None:
             broken = None
         except (zipfile.BadZipFile, zlib.error, EOFError, ValueError):
             broken = "it"
-        return f"not a whole package ({size:,} bytes)" if broken else None
+        return f"{MISREAD[0]} ({size:,} bytes)" if broken else None
     if reads_as == "text":
         return None
     with disk_io.ops.open_rb(path) as f:
         body = f.read().removeprefix(b"\xef\xbb\xbf").strip()
     if reads_as == "json":
-        return None if body.startswith(b"{") and body.endswith(b"}") else f"not a manifest ({size:,} bytes)"
+        return None if body.startswith(b"{") and body.endswith(b"}") else f"{MISREAD[1]} ({size:,} bytes)"
     return _PAGE if is_web_page(body) else None
 
 
 def _pool_verified(pkg: PackageInfo, pool: Pool, tmp: Path, checksum: str,
                    size: int) -> DownloadResult:
     if pkg.checksum_known and checksum != pkg.checksum:
+        with disk_io.ops.open_rb(tmp) as f:
+            why = _PAGE if is_web_page(f.read(1024)) else MISMATCH
         disk_io.ops.unlink(tmp, missing_ok=True)   # a resumed partial may be the culprit
-        return DownloadResult(status=Status.FAILED, path=tmp, error="checksum mismatch")
+        return DownloadResult(status=Status.FAILED, path=tmp, error=why)
     if pkg.digest is not None and not pkg.checksum_known:
         algorithm, expected = pkg.digest
         other = hashlib.new(algorithm)
@@ -599,7 +606,7 @@ def _pool_verified(pkg: PackageInfo, pool: Pool, tmp: Path, checksum: str,
         if other.hexdigest() != expected.lower():
             disk_io.ops.unlink(tmp, missing_ok=True)
             return DownloadResult(status=Status.FAILED, path=tmp, error=f"checksum mismatch ({algorithm})")
-    elif not pkg.checksum_known and pkg.reads_as and (why := _misread(tmp, pkg.reads_as, size)):
+    elif not pkg.checksum_known and pkg.reads_as and (why := misread(tmp, pkg.reads_as, size)):
         disk_io.ops.unlink(tmp, missing_ok=True)
         return DownloadResult(status=Status.FAILED, path=tmp, error=why)
     pool_path = pool.add(tmp, checksum, pkg.checksum_type, pkg.filename, size,
@@ -1276,8 +1283,13 @@ async def download_mirror(
             ]
             summary.metadata_missing = sum(
                 1 for r in fetch_results
-                if not isinstance(r, BaseException) and r[0] is Fetch.NOT_FOUND
+                if not isinstance(r, BaseException) and r[0] is Fetch.NOT_FOUND and r[2] is None
             )
+            unlike = [_meta_filename(mf.repo_path) for mf, r in zip(verified_files, fetch_results)
+                      if not isinstance(r, BaseException) and r[0] is Fetch.NOT_FOUND and r[2] is not None]
+            summary.warnings = [
+                f"{len(unlike)} metadata file(s) don't match the checksum stated for them, left out until they do: "
+                + ", ".join(unlike[:5]) + (f" (+{len(unlike) - 5} more)" if len(unlike) > 5 else "")] if unlike else []
 
             if failed_paths:
                 # CDN mid-update or persistent failure — abort the whole index

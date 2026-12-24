@@ -83,10 +83,15 @@ missing files with `mmw retry-failed` (**Retry missing** in the TUI). Install
 counts and ratings change daily: they make no point of their own, and the
 gallery shows them as they were when its point was recorded.
 
-What Microsoft itself doesn't have doesn't hold the rest back for good. A file
-that is listed but answered with 404 fails that sync. If the next sync gets the
-same answer, it is left out and named (⚠): the version or build before it stays
-in its place, and every sync asks for it again. A build the update API stops
+What Microsoft itself doesn't have, or has wrong, doesn't hold the rest back for
+good. A file that is listed but answered with 404, or whose bytes don't match the
+checksum Microsoft states, fails that sync. If the next sync finds the same, the
+file is left out and named (⚠): the version or build before it stays in its
+place, and every sync asks for it again. Wrong bytes are never stored, and a wrong
+file is read whole again only when its ETag, date or size changes, or after a
+week. If more than 200 files are missing or wrong at once, or a web page comes
+instead of a file, a server or proxy is broken: nothing is left out, and sync goes
+on failing until that is mended. A build the update API stops
 naming stays too, with a warning. An extension the Marketplace no longer names is
 kept for one sync, with a warning, and leaves if the next sync doesn't find it
 either. When Microsoft pulls a build and names an

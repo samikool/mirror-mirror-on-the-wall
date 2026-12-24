@@ -23,7 +23,7 @@ from mmw.core.config import ExtensionSelection
 from mmw.core.history import UnitHistory
 from mmw.core.pool import KIND_PKG
 from mmw.providers.absent import dump as absent_json
-from mmw.providers.absent import some, source_candidates, still_gone
+from mmw.providers.absent import LeftOut, some, source_candidates, still
 from mmw.providers.base import BaseProvider, Dimension, MetadataFile, PackageInfo, ProgressUnit, Site, SourceDescription, SourceField
 from mmw.providers.vscode import marketplace as mp
 from mmw.providers.vscode import image as gallery_image
@@ -98,6 +98,11 @@ _READS_AS = {
     # Markdown may begin with <html>: only what the server calls it tells.
     **{f"Microsoft.VisualStudio.Services.Content.{name}": "text" for name in ("Details", "Changelog")},
 }
+
+
+def _stated(version: dict, file: dict) -> str:
+    """The sha256 the gallery states for one of a version's files, or ""."""
+    return mp.package_hash(version) if file.get("assetType") == _PACKAGE else ""
 
 
 def _build_name(build: dict) -> str:
@@ -290,7 +295,7 @@ class VscodeProvider(BaseProvider):
         self.unresolved: dict[str, str] = {}        # source → why the gallery's answer couldn't be read
         self.malicious: dict[str, bytes | None] = {}    # the list this sync filters by, and stores
         self.missing: dict[str, set[str]] = {}      # source → the extensions kept (`_Held`)
-        self.absent: dict[str, set[str]] = {}       # source → the files left out (`providers.absent`)
+        self.absent: dict[str, LeftOut] = {}        # source → the files left out (`providers.absent`)
         self._lock = threading.Lock()
 
     # ── config → units ──────────────────────────────────────────────────────
@@ -405,8 +410,9 @@ class VscodeProvider(BaseProvider):
             if missing:
                 notes.append(f"{source.name}: not found on the marketplace: {', '.join(missing)}")
             chosen.update(found)
-        absent = still_gone(client, source_candidates(mirror_dir, units, ABSENT_PATH))
-        left_out: dict[str, str] = {}
+        absent = still(client, source_candidates(mirror_dir, units, ABSENT_PATH),
+                       say=lambda text: say(f"{source.name}: {text}"))
+        left_out: dict[tuple[str, str], str] = {}       # (URL, stated checksum) → what it is
         malicious = self._malicious(client, source, mirror_dir, errors)
         self._drop_malicious(chosen, malicious, source, notes)
         direct = set(chosen)
@@ -448,15 +454,15 @@ class VscodeProvider(BaseProvider):
         notes.append(f"{source.name}: {_selection_text(sel)} → {len(chosen)} extensions"
                      f" ({added} added as dependencies / pack members); sizes are known "
                      "once downloaded")
-        if left_out:
-            notes.append(f"⚠ {source.name}: {len(left_out)} file(s) the marketplace lists but doesn't have, left out "
-                         f"until it does: {some(left_out.values())}")
+        absent = absent.only(left_out)
+        notes += [f"⚠ {source.name}: {line}" for line in absent.said(
+            "the marketplace", {url: name for (url, _stated), name in left_out.items()})]
         if kept := held.kept & set(chosen):
             notes.append(f"⚠ {source.name}: the marketplace doesn't name {len(kept)} extension(s) any more: {some(kept)} — "
                          "kept as they were; the next sync drops what it still doesn't name")
         with self._lock:
             self.missing[source.identity] = kept
-            self.absent[source.identity] = set(left_out)
+            self.absent[source.identity] = absent
         for platform in platforms:
             without = sorted(i for i, e in chosen.items()
                              if not mp.pick_versions(e, platform, prerelease=sel.prerelease))
@@ -497,23 +503,26 @@ class VscodeProvider(BaseProvider):
             notes.append(f"{source.name}: skipped known-malicious extension(s): {', '.join(flagged)}")
 
     @staticmethod
-    def _leave_out(client, exts: dict[str, dict], absent: set[str], left_out: dict[str, str], say) -> None:
-        """Take the files that aren't there out of the answers. A version whose
-        package is one goes whole, and the version before it is asked for."""
+    def _leave_out(client, exts: dict[str, dict], absent: LeftOut, left_out: dict[tuple[str, str], str], say) -> None:
+        """Take the files that aren't there, or are wrong, out of the answers. A version
+        whose package is one goes whole, and the version before it is asked for."""
+        def key(v, f):
+            return f.get("source", ""), _stated(v, f)
+
         def lacks(v):
-            return any(f.get("assetType") == _PACKAGE and f.get("source") in absent for f in v.get("files", []))
+            return any(f.get("assetType") == _PACKAGE and absent.has(*key(v, f)) for f in v.get("files", []))
         if not absent:
             return
         older = [i for i, e in exts.items() if any(map(lacks, e.get("versions", [])))]
         if older:
             exts.update(mp.by_names(client, older, flags=mp.FLAGS_ALL_VERSIONS, on_wait=say))
         for ident, ext in list(exts.items()):
-            gone = {f["source"]: f"{ident}@{v['version']} {f.get('assetType', '').rsplit('.', 1)[-1]}"
-                    for v in ext.get("versions", []) for f in v.get("files", []) if f.get("source") in absent}
+            gone = {key(v, f): f"{ident}@{v['version']} {f.get('assetType', '').rsplit('.', 1)[-1]}"
+                    for v in ext.get("versions", []) for f in v.get("files", []) if absent.has(*key(v, f))}
             if gone:
                 left_out.update(gone)
                 exts[ident] = {**ext, "versions": [
-                    {**v, "files": [f for f in v.get("files", []) if f.get("source") not in absent]}
+                    {**v, "files": [f for f in v.get("files", []) if not absent.has(*key(v, f))]}
                     for v in ext["versions"] if not lacks(v)]}
 
     @staticmethod
@@ -698,7 +707,7 @@ class VscodeProvider(BaseProvider):
                         refused.append(ident)
                         continue
                     kind = f.get("assetType", "")
-                    stated = mp.package_hash(v) if kind == _PACKAGE else ""
+                    stated = _stated(v, f)
                     packages.append(PackageInfo(
                         name=f"{ident}@{v['version']} {kind}",
                         url=f["source"], checksum=stated, checksum_type="sha256", size=0,
@@ -755,14 +764,18 @@ class VscodeProvider(BaseProvider):
         packages: list[PackageInfo] = []
         metadata: list[MetadataFile] = []
         say = say or (lambda _m: None)
-        asked, left_out = history.absent(ABSENT_PATH), set()
+        asked, left_out = history.absent(ABSENT_PATH), LeftOut()
         for ident in builds(kind, platform):
             current = updates.latest(client, ident, quality, on_wait=say)
             held = updates.held(history, ident, quality)
-            if current is not None and current["url"] in asked and still_gone(client, {current["url"]}):
-                left_out.add(current["url"])
-                say(f"⚠ {ident} {quality}: upstream names {_build_name(current)} and doesn't have its file — left out "
-                    "until it does" + (f"; {_build_name(held[0])} stays" if held else ""))
+            lacking = LeftOut() if current is None else still(
+                client, asked.only([(current["url"], current["sha256hash"])]), say=say)
+            if lacking:
+                left_out |= lacking
+                say(f"⚠ {ident} {quality}: upstream names {_build_name(current)} and "
+                    + ("doesn't have its file — left out until it does" if lacking.gone else
+                       "serves other bytes than the checksum it states — left out until they match")
+                    + (f"; {_build_name(held[0])} stays" if held else ""))
                 current = None
             elif current is None:
                 say(f"⚠ {ident} {quality}: the update API names no build any more — {_build_name(held[0])} stays"
@@ -819,7 +832,7 @@ class VscodeProvider(BaseProvider):
                 if not isinstance(data, dict):
                     raise ValueError("expected a JSON object")
                 if path.startswith(".vscode-meta/extensions/"):
-                    assets = [(f["source"], mp.package_hash(v) if f.get("assetType") == _PACKAGE else "",
+                    assets = [(f["source"], _stated(v, f),
                                data.get("extensionName", path), _READS_AS.get(f.get("assetType"), ""))
                               for v in data["versions"] for f in v["files"]]
                 elif "url" in data:

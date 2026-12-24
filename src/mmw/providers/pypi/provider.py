@@ -12,7 +12,6 @@ import threading
 import zipfile
 from datetime import date
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -22,7 +21,7 @@ from mmw.core.history import UnitHistory
 from mmw.providers.base import (BaseProvider, Dimension, MetadataFile, PackageInfo, ProgressUnit,
                                 ResolveContext, Site, SourceDescription, SourceField)
 from mmw.providers.absent import dump as absent_json
-from mmw.providers.absent import some, source_candidates, still_gone
+from mmw.providers.absent import LeftOut, some, source_candidates, still
 from mmw.providers.pypi import build
 from mmw.providers.pypi import history as hist
 from mmw.providers.pypi import index, records, simple
@@ -79,15 +78,9 @@ class _PinnedUniverse:
         return self.cache.files(name)
 
     def lacks(self, name, version):
-        """Did the page list a file of this release that isn't there?"""
-        left_out = self.cache.absent
-        if not left_out:
-            return False
-        self.cache.absent = set()
-        try:
-            return any(f.version == version and f.url in left_out for f in self.cache.files(name))
-        finally:
-            self.cache.absent = left_out
+        """Did the page list a file of this release that is left out?"""
+        self.files(name)
+        return any(f.project == name and f.version == version for f in self.cache.passed_over.values())
 
 
 class _Catalog:
@@ -98,6 +91,7 @@ class _Catalog:
         self.keep, self.report = keep, report
         self.req_keep, self.req_report = req_keep, req_report
         self.failed: set[str] = set()
+        self.left_out = LeftOut()             # of `cache.absent`, what PyPI still lists
         self.window_days: int | None = None   # widest network retention; None = forever
 
     def flow(self, name: str):
@@ -293,7 +287,7 @@ class PypiProvider(BaseProvider):
                 errors.append(f"{source.name}: requirements not read — {e}")
         cache = index.IndexCache(context.mirror_dir)
         catalog = _Catalog(cache)
-        absent = self._absent(source, context)
+        absent = self._absent(source, context, say)
         # Without the config (tests, previews) nothing is trimmed.
         catalog.window_days = (records.widest_window(context.cfg, source.identity)
                                if context.cfg is not None else None)
@@ -303,9 +297,6 @@ class PypiProvider(BaseProvider):
                 return ResolvedSource(source, [], notes, errors)
             units += self._flow_units(source, "all")
         cache.absent = absent           # (_resolve_all sets it too: never before its refresh)
-        if absent:
-            notes.append(f"⚠ {source.name}: {len(absent)} file(s) PyPI lists but doesn't have, left out until it "
-                         f"does: {some(urlsplit(u).path.rsplit('/', 1)[1] for u in absent)}")
         if lines_read and not lines:
             # Emptied on purpose: the requirements units sync to empty (and
             # retention gives lockfiles their grace), never to their old set.
@@ -320,6 +311,9 @@ class PypiProvider(BaseProvider):
             # ships: what the failed targets had is carried (see fetch_all).
             units += [u for u in self._flow_units(source, "req")
                       if not u.dims or _unit_key(u) not in catalog.failed]
+        catalog.left_out = absent.only((f.url, f.sha256) for f in cache.passed_over.values())
+        notes += [f"⚠ {source.name}: {line}" for line in catalog.left_out.said(
+            "PyPI", {url: f.filename for url, f in cache.passed_over.items()})]
         # Pinned wheels bypass the closure's metadata reads.
         pinned = catalog.req_keep.files.values() if catalog.req_keep else ()
         cache.expire(f.metadata_sha256 for unit in pinned for f in unit.values() if f.metadata_sha256)
@@ -327,13 +321,13 @@ class PypiProvider(BaseProvider):
             self.catalog[source.identity] = catalog
         return ResolvedSource(source, units, notes, errors)
 
-    def _absent(self, source, context) -> set[str]:
-        """What the source's last sync was told isn't there, and still isn't."""
+    def _absent(self, source, context, say) -> LeftOut:
+        """What the source's last sync was told isn't there, or found wrong, and still is."""
         asked = source_candidates(context.mirror_dir, [u.name for u in self.expand(source)], ABSENT_PATH)
         if not asked:
-            return set()
+            return asked
         with index._client() as client:
-            return still_gone(client, asked, stop_event=context.stop_event)
+            return still(client, asked, stop_event=context.stop_event, say=lambda text: say(f"{source.name}: {text}"))
 
     def _resolve_requirements(self, source, lines, cache, catalog, context, say, notes, errors) -> bool:
         ts = targets(source.pythons, source.platforms, source.arches)
@@ -526,14 +520,14 @@ class PypiProvider(BaseProvider):
         # already downloaded is read back from the index cache, not refetched.
         local = cat.cache.metadata
         metadata = [MetadataFile(url=f.url + ".metadata", repo_path=f.repo_path + ".metadata",
-                                 expected_sha256=f.metadata_sha256, local=local)
+                                 expected_sha256=f.metadata_sha256, local=local, optional=True)
                     for f in kept if f.kind == "wheel" and f.metadata_sha256]
         # A retained or carried wheel keeps its core metadata, known from the unit's own refs.
         for p in [*retained, *carried]:
             checksum = history.checksum(p.repo_path + ".metadata")
             if checksum is not None:
                 metadata.append(MetadataFile(url=p.url + ".metadata", repo_path=p.repo_path + ".metadata",
-                                             expected_sha256=checksum, local=local))
+                                             expected_sha256=checksum, local=local, optional=True))
         # In the cache's storage order: the engine's reads of it are one forward pass.
         order = cat.cache.metadata_order(m.expected_sha256 for m in metadata)
         metadata.sort(key=lambda m: order.get(m.expected_sha256, len(order)))
@@ -541,8 +535,8 @@ class PypiProvider(BaseProvider):
         unit_records, removed = self._records(cat, kept, [*retained, *carried], history)
         if removed and status_callback:
             status_callback(f"{len(removed)} retained file(s) removed from PyPI")
-        if key == UNIVERSAL and cat.cache.absent:
-            metadata.append(MetadataFile(url="", repo_path=ABSENT_PATH, content=absent_json(cat.cache.absent)))
+        if key == UNIVERSAL and cat.left_out:
+            metadata.append(MetadataFile(url="", repo_path=ABSENT_PATH, content=absent_json(cat.left_out)))
         metadata.append(MetadataFile(url="", repo_path=REPORT_PATH, content=report.to_json(removed)))
         metadata.append(MetadataFile(url="", repo_path=hist.HISTORY_PATH, content=hist.dump(advanced)))
         metadata.append(MetadataFile(url="", repo_path=records.RECORDS_PATH,
@@ -570,7 +564,8 @@ class PypiProvider(BaseProvider):
                 listed[project] = {f.repo_path for f in cls._universe(cat).files(project)}
             if path not in listed[project] and project not in cat.cache.unread:     # (reading it may have failed)
                 del out[path]
-                never.append(e.item_id)
+                if not cat.cache.absent.has(e.url, e.sha256):       # (else it is still there, and named as left out)
+                    never.append(e.item_id)
         return out, never
 
     @classmethod

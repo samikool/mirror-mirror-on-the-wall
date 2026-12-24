@@ -32,10 +32,10 @@ class UnitHistory:
         it wanted and never got."""
         return self._pool.batch_contains(list(checksums)) if self._pool is not None else set()
 
-    def absent(self, path: str) -> set[str]:
+    def absent(self, path: str):
         """`providers.absent.candidates` of this unit."""
-        from mmw.providers.absent import candidates
-        return candidates(self._pool, self._name, path) if self._pool is not None else set()
+        from mmw.providers.absent import LeftOut, candidates
+        return candidates(self._pool, self._name, path) if self._pool is not None else LeftOut()
 
     def paths(self, prefix: str) -> list[str]:
         return sorted(p for p in self._refs if p.startswith(prefix))

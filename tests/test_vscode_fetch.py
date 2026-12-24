@@ -120,7 +120,8 @@ class _History:
         return set(checksums)
 
     def absent(self, path):
-        return set()
+        from mmw.providers.absent import LeftOut
+        return LeftOut()
 
 
 def _update(commit, ts, ident="server-linux-x64"):

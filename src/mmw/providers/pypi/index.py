@@ -34,7 +34,8 @@ from packaging.version import InvalidVersion
 from mmw.core import disk_io
 from mmw.core.disk_io import DiskStats, Lane
 from mmw.core.disk_io.writer import BatchWriter
-from mmw.core.http import json_answer, network_error, retrying_client
+from mmw.core.http import is_web_page, json_answer, network_error, retrying_client
+from mmw.providers.absent import LeftOut
 
 SIMPLE_URL = "https://pypi.org/simple/"
 ACCEPT = "application/vnd.pypi.simple.v1+json"
@@ -171,7 +172,8 @@ class IndexCache:
         # measured fastest on a single connection (4 connections 0.54x, 8
         # connections 0.31x on the HDD).
         self.unread: set[str] = set()       # projects whose page this resolve couldn't read
-        self.absent: set[str] = set()       # file URLs PyPI lists and doesn't have (`providers.absent`)
+        self.absent = LeftOut()             # files PyPI lists and doesn't have, or has wrong (`providers.absent`)
+        self.passed_over: dict[str, DistFile] = {}      # those of them its pages still list, by URL
         self._used = {"requires": set(), "build_requires": set()}
         self._lock = threading.Lock()
         self._db = sqlite3.connect(target, check_same_thread=False)
@@ -224,7 +226,8 @@ class IndexCache:
     def writing(self):
         """A `BatchWriter` for one bulk write (a refresh, a metadata fetch):
         `submit(("project", (name, serial, files)))` or
-        `submit(("metadata", (sha, body)))`, packed and committed in batches
+        `submit(("metadata", (sha, body)))` ("requires": only what the body
+        says is needed is kept), packed and committed in batches
         on its own thread so the fetching threads never wait on the database.
         Stopped — every row committed — on exit; a failed commit raises then."""
         # Bounded: fetch threads that outrun the commits wait for them instead
@@ -244,12 +247,13 @@ class IndexCache:
                     for kind, (name, serial, files) in ((k, r) for k, r in items if k == "project")]
         bodies = [row for kind, row in items if kind == "metadata"]
         parsed = [(sha, json.dumps(parse_core_metadata(body), separators=(",", ":")))
-                  for sha, body in bodies]
+                  for sha, body in (row for kind, row in items if kind != "project")]
         with self._lock, self._db:
             if projects:
                 self._db.executemany("INSERT OR REPLACE INTO projects VALUES (?, ?, ?)", projects)
             if bodies:
                 self._db.executemany("INSERT OR REPLACE INTO metadata VALUES (?, ?)", bodies)
+            if parsed:
                 self._db.executemany("INSERT OR REPLACE INTO requires VALUES (?, ?, ?)",
                                      ((sha, deps, int(time.time())) for sha, deps in parsed))
 
@@ -264,7 +268,15 @@ class IndexCache:
 
     def _decode(self, name: str, blob: bytes) -> list[DistFile]:
         files = [DistFile(name, *r) for r in json.loads(zlib.decompress(blob))]
-        return [f for f in files if f.url not in self.absent] if self.absent else files
+        if not self.absent:
+            return files
+        out = []
+        for f in files:
+            if self.absent.has(f.url, f.sha256):
+                self.passed_over[f.url] = f
+            else:
+                out.append(f)
+        return out
 
     def scan(self, batch: int = 500):
         """Every project with its files, in storage order: one front-to-back
@@ -510,20 +522,23 @@ def refresh_projects(cache: IndexCache, names, client_factory, *, threads: int,
 WHEELS_READ = 100
 
 
-def _metadata_in_wheel(client: httpx.Client, f: DistFile) -> bytes | None:
-    """The METADATA of the wheel itself, when it is the one PyPI states."""
+def _metadata_in_wheel(client: httpx.Client, f: DistFile) -> tuple[bytes, bool] | None:
+    """(the METADATA of the wheel itself, is it the one PyPI states?). Where it
+    isn't, the wheel has to be the one PyPI states: what installs goes by it."""
+    digest = sha256()
     try:
         with tempfile.TemporaryFile() as tmp:
             with client.stream("GET", f.url) as resp:
                 resp.raise_for_status()
                 for chunk in resp.iter_bytes(1 << 16):
                     tmp.write(chunk)
+                    digest.update(chunk)
             with zipfile.ZipFile(tmp) as wheel:
                 for name in wheel.namelist():
                     if name.count("/") == 1 and name.endswith(".dist-info/METADATA"):
                         body = wheel.read(name)
-                        if sha256(body).hexdigest() == f.metadata_sha256:
-                            return body
+                        stated = sha256(body).hexdigest() == f.metadata_sha256
+                        return (body, stated) if stated or digest.hexdigest() == f.sha256 else None
     except (httpx.HTTPError, OSError, ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile, zlib.error):
         pass
     return None
@@ -532,7 +547,8 @@ def _metadata_in_wheel(client: httpx.Client, f: DistFile) -> bytes | None:
 def fetch_metadata(cache: IndexCache, files: list[DistFile], client_factory, *, threads: int,
                    say=None, stop_event=None, unreadable: set | None = None) -> list[str]:
     """Cache the PEP 658 core metadata of `files` (one request per distinct,
-    not-yet-cached hash). What the server doesn't have is read from the wheel.
+    not-yet-cached hash). What the server doesn't have, or has with other bytes
+    than stated, is read from the wheel.
     Returns one line per failure, and adds the (project, version) of every
     file whose metadata is still missing to `unreadable`."""
     missing = cache.missing_metadata(f.metadata_sha256 for f in files)
@@ -552,15 +568,16 @@ def fetch_metadata(cache: IndexCache, files: list[DistFile], client_factory, *, 
                 return f, None, "stopped"
             try:
                 resp = client.get(f.url + ".metadata")
-                if resp.status_code in (404, 410) and wheels.acquire(blocking=False) \
-                        and (body := _metadata_in_wheel(client, f)) is not None:
-                    return f, body, None
+                unlike = resp.is_success and sha256(resp.content).hexdigest() != f.metadata_sha256
+                if (resp.status_code in (404, 410) or unlike and not is_web_page(resp.content)) \
+                        and wheels.acquire(blocking=False) and (found := _metadata_in_wheel(client, f)) is not None:
+                    return f, found, None
                 resp.raise_for_status()
             except httpx.HTTPError as e:
                 return f, None, network_error(e)
-            if sha256(resp.content).hexdigest() != f.metadata_sha256:
+            if unlike:
                 return f, None, "core metadata does not match its sha256"
-            return f, resp.content, None
+            return f, (resp.content, True), None
 
         # A bounded window, not every request up front: all of PyPI is 600k
         # bodies, and a pool.map over them held every response at once. A
@@ -576,11 +593,13 @@ def fetch_metadata(cache: IndexCache, files: list[DistFile], client_factory, *, 
                         said = time.monotonic()
                         say(f"PyPI metadata: fetching the requirements of new releases — "
                             f"{done:,}/{len(wanted):,}")
-                    f, body, error = outcome
+                    f, found, error = outcome
                     if error is not None:
                         failures.append(f"{f.filename}: {error}")
                         continue
-                    writer.submit(("metadata", (f.metadata_sha256, body)))
+                    body, stated = found
+                    # (A body that isn't the stated one is only read for what the release needs.)
+                    writer.submit(("metadata" if stated else "requires", (f.metadata_sha256, body)))
         finally:
             lane.close()
     if unreadable is not None and failures:

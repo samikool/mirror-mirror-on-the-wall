@@ -377,7 +377,7 @@ async def sync_mirror(
         planned=events.planned,
     )
     summary.items = tracker.counts
-    summary.warnings = warnings
+    summary.warnings = warnings + summary.warnings
 
     if keys is not None and not (stop_event and stop_event.is_set()):
         if events.phase:

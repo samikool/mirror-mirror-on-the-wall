@@ -6,6 +6,328 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.15]
+
+An audit of all of mmw, on both sides: more than a hundred faults found and fixed, several of them about lost data or security. New: a
+repository that several networks send can be kept combined, and the command line and the TUI can each do all the other can.
+
+**After updating:**
+
+- **Don't run `mmw prune` with an older mmw** on a pool that holds PyPI or VS Code: it deletes their history and files. What it deleted,
+  the next `mmw sync` downloads again; the history is gone.
+- Update the far side too, and run `mmw site verify` there once. It finds a mirror whose private keys were served (an archive's own
+  folder adopted twice), files nginx can't read, and PyPI pages left half written, and says what to do.
+- Look at each network's repositories (`mmw network list`). One you once opened in Edit and saved unchanged may have stopped following
+  repositories you added later.
+
+[Upgrading](docs/upgrading.md#updating-to-1515) has the rest.
+
+### Added
+
+- What only the TUI could do has commands: `mmw network list | add | edit | remove`, `mmw source list | edit | remove | check`,
+  `mmw settings`, `mmw wipe`, and `mmw init --quiet`, which writes an `mmw.toml` without the TUI.
+- `mmw sync`, `mmw dry-run` and `mmw retry-failed` take `--repo` (repeatable) for only some repositories.
+- `mmw add` takes `--key`, `--key-url` and `--deb-src` for an APT repository, and `--check` for PyPI and VS Code: whether the
+  requirements resolve, whether the extension ids exist, with nothing written.
+- **TUI, Networks:** publish, dry-run or transfer every network in one go; sign certificates with your CA, for one network or all;
+  write a transfer elsewhere this time; write mmw's installer on its own.
+- **TUI, Sources:** a dry run of a sync; retry or only count missing PyPI and VS Code files, of one network too; the packages of a
+  folder repository, to add or remove; the key group while adding; VS Code extension ids from a file.
+- **TUI:** Compare with… in the history, on both sides, for any two points of a suite; signing keys export their private half too,
+  and save to a file; Move… lets you name the database file.
+- **Far side, TUI:** Another mirror…, for a machine that has opened several (`mmw site manage` asks which, it refused before);
+  serve a whole repository as of a date; forward every held repository; sign certificates for another time than two years, again, or
+  collected in a folder; Another CA…; the new CA's name; adopt into a root or repository you name; Clean up lists every point.
+- **Far side:** `mmw site apply --hold REPO` stores a repository's new points and keeps serving the old ones.
+  `mmw site open PATH --new` makes an empty folder another root of the mirror.
+- **Far side: a repository several networks send can be kept combined.** The newest point wins as before, so what only the
+  other network has stops being served; `mmw site combine` now serves both, and keeps doing so with every bundle.
+  An APT suite: each architecture and component from the newest day that has it, signed with a site key where no single day has
+  them all. PyPI and VS Code: every package any network sent, the newest word on each file, and `--block NAME` for what must
+  not be served. `mmw site status` says how far each part is behind. Reapply with `--again`, end it with `--stop`, see
+  all with `--list`; in the TUI, Combine… and Block a package….
+
+### Changed
+
+- `mmw site combine REPO DAY DAY --track SUITE --key KEY` keeps the suite combined from then on. It did so once, until the next
+  bundle. What an older mmw combined stays as it was: run it again to keep it up.
+- Your comments, order and layout in `mmw.toml` stay when mmw or the TUI saves it. Every save used to drop them.
+- Messages, reviews and bundles call a suite by its name in `sources.list`: `bookworm`, not `oldstable`, a name that moves to
+  another suite with each Debian release. `--track` and `--suite` still take both.
+- `mmw merge` and Merge into… take APT repositories only. Others ended in a traceback.
+- **Exit codes and refusals a script may meet:** `mmw site check-signatures` exits 1 when a signature doesn't verify, and `mmw site
+  verify` when a root of the mirror can't be reached. `mmw publish` and `mmw sync` without a terminal need `--quiet`; they used to
+  hang. A plain 403 for `InRelease` fails that suite (S3's answer for a missing file doesn't).
+
+### Security
+
+- **Far side:** adopting an archive a second time, where the archive's own folder is the mirror's root, no
+  longer serves the mirror's private `.mmw` folder (signing keys, TLS key, database). The generated nginx setup now
+  refuses `.mmw` everywhere. If you adopted such a folder twice, run `mmw site verify`: it names the point to delete
+  and says to replace the keys.
+- A PyPI release that is yanked, or deleted from PyPI, reaches the far side with the next bundle. When no
+  file came or went, `mmw bundle` said "nothing to send" and the far side went on offering it as good; `--full` sent the
+  old pages too. A yank is now its own point in `mmw history`. If a far side already has yanked releases, the next bundle
+  sends its pages once more, not its packages.
+- When VS Code's list of malicious extensions can't be read, sync filters by the last good list and exits 1.
+  It filtered nothing and exited 0, so known malware came in. A login page is no longer published as the list.
+- An `InRelease`, `Release` or `Release.gpg` that upstream fails to send for a moment fails that suite, which
+  stays as it was. It was published unsigned, or half signed. This also holds for flat repositories and past points.
+- Signatures are checked on Debian 13 too, with `sqv` where there is no `gpgv`. A signature that couldn't be
+  checked is now marked on the point: `mmw history`, `mmw verify --points` and the bundle say so, not only the first sync.
+- A bad upstream signature stays visible. The TUI's Sync page and its card keep the warning, in yellow, and
+  the Publish form and result show it; `mmw publish` says it every time. On the far side, the apply that brings such a
+  point says so, and `mmw site status` and `mmw site verify --points` list it.
+- **Far side:** `mmw site check-signatures` and `mmw site adopted` work for roots over ssh, also in the TUI. They
+  said there was nothing to check, or no adopted trees left. `check-signatures` now exits 1 when a signature doesn't
+  verify or a root can't be asked, and a point found tampered with is marked bad.
+- **Far side:** a new CA is used even when it has the old one's name. `mmw site certs` kept the old CA's
+  certificates; `mmw site roots` and Serving now say when a certificate is from another CA.
+- A state that comes back reaches the far side: a PyPI release un-yanked, a VS Code build pulled upstream,
+  or a selection put back as it was. The far side stayed on the state in between. It is now a new point in `mmw history`.
+- Python 3.9 targets get releases that leave out only early patch releases, such as cryptography 44 and later
+  (`!=3.9.0,!=3.9.1`). They were passed over without a word. Dependencies that only later patch releases need come too.
+  The same holds for every Python version and for requirements lists.
+- A VS Code extension is checked against the SHA-256 the Marketplace states. An empty answer, a login page or
+  part of a file was kept as the extension for good. The next sync replaces packages stored wrong.
+- **Far side:** adopting a vscodeoffline mirror leaves out extensions its own list calls malicious.
+
+### Fixed
+
+- An architecture that one suite doesn't have, such as riscv64 in Debian bookworm, is left out of that suite, and sync and dry-run
+  say so. It failed every sync and kept the whole network from being published.
+- `mmw add --keys-dir` and the TUI's key folder find `.pgp` keyrings, as Debian 13 names them. Sources were added without a key.
+- A signing key with an end date shows it, and warns 60 days before. Once it has passed, sync says that, not gpg's "Unusable
+  secret key".
+- Going back to upstream's signature while your own packages are in a repository is refused before it is saved, on both sides. It
+  was saved all the same, and every publish failed after that.
+- Leaving re-signing for `--unsigned` or `--upstream` no longer fails when Valid-Until was being dropped.
+- `mmw update` and the TUI say when nothing was upgraded, and why, such as an mmw installed at a fixed version. They said that
+  it was updated, and the TUI offered the same update again and again.
+- Certificates are valid for 1 to 36500 days: `mmw site certs --days 0` installed one that had already expired, and a very large
+  number was a traceback. `mmw certs --ca` no longer says "not signed yet" just before it signs.
+- Tab completes the dates of `mmw history label` and `delete`, and the repositories of `mmw merge` and `mmw site merge`. In zsh, names
+  with an apostrophe are completed whole.
+- `mmw keep --suite` and Edit source say when the repository has no such suite; a typing error was saved without a word.
+- The guides can be followed as printed: the web server step, a mirror a stock Ubuntu client accepts, the cron lines, and starting
+  without the wizard (`mmw init --quiet`).
+- Sync's signature check works when the key URL's file name has two dots, such as `llvm-snapshot.gpg.key`. It was
+  skipped without a word. A key a source names that isn't here is now always said.
+- A signature check that can't run (a malformed key, `gpgv` timing out) no longer keeps publish and bundle on the older
+  point: sync warns and goes on.
+- A key file holding several keys is used and shipped whole, not only its first key.
+- A key URL that answers with something else, such as a login page, is reported and never replaces the last good key.
+- Packages with `+` in their file name are mirrored from repositories hosted on S3.
+- `mmw publish` with `prune` removes a dropped suite's `by-hash` files too. For ones an older mmw left behind, run
+  `mmw publish --recheck` once.
+- Keys whose names differ after a dot (`release-2.0`, `release-2.1`) no longer overwrite each other. Such a key's
+  file now keeps its full name (`postgresql.org.gpg`, before `postgresql.gpg`): check any `signed-by=` that names it.
+- Publish and bundle say that a suite's first sync never completed, instead of "no retained repository point matches".
+- Adopting a folder again no longer takes in mmw's own dated trees.
+- `mmw prune` keeps the history of configured PyPI and VS Code sources. It deleted all of it as "no longer configured".
+- Clean up on a far side fed by several networks keeps each network's newest point of a suite, which that network's
+  next bundle builds on. The advice for an incomplete point names the right command for another network's bundle.
+- A publish killed while making its TLS key no longer leaves an empty key that stops every later publish.
+- The far side's keep and lag settings take at most 36500 days. A larger one locked the mirror up; such a mirror opens
+  again, and its setting can be changed.
+- Past points from snapshot.debian.org and snapshot.ubuntu.com have their signatures checked as well.
+- Importing a signing key that Debian 13's apt refuses (short RSA, DSA, brainpool, a SHA-1 self-signature), or will from
+  2030-02-01 (RSA 2048), says so, as do `mmw signing-key list`, the Signing keys page and an apply that brings one. A
+  renewed key can be imported again under its name.
+- A PyPI or VS Code sync that half fails no longer records a point. Publish and bundle shipped the new half with the old
+  one, such as an app without the library it needs; they now stay on the last complete point, and sync says so.
+- `mmw retry-failed`, and Retry missing in the TUI, record what they complete, so it is published. A full sync was needed.
+- VS Code install counts no longer make a point on every sync, so `keep_points = 7` keeps seven states, not seven syncs.
+- PyPI lists with only pure-Python packages, or none for one of the targets, can be published and bundled. The same goes
+  for VS Code selections with nothing for one of the platforms. They were refused as never synced.
+- A network with a folder repository can be bundled again. It failed since 1.5.6 or earlier with "no retained points match".
+- The first `mmw publish --as-of` after a key or a container image was added no longer fails with "no longer in the pool".
+- Publish and bundle name what a network selects but no sync has brought yet, such as PyPI when it was down during the
+  first sync. They left it out without a word.
+- Debian source packages belong to their suite. After going back a day, `apt source` got 404s while `mmw site verify` found
+  nothing wrong. Points already recorded are repaired on both sides when the new mmw first opens them, and nothing is
+  sent again.
+- A requirements list may pin a yanked release that has only a source package.
+- `mmw verify` counts the files of PyPI mirrors; it always said 0.
+- A PyPI list or VS Code selection that leaves nothing to mirror is said as that, with what to do. What was recorded
+  before stays published.
+- A file PyPI or Microsoft lists but doesn't have (404) holds back new points for one sync only. After that it is left out
+  and named, and the newest release, extension version or build that does exist is used. Every sync asks for it again.
+- The same goes for a file whose bytes don't match the checksum PyPI or Microsoft states. It held back every new point of its
+  source for as long as it was wrong. The wrong bytes are never stored, and a large file isn't downloaded at every sync to see
+  whether it has been put right.
+- PyPI core metadata that doesn't match its checksum no longer stops a requirements list from updating, or keeps a release
+  out: it is left off and named.
+- A file that was left out and that PyPI then deletes is no longer named at every sync.
+- A PyPI file that never arrived and was then deleted from PyPI is no longer asked for until its retention ends, and a VS
+  Code server build that never arrived no longer stops server updates for three releases.
+- PyPI releases are no longer missed when PyPI answers with an outdated project page, or once with 404: the page is read
+  again at the next sync.
+- PyPI pages or dependencies that can't be read make sync exit 1. A release whose dependencies can't be read waits for the
+  next sync; it was taken without them, and what only it needed could be dropped.
+- An interrupted download goes on only where it stopped, and only if the file is still the same one.
+- `prerelease = true` mirrors the newest release beside the prerelease. VS Code couldn't install such an extension.
+- A VS Code build that Microsoft pulls is no longer offered as the latest for servers and the CLI, here and on the far side.
+- VS Code dependencies are taken for every platform: one still on an older version of an extension gets what that needs.
+- A VS Code build the update API stops naming stays in the mirror, with a warning. It was dropped without a word.
+- Sync's warnings about what was left out are repeated in its summary, and stay on the unit's card in the TUI.
+- VS Code files with escaped characters in their address no longer answer 404.
+- `mmw history diff`, `mmw site diff`, both histories, the transfer preview and the apply review say what changed in PyPI
+  and VS Code. They always said "no package changes".
+- Ctrl-C stops `mmw sync`, `mmw retry-failed`, `mmw sync --dry-run` and `mmw sync --as-of` within a few seconds, also while
+  they wait for a server or read PyPI's or the Marketplace's lists. It could take an hour. A second Ctrl-C ends mmw at once.
+- One host that answers "try again in an hour" no longer stops the others. What needs it fails, and sync says until when it
+  asked to be left alone. The same header on an answer that worked is ignored; it stopped a sync for an hour.
+- When an upstream goes away in the middle of a sync, its remaining files fail together after two minutes, in one line. They
+  failed one by one, about ten a minute.
+- A connection that only drips no longer hangs a sync or `mmw update` for ever.
+- A large package arrives over any number of broken connections, and the next sync goes on where this one stopped. More than
+  two breaks used to start it from zero every time.
+- Broken IPv6 no longer costs a minute per connection.
+- Speed and time left are right on slow links, and `mmw sync --quiet` says how a large file is getting on.
+- A flat repository without a `Release` file is no longer emptied by a login page, an empty answer or half an index. The sync
+  fails, and what was mirrored stays.
+- A login page is no longer mirrored as an `extra_files` file, Ubuntu's release upgrader, `meta-release` or one of VS Code's
+  lists. The last good copy stays, sync says so and exits 1. The upgrader's files no longer leave the mirror when their
+  listing can't be read.
+- `mmw add` with `$(ARCH)` no longer adds 22 sources from a login page. Architectures it couldn't ask about are named, and it
+  exits 1; the TUI's Add source names them too. Detect no longer takes a login page for an archive.
+- An extension the Marketplace leaves out of one answer stays, with a warning; it leaves if the next sync doesn't find it either.
+- With suites left blank, a suite that can't be read for a moment is an error, exit 1. It was skipped as empty.
+- Connection failures say what is wrong: DNS, connection refused, an untrusted certificate, a login page.
+- When an archive republishes during a sync, the packages that came without their index no longer become a "files" point.
+- What publish and the far side serve can be read by nginx whatever the umask. With 077, usual on hardened hosts, clients got
+  403 for everything. On a far side already hit, `mmw site verify` says so and `--repair` fixes it; on the connected side, run
+  `mmw publish --recheck` once.
+- A first sync killed while it made the pool's database no longer makes every later `mmw` command fail with "attempt to write a
+  readonly database".
+- Commands that open the TUI (`mmw publish`, `sync`, `manage`, `init`, `site manage`) say so and exit 2 when there is no
+  terminal, and name the option for cron. They hung for good.
+- `mmw publish -n NAME` opens the TUI at that network, and `--allow-incomplete` runs headless; both were ignored.
+- `~` in a path in `mmw.toml`, Setup or Settings is your home folder. It made a folder named `~`. If you have one, move
+  what is in it, or write the path out.
+- Setup says when the number of connections isn't one, and it and Settings take at most 1,000. Revert in Settings puts
+  "Check for mmw updates" back too.
+- Errors in forms, saves and key imports are said in words, without "1 validation error for …" or "[Errno 21]".
+- Removing a network with its published files deletes only what mmw put in the publish root, and names what stays. It deleted the
+  whole folder, whatever else was in it.
+- Another Python under mmw, as after a reinstall, no longer makes a new PyPI point when nothing changed, which then had to be sent
+  to the far side.
+
+### Fixed on the far side
+
+- A suite or repository that a network dropped stays served no longer when the apply that dropped it was cut off
+  and run again.
+- Serving a day whose `Valid-Until` has passed says that apt will refuse it, and what to add to `sources.list`.
+- The first `mmw site apply` ends with commands that start nginx as they are, with your folder filled in, and load the
+  VS Code gallery's image too. They started it with a placeholder for the folder.
+- `mmw site settings --keep N --keep-all` is refused; one of the two was dropped. Importing a file that is no key says so, not
+  that it is a public key.
+- `mmw site apply --dry-run` and the TUI's review say that a bundle is older than its network's newest one here. Only
+  the apply itself did, when it was done.
+- When the CA's files are gone, Sign certificates offers to load or make another. The TUI had no way on.
+- **Several networks:** a bundle with files missing no longer moves another network's clients back a day. Its
+  part waits beside the complete point and joins it when the files come.
+- A day stored incomplete, or deleted, is served once a bundle brings it whole. It asked for that same bundle
+  again when an earlier one had listed more files, for example before the selection was narrowed.
+- `mmw site serve REPO DATE` picks the later of two points made on one day in the same moment.
+- Serving an earlier PyPI point after an apply was killed no longer leaves the newer point's pages up.
+  `mmw site verify` finds pages left half written, and `--repair` makes them again.
+- A PyPI or VS Code mirror adopted with a file missing is served without that file. One missing file kept
+  all of it from being served.
+- `mmw site packages add` says at once that VS Code extensions can't be added there; it asked about signing first.
+- Applying an old bundle again, or late, no longer stops newer suites being served, brings a dropped suite back,
+  or puts the old nginx setup, settings and keys back. The apply says that the bundle is an older one.
+- A repository dropped in a bundle that got lost goes with the next one that arrives. It was served for good, even
+  after a full bundle. Update mmw on the connected side for this.
+- **Several networks:** when a mirror's own network drops a repository another network still sends, it keeps its
+  hostname in nginx and its keys. One that already lost them gets them back with the other network's next full bundle.
+- **Several networks:** a repository deployed from another network brings its keys when its name and label differ, as
+  with mmw's own Docker and Debian sources. Apply a full bundle of that network once to get keys that are missing.
+- **Several networks:** when a PyPI or VS Code bundle replaces packages another network brought, the apply says how
+  many, and names a few.
+- **Several networks:** the TUI's Bundles lists every network's bundles, with the network. `mmw site status`, `mmw site
+  history` and the repository's details say who sends what, and the review says what of another network's bundle isn't applied.
+- `mmw site serve-bundle` and the TUI's As of… work for every bundle listed. They refused most ("no bundle … here"), and
+  Bundles said that these changed 0 repositories.
+- A first bundle that is refused no longer claims the mirror for its network.
+- Serving a day of one suite of a held repository leaves its other suites where they are.
+- An archive another network fetches from another address is recognised in later bundles too, not only in the first.
+  History from such a mirror no longer shows each suite twice.
+- Ubuntu and Docker are no longer said to look like one repository because both have a `noble`, and `mmw site merge`
+  refuses to merge archives that name different Origins.
+- `mmw site verify --points` no longer fails on a repository deployed with its keys, and `keys` is no longer shown as a suite.
+- `mmw site apply --deploy` with a name the bundle doesn't have says so and exits 1. For a bundle that isn't a full one, the
+  hint names the full bundle to make first.
+- `mmw site status` and the TUI go on saying when two suites name one file with different contents; only the apply said it.
+- A first apply over several roots that was killed can be run again: `mmw site verify --break-lock` finds its locks, and every root
+  named with `--root` is opened. Its left-over files no longer make later commands fail with "Is a directory".
+- When a root of the mirror can't be reached, `mmw site verify`, `forward --all`, `clean`, `settings`, `tidy`, `space`, `certs` and
+  `bundle` name it; so do the TUI's Verify, Clean up, Tidy and Sign certificates. `verify` then exits 1.
+- `mmw site open HOST:/PATH --install` on a new host exits 0 once mmw is installed. A failed install leaves nothing in the host's `/tmp`.
+- After PyPI moved to another root, `mmw site tidy` clears its old pages too, and `PYPI.md` stays where it is still served.
+- An adopted repository moves on when the TUI applies its first bundle, as with `mmw site apply`. It stayed held on
+  its old day. If you have one, use Forward on it once.
+- The TUI no longer ends when a repository, its ssh host or the CA's files are gone, or when you serve the point that
+  is already served; it says what is wrong, and serving that point pins it there.
+- A hostname unticked where new hostnames are placed stays unticked in the review and is held, not applied. What
+  belongs to a root that isn't here is shown as held back.
+- The TUI offers Break lock when a run that is gone left the mirror locked, so a merge cut half-way can be finished or
+  abandoned there. It named a command to run elsewhere.
+- With the mirror's drive gone at the start, every section of the TUI says so, not that there is no mirror, and shows it
+  once it is back.
+- Send history, and `mmw site bundle --out`, no longer replace a file that isn't a bundle unasked. In a terminal an
+  earlier bundle is asked about too; `--yes` doesn't ask.
+- `mmw site tidy` and Tidy ask whether nginx has been recreated before they clear old copies (`--yes`: no question).
+- `mmw site apply`, also with `--dry-run`, says signature problems that a bundle from mmw 1.5.14 or earlier names.
+  Only the TUI's review did.
+- Verify and Check signatures that found problems no longer end in a green ✓, and Clean up says how many points it
+  really deleted.
+- The last bundle is chosen when Apply opens; changed settings survive a look at another section; "New PyPI mirror
+  from a folder" works from its key too; Mirror shows a missing root at 80 columns, and Repositories its Delete button.
+- `mmw site adopt` no longer ends in a traceback when a file goes or changes while it is checked.
+- After `mmw site merge`, a bundle that still names the address merged away is served at the one you chose.
+
+### Fixed for roots over ssh
+
+- `mmw site move` and `mmw site bundle` send all files over one connection instead of one per file, which took
+  0.65 s each. 3,000 files are moved in 15 seconds; it took over half an hour.
+- `mmw site certs` signs mirrors with PyPI, VS Code or an upstream on a port. It refused them.
+- A lock held on the host is said, with what to do, by every command. All but `apply` ended in a traceback.
+  The message now also says whether the run holding the lock is still working, on local roots too.
+- When the only root can't be reached, `mmw site update` names it before updating anything, and `apply` and `adopt`
+  say so. They treated the machine as having no mirror and led to a second one.
+- A login shell that prints a greeting no longer breaks opening, the first apply, bundling and error messages.
+- When the network dies silently, the run on the host ends itself after five minutes and lets go of the lock. A
+  run whose lock was broken no longer removes the next run's lock, and switches nothing.
+- A connection that drops during the switch is said as that, with how to finish; it was "can't reach HOST". The
+  same for a move cut near its end.
+- `HOST:~/folder` works. It gave a traceback and left a folder named `~`.
+- An apply names the carried signing keys the host lacks and how to import them there.
+- `mmw site status` shows local packages, and `mmw site settings` whether Clean up runs after each apply and whether
+  dated URLs are on. The TUI's Settings can change both.
+- After adopting over ssh, the mirror is opened on this machine as well.
+- `mmw site combine` over ssh says what is wrong, such as a missing key. `mmw site roots` says when a root over ssh has no
+  certificate though a CA is loaded here.
+
+### Fixed in the TUI
+
+- A save in the TUI no longer undoes what `mmw add`, a hand edit or a second TUI wrote to `mmw.toml` meanwhile. When
+  the file can't be read, or the same repository or network was changed there, nothing is written and the TUI says so.
+- The TUI lists a publish's or bundle's warnings on its page; it only counted them.
+- Stop in the TUI ends the downloads at once, says "Stopping…" until it has, and a new sync can start right after. Quitting
+  no longer hangs on a dead connection.
+- The Publish button in Networks works; only the key `p` did.
+- Opening a network in Edit and saving it unchanged no longer stops repositories added later from being published. A network
+  that listed all its repositories without your choosing so may be such a one: remove its `select` from `mmw.toml` to follow
+  everything again. A select of a repository not synced yet is no longer dropped by a save, nor a list of suites turned into "all".
+- Two sources whose addresses differ only in punctuation no longer end the app when a network is edited or added.
+- Messages no longer cover the buttons at the bottom, Help and long questions show their buttons on small terminals, and
+  names with square brackets are shown whole.
+- Moving through hundreds of sources is quick; each step read that repository's whole history.
+- Settings has **Update mmw…**; it was only a key (`u`), which did nothing until a newer version had been found.
+- Removing a package in the TUI is asked first.
+
 ## [1.5.14]
 
 Debian suites and Ubuntu focal get their updates again: since 1.5.7 mmw

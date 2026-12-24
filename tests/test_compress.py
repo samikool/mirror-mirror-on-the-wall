@@ -51,3 +51,25 @@ def test_decompress_refuses_a_decompression_bomb():
         decompress(bomb, "Packages.xz", limit=1 << 20)
     # ...and is returned intact when it fits.
     assert len(decompress(bomb, "Packages.xz")) == 4 << 20
+
+
+def test_what_mmw_writes_is_the_same_under_every_python(monkeypatch):
+    """Python 3.11 and 3.12 name an operating system in a gzip header, the
+    others none: a new Python under mmw made a PyPI point of nothing new."""
+    import gzip as gz
+
+    from mmw.providers.pypi import history, records, simple
+    from mmw.site import union
+    real = gz.compress
+
+    def written(system: int) -> list[bytes]:
+        def compress(data, *args, **kwargs):
+            out = bytearray(real(data, *args, **kwargs))
+            out[9] = system
+            return bytes(out)
+        monkeypatch.setattr(gz, "compress", compress)
+        return [history.dump({}), records.dump({}), union._pack({"a": 1}),
+                *simple.shards([{"name": "one"}]).values()]
+    old, new = written(3), written(255)
+    assert old == new
+    assert [gz.decompress(b) for b in new][2] == b'{"a":1}'

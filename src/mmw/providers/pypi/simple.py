@@ -8,13 +8,13 @@ decided here, so the renderer never needs it. File URLs stay the upstream
 files.pythonhosted.org URLs, so lockfiles and hashes keep working. Output is
 sorted, so the same records always give the same bytes.
 """
-import gzip
 import hashlib
 import json
 
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
+from mmw.core.compress import gzipped
 from mmw.providers.pypi.records import Record
 from mmw.resources import pypi_render
 
@@ -62,14 +62,13 @@ def shard_key(name: str) -> str:
 
 
 def shards(entries: list[dict]) -> dict[str, bytes]:
-    """{"pypi-data/shards/<xx>.json.gz": bytes} — byte-stable (gzip mtime 0,
+    """{"pypi-data/shards/<xx>.json.gz": bytes} — byte-stable (`gzipped`,
     sorted). Only shards with at least one project exist."""
     grouped: dict[str, dict] = {}
     for entry in entries:
         grouped.setdefault(shard_key(entry["name"]), {})[entry["name"]] = entry
     return {f"{SHARD_DIR}/{key}.json.gz":
-            gzip.compress(json.dumps({"projects": grouped[key]}, sort_keys=True, separators=(",", ":")).encode(),
-                          mtime=0)
+            gzipped(json.dumps({"projects": grouped[key]}, sort_keys=True, separators=(",", ":")).encode())
             for key in sorted(grouped)}
 
 

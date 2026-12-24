@@ -21,6 +21,15 @@ MAX_DECOMPRESSED = 4 * 1024 * 1024 * 1024
 _CHUNK = 1 << 20
 
 
+def gzipped(data: bytes) -> bytes:
+    """`data` as gzip, the same bytes under every Python: no time, and no
+    operating system (3.11 and 3.12 name one in the header). A point is told
+    from the next by its files' checksums."""
+    out = bytearray(gzip.compress(data, mtime=0))
+    out[9] = 255
+    return bytes(out)
+
+
 class DecompressionTooLarge(ValueError):
     """Decompressed output exceeded MAX_DECOMPRESSED — refused, not buffered."""
 

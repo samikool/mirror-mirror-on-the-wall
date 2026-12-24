@@ -8,6 +8,7 @@ import gzip
 import json
 from dataclasses import asdict, dataclass
 
+from mmw.core.compress import gzipped
 from mmw.core.config import normalize_url, retention_days
 
 RECORDS_PATH = ".pypi-meta/files.json.gz"
@@ -45,7 +46,7 @@ def load(raw: bytes | None) -> dict[str, Record]:
 
 def dump(records: dict[str, Record]) -> bytes:
     rows = {path: asdict(records[path]) for path in sorted(records)}
-    return gzip.compress(json.dumps(rows, separators=(",", ":"), sort_keys=True).encode(), mtime=0)
+    return gzipped(json.dumps(rows, separators=(",", ":"), sort_keys=True).encode())
 
 
 def widest_window(cfg, source_identity: str) -> int | None:

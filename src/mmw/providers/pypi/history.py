@@ -10,6 +10,7 @@ import json
 from dataclasses import asdict, dataclass
 from datetime import date
 
+from mmw.core.compress import gzipped
 from mmw.providers.base import PackageInfo
 
 HISTORY_PATH = ".pypi-meta/history.json.gz"
@@ -68,4 +69,4 @@ def retained(history: dict[str, Entry]) -> list[PackageInfo]:
 
 def dump(history: dict[str, Entry]) -> bytes:
     rows = [asdict(history[k]) for k in sorted(history)]
-    return gzip.compress(json.dumps(rows, separators=(",", ":"), sort_keys=True).encode(), mtime=0)
+    return gzipped(json.dumps(rows, separators=(",", ":"), sort_keys=True).encode())

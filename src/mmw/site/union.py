@@ -15,6 +15,7 @@ import json
 from copy import deepcopy
 
 from mmw.core import disk_io
+from mmw.core.compress import gzipped
 from mmw.site.recipe import MADE, Plan, Recipe, current, input_of, made, parts_said, raws
 
 PYPI_DATES = "pypi-data/merged.json.gz"
@@ -31,7 +32,7 @@ def _load(store, checksum: str | None, empty):
 
 
 def _pack(data) -> bytes:
-    return gzip.compress(json.dumps(data, sort_keys=True, separators=(",", ":")).encode(), mtime=0)
+    return gzipped(json.dumps(data, sort_keys=True, separators=(",", ":")).encode())
 
 
 def _spread(value, names) -> dict[str, str]:

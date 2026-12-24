@@ -178,8 +178,8 @@ other has.
 **PyPI and VS Code: the newest bundle's packages are served.** Each is one
 timeline, so with two networks both sending PyPI, each apply replaces the
 other's selection. The apply says how many packages of the other network are
-no longer served, and names a few. Give both networks the same selection, or
-let one of them send it.
+no longer served, and names a few. `mmw site combine pypi` serves both, from
+then on ([Combining](#combining-slices)).
 
 A repository is matched by its upstream URL, or by holding an identical
 `Release`: then it is the same archive from another host. It is served at the
@@ -364,29 +364,83 @@ stable
 
 Two networks sending the same `Release` with different slices merge into one
 fuller point by themselves — upstream's signature still covers every file.
-Points from different days are separate; serving them together needs a
-`Release` upstream never signed:
+Points from different days are separate, and the newest is served: with two
+networks taking turns, what only the other one sends goes. The apply and
+`mmw site status` say so. Keep such a suite combined instead:
 
 ```bash
 mmw site signing-key generate site          # once, if this mirror has no key yet
-mmw site combine debian --track bookworm 2026-11-01 2026-11-02 --key site
+mmw site combine debian --track bookworm --key site
 ```
 
-mmw says first that the result is no longer signed by upstream, which key
-re-signs it, and that clients need that key — served beside the repository
-at `mmw-keys/site.gpg` — then, on `--yes`, writes the new point: each slice
-from the newest chosen point that has it, re-signed, and served. History
-marks it "mmw-signed, combined from …". It is dated as the newest day it
-holds, so a later bundle's newer point replaces it as usual. Each listed
-file keeps the hashes of the day it came from; the combined `Release` has
-no `Valid-Until` (it is mmw's now) and no by-hash (clients set to
-`Acquire::By-Hash "force"` need it off). A flat repository is one slice:
-there is nothing to combine — serve the point you want. Installer indexes
-(`main/debian-installer/binary-ARCH/`) go with their architecture's slice.
+From then on, each architecture and component of the suite comes from the
+newest day that has it. Every apply brings that up to date before anything
+switches, so a client sees no gap. What to know:
 
-In the TUI, pick a point of the suite in the history and press **j**: the
-same warning, the days (that one and the newest, to edit) and the key. It
-works on a root reached over ssh too (the far root's own key signs).
+- **Whose signature.** A day that lacks a slice needs a `Release` upstream never
+  signed: mmw writes it and signs it with the key, which it serves beside the
+  repository at `mmw-keys/site.gpg`. Clients need that key. A day that has every
+  slice is served as it came, with upstream's signature: clients keep upstream's
+  key too (`signed-by=` takes a keyring holding both).
+- **What is kept** is what each network's newest point has. Name days to take
+  what those have (`mmw site combine debian 2026-11-01 2026-11-02 --track
+  bookworm --key site`), or say it: `--arch`, `--component`, repeatable.
+- **How old each slice is** stands in `mmw site status` and `mmw site combine
+  --list`: `amd64 2026-11-23 · arm64 2026-11-02, 21 days behind`. Look at it: a
+  network that stopped sending no longer gets its security updates.
+- **When it can't be made** — the key is gone, a file is missing, the disk is
+  full — what was combined last goes on being served. The apply says why, and so
+  does the status until it is mended. The next apply tries again, or do it now:
+  `mmw site combine debian --again`.
+- A pin, a hold and a lag work as ever: the combined point waits, as any new
+  point does.
+- Its points are in the history as "combined from …", dated as the newest day
+  they hold, with a dated URL like any other. A date names the combined point of
+  that day; the ones it was made from go by their digest. Clean up counts a day
+  once, and keeps what the next bundle builds on.
+- The combined `Release` has no `Valid-Until` (it is mmw's) and no by-hash
+  (clients set to `Acquire::By-Hash "force"` need it off). A flat repository is
+  one slice: there is nothing to combine.
+
+To change what is kept, or the key, give the new list:
+`mmw site combine debian --arch amd64 --arch arm64 --arch riscv64`. To serve the
+newest point again: `mmw site combine debian --stop`. mmw says first what each
+changes for clients, and asks (`--yes` to skip).
+
+### PyPI and VS Code from several networks
+
+Each is one timeline, so there too the newest bundle's packages replace the
+other network's. Merge them:
+
+```bash
+mmw site combine pypi          # each network's newest point, and every one from now on
+mmw site combine vscode
+```
+
+- Every package any network sent is served, bundle after bundle. The merge only
+  grows. A package leaves when you block it, or when you start the merge again
+  from the newest points: the same command once more. Give dates to start from
+  those points instead.
+- Of a file that several points name, the newest of them says everything:
+  whether it is yanked, which Python it needs. A bundle that arrives late never
+  undoes that. Two files of one name: the newer point's is served, and said once.
+- VS Code: extension versions are united per platform, and the newest point names
+  the latest build. An extension on the newest malicious list leaves the merge at
+  once, and the apply says so.
+- **Block** a package with `mmw site combine pypi --block NAME` (VS Code:
+  `PUBLISHER.NAME`). It goes from the pages and the files at once, and stays out
+  when a bundle brings it, until `--unblock NAME`. The dated URLs of earlier days
+  still have it; delete those points if they must not.
+- Your own wheels (`mmw site packages`) stay on top of the merge.
+
+In the TUI, **j** (Combine…) on a repository shows what it keeps, with Save,
+Reapply and Stop, and Start again for PyPI and VS Code; **B** blocks a package.
+All of it works on a root reached over ssh too, with that root's own key.
+
+The combination goes along when a repository moves to another root (bring the
+signing key there too) or is merged into another. `mmw site bundle` sends its
+points as it sends any other, not the wish to keep combining. A suite combined by
+mmw 1.5 was combined once: run the command again to keep it up.
 
 ## Adopting existing trees
 
@@ -886,7 +940,8 @@ network, no bundle ever applied) and with one a bundle made.
   forwards, **h** holds, **d** deletes a point, **w** shows what it changed.
   Under More…: **D** serves the whole repository, every suite, as it was on a
   date, **F** forwards every held or pinned repository, **C** cleans up (after saying what each point frees), **j**
-  combines slices from different days of a suite, **M** merges a
+  keeps a suite, PyPI or VS Code combined from what several networks send, **B**
+  blocks a package of the last two, **M** merges a
   repository into another, **k** its local packages, **e** the selected
   suite's own settings (its keep and lag), **l** labels a point, **W** compares
   any two points of a suite, **/**

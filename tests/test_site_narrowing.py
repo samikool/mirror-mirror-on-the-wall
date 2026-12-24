@@ -19,7 +19,7 @@ from mmw.tui.site.home import SiteHomePage
 KEY = "https://ex.org/debian"
 WARNING = (
     "bookworm now serves amd64 — 2026-11-03 also had arm64: "
-    "mmw site combine 'Debian' 2026-11-05 2026-11-03 --track bookworm --key KEY serves both "
+    "mmw site combine 'Debian' 2026-11-05 2026-11-03 --track bookworm --key KEY serves both from now on "
     "(re-signed with this site's key)"
 )
 
@@ -88,7 +88,7 @@ def test_status_says_it_too(narrowed_site, interface):
             await until(pilot, loaded)
             said = str(app.screen.query_one("#site-detail").render())
             assert WARNING.split(": mmw site")[0] in said
-            assert "Combine (Repositories › More…) serves both" in said and "mmw site" not in said     # its keys, no command
+            assert "Combine… (Repositories › More…) serves both" in said and "mmw site" not in said     # its keys, no command
 
     asyncio.run(go())
 

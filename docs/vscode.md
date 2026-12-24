@@ -165,6 +165,10 @@ serves every file itself and proxies only those paths to the gallery.
 
 ## The far side
 
+When several networks send VS Code, the newest bundle's extensions are served, or
+all of them together with `mmw site combine vscode`: see
+[PyPI and VS Code from several networks](far-side.md#pypi-and-vs-code-from-several-networks).
+
 ### 1. DNS
 
 Point these names at the mirror:

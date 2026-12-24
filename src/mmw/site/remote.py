@@ -488,7 +488,9 @@ _VERBS = {
     "set-options": _simple(lambda r, a, i: r.set_options(**_json_in(i)) or {"ok": True}),
     "point-rows": _simple(lambda r, a, i: {str(k): v for k, v in r.point_rows(a[0]).items()}),
     "point-notes": _simple(lambda r, a, i: {str(k): v for k, v in r.point_notes(a[0]).items()}),
-    "combine": _simple(lambda r, a, i: dataclasses.asdict(r.combine(**_json_in(i)))),
+    "combine": _simple(lambda r, a, i: dataclasses.asdict(r.combine(**_json_in(i)))),   # an older local mmw asks this
+    "keep-combined": _simple(lambda r, a, i: dataclasses.asdict(r.combine(**_json_in(i)))),
+    "recipes": _simple(lambda r, a, i: r.recipes(a[0] if a else None)),
     "serve-preview": _simple(lambda r, a, i: r.serve_preview(a[0], a[1], a[2] if len(a) > 2 else None)),
     "serve": _simple(lambda r, a, i: r.serve(a[0], a[1], a[2] if len(a) > 2 else None)),
     "forward": _simple(lambda r, a, i: r.forward(a[0] if a else None)),

@@ -235,6 +235,7 @@ def _carry_marks(db, old, new, old_base: str, new_base: str, *, joined: bool) ->
 def _carry_history(db, result, o, n, store):
     """Copy points, marks, pins and retirement in the caller's transaction."""
     from mmw.core.repos import rebase_files
+    from mmw.site.recipe import MADE, carried
     from mmw.site.tracks import PointDraft
     p = result.plan
     old_base = o.bases[0] if o.bases else ""
@@ -280,6 +281,7 @@ def _carry_history(db, result, o, n, store):
             db._update_track_retirement(p.newer)
         if t.pinned in mapped and db.track(tid).pinned is None:
             db.set_pin(tid, mapped[t.pinned], commit=False)
+        carried(db, tid, {i.split(":", 2)[2]: v for i, v in db.metas(f"{MADE}{t.id}:").items()}, t.recipe)
         there_brought = db.newest_brought(tid)
         for network, ident in db.newest_brought(t.id).items():
             if network not in there_brought:

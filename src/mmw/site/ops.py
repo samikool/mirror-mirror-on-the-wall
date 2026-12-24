@@ -107,10 +107,13 @@ def _reserve(db: SiteDB, roots: Roots, repo: str, progress=None, *, again: bool 
     `empty_ok`: with nothing to choose, serve nothing (a forced delete of the
     last point); otherwise nothing chosen leaves what is served alone, so a
     store that lost files never unserves a repository."""
+    from mmw.site.recipe import update
     from mmw.site.timeline import choose, ensure_state
     state = db.repo_state(repo)
     store = roots.store(roots.of(state))
+    again_said = update(db, roots, repo)
     chosen, warnings = choose(db, store, repo)
+    warnings = [*again_said, *warnings]
     if state.held:                       # it stays where it is: only what was asked for moves
         chosen.update(_staying(db, store, repo))
     if not chosen and not (empty_ok and state.serving is not None):
@@ -415,7 +418,8 @@ def _networks_newest(db: SiteDB, track: TrackInfo) -> dict[int, str]:
     networks = sorted(n for n, present in db.track_networks(track.id).items() if present)
     if len(networks) < 2:
         return {}                                 # one network's newest is the suite's newest
-    points = db.points(track.id)
+    from mmw.site.recipe import raws
+    points = raws(db, db.points(track.id))
     by_ident = {p.ident: p.id for p in points}
     out: dict[int, list[str]] = {}
     unknown = []
@@ -439,7 +443,7 @@ def _networks_newest(db: SiteDB, track: TrackInfo) -> dict[int, str]:
 def _protected(db: SiteDB, repo: str, track: TrackInfo, point: PointInfo,
                newest: dict[int, str] | None = None) -> tuple[str, str] | None:
     """Why a point can't be deleted — (kind, reason) — or None. Kinds
-    "served", "labelled" and "newest" may be overridden (`force`); the
+    "served", "labelled", "combined" and "newest" may be overridden (`force`); the
     others are what a pin, a rollback or a running switch depends on.
     `newest`: `_networks_newest` of the track, when already known."""
     from mmw.site.versionref import day
@@ -458,6 +462,10 @@ def _protected(db: SiteDB, repo: str, track: TrackInfo, point: PointInfo,
     if point.snap_label:
         return "labelled", (f"{what} is labelled {point.snap_label} — pass --yes to delete it anyway; "
                             "its name goes with it")
+    from mmw.site.recipe import current
+    if track.recipe and (last := current(db, track)) is not None and last.id == point.id:
+        return "combined", (f"{what} is what {suite_of(track) if track.name else label} was last combined to, which the "
+                            "next bundle builds on — pass --yes to delete it anyway")
     newest = _networks_newest(db, track) if newest is None else newest
     if point.id in newest:
         return "newest", (f"{what} is the newest from {newest[point.id]}, whose next bundle builds on it — pass --yes "
@@ -477,7 +485,7 @@ def delete_point(home: Path, ref: str, when: str, track: str | None = None, forc
                              f"({', '.join(suite_of(t) for t, _p in found)}) — say which: --track SUITE")
         t, p = found[0]
         why = _protected(db, repo, t, p)
-        if why and not (why[0] in ("served", "labelled", "newest") and force):
+        if why and not (why[0] in ("served", "labelled", "combined", "newest") and force):
             raise ValueError(why[1])
         db.stub_point(p.id)
         if p.snap_label:
@@ -516,11 +524,16 @@ def keep_of(settings, track: TrackInfo) -> "int | str":
         return "all"
 
 
-def _past(points, keep, today: str) -> list:
+def _past(points, keep, today: str, line=None) -> list:
     """The points (newest first) past `keep`: the newest N, none for "all",
-    or those dated before the age."""
+    or those dated before the age. `line` (`recipe.line_of_days`): the points
+    that count, a combined one for its whole day."""
     if keep == "all":
         return []
+    if line is not None and len(line) != len(points):
+        gone = {p.id for p in _past(line, keep, today)}
+        kept = {p.date[:8] for p in line if p.id not in gone}
+        return [p for p in points if p.id in gone or p.date[:8] not in kept]
     if isinstance(keep, int):
         return list(points[keep:])
     from datetime import datetime, timedelta, timezone
@@ -534,13 +547,15 @@ def clean_plan(db: SiteDB, settings, today: str | None = None) -> list[CleanItem
     that nothing protects (served, served before, pinned, mid-switch, a
     network's newest)."""
     from mmw.core.publisher.manifest import now_stamp
+    from mmw.site.recipe import line_of_days
     from mmw.site.tracks import waiting_ident
     from mmw.site.versionref import day
     today = today or now_stamp()
     out = []
     for st in db.repo_states():
         for t in db.tracks(st.repo):
-            past = _past(db.points(t.id, waiting=False), keep_of(settings, t), today)
+            points = db.points(t.id, waiting=False)
+            past = _past(points, keep_of(settings, t), today, line_of_days(db, points))
             # What waits beside a point goes when it does (or with one already deleted).
             staying = {waiting_ident(p.ident) for p in db.points(t.id, waiting=False)} - {
                 waiting_ident(p.ident) for p in past}
@@ -676,6 +691,7 @@ def _catch_up(db: SiteDB, roots: Roots, repos: "list[str] | None" = None) -> lis
     """Serve what the timeline chooses now where only time (a lag) or a lag
     setting moved it — never a held repository (by a person or its site
     layer), one mid-move, or one whose root isn't mounted. The repositories moved."""
+    from mmw.site.recipe import update
     from mmw.site.timeline import choose
     moved = []
     for st in db.repo_states():
@@ -686,6 +702,7 @@ def _catch_up(db: SiteDB, roots: Roots, repos: "list[str] | None" = None) -> lis
             roots.check_mounted(roots.of(st))
         except (OSError, ValueError):
             continue
+        update(db, roots, st.repo)
         chosen = choose(db, roots.store(roots.of(st)), st.repo)[0]
         if not chosen or set(chosen.values()) == set(_served_points(db, st.repo).values()):
             continue
@@ -890,10 +907,15 @@ def marks(home: Path, repo: str) -> list[str]:
 
 
 def narrowing(home: Path, ref: str) -> list[str]:
-    """`combine.narrowing` of a repository: what its suites no longer serve."""
+    """What a repository's suites are combined from, and (`combine.narrowing`)
+    what those that aren't no longer serve."""
     from mmw.site.combine import narrowing as lines
+    from mmw.site.recipe import describe
+    roots = _roots(home)
     with SiteDB(home) as db:
-        return lines(db, resolve_repo(db, ref))
+        repo = resolve_repo(db, ref)
+        store = roots.store(roots.of(db.repo_state(repo)))
+        return [line for t in db.tracks(repo) for line in describe(db, store, t)] + lines(db, repo)
 
 
 def networks_of(tracks, own: str | None) -> list[str]:
@@ -953,12 +975,15 @@ def diff(home: Path, ref: str, a: str, b: str | None = None, track: str | None =
         state = db.repo_state(repo)
         packages = _packages_reader(db, roots.store(roots.of(state)))
 
+        from mmw.site.recipe import line_of_days
         out, last, refused = [], [], None
         for t in [_track_named(db, repo, track)] if track else db.tracks(repo):
             kept = sorted(db.points(t.id, waiting=False), key=lambda p: (p.date, p.stamp, p.id))
             try:
                 old = resolve_point(kept, a)
-                new = resolve_point(kept, b) if b is not None else next(iter(kept[kept.index(old) + 1:]), None)
+                new = resolve_point(kept, b) if b is not None else next(
+                    (p for p in line_of_days(db, kept) if (p.date[:8], p.date, p.stamp, p.id) > (
+                        old.date[:8], old.date, old.stamp, old.id)), None)
             except ValueError as e:          # not in this suite: said only if no suite has it
                 refused = refused or e
                 continue
@@ -978,6 +1003,7 @@ def package_history(home: Path, ref: str, name: str) -> list:
     changed — the version it arrived with, each new one, and the point it
     left (version None). A point whose files aren't all here is skipped."""
     from mmw.core.point_diff import PackageEvent, package_events
+    from mmw.site.recipe import line_of_days
     from mmw.site.timeline import is_complete
     roots = _roots(home)
     with SiteDB(home) as db:
@@ -987,7 +1013,7 @@ def package_history(home: Path, ref: str, name: str) -> list:
         packages = _packages_reader(db, store)
         out = []
         for t in db.tracks(repo):
-            kept = [p for p in sorted(db.points(t.id), key=lambda p: (p.date, p.stamp, p.id))
+            kept = [p for p in sorted(line_of_days(db, db.points(t.id)), key=lambda p: (p.date, p.stamp, p.id))
                     if not is_complete(db, store, p.id)]
             out += [PackageEvent(state.label, suite_of(t), p.date, v, p.id)
                     for p, v in package_events(name, kept, packages)]
@@ -1021,6 +1047,8 @@ def point_rows(home: Path, ref: str) -> dict[int, dict]:
       of which isn't complete here. Worked out once per pair, then kept.
     - "covers": its arches and components ("amd64 arm64 · main"), only
       where its suite's points don't all cover the same.
+    - "combined": what it was combined from here, or that its day has a
+      combined point which holds it.
     - "components": what a sources.list line names.
     - "dated": `https://host/path/@YYYY-MM-DD` (http without a certificate)
       when that day's dated tree is built."""
@@ -1028,8 +1056,9 @@ def point_rows(home: Path, ref: str) -> dict[int, dict]:
     import sqlite3
 
     from mmw.core.point_diff import diff as compare
-    from mmw.site.combine import _selection_of
+    from mmw.site.combine import _selection_of, notes
     from mmw.site.dated import _day
+    from mmw.site.recipe import line_of_days, made
     from mmw.site.timeline import is_complete
     roots = _roots(home)
     with SiteDB(home) as db:
@@ -1052,9 +1081,17 @@ def point_rows(home: Path, ref: str) -> dict[int, dict]:
             kept = sorted(db.points(t.id), key=lambda p: (p.date, p.stamp, p.id))      # oldest first
             sel = {p.id: _selection_of(db, p.id, t.name) for p in kept} if t.name else {}
             differ = len({(tuple(s["arches"]), tuple(s["components"])) for s in sel.values()}) > 1
-            before = None
+            # A combined point changes what the day before served; one it was made
+            # from, what its own network sent before it.
+            line = {p.id for p in line_of_days(db, kept)}
+            noted = notes(db, repo) if len(line) != len(kept) or any(made(db, p) for p in kept) else {}
+            earlier: dict = {}
             for p in kept:
                 row: dict = {}
+                if made(db, p) is not None or p.id not in line:
+                    row["combined"] = noted.get(p.id, "").split(" · ", 2 if t.name else 0)[-1]
+                whose = None if p.id in line else (p.bundle or "").partition(" ")[2]
+                before = earlier.get(whose)
                 s = sel.get(p.id)
                 if s is not None:
                     comps = s["components"]
@@ -1081,7 +1118,10 @@ def point_rows(home: Path, ref: str) -> dict[int, dict]:
                             except sqlite3.OperationalError:   # a busy database: worked out again next time
                                 pass
                 out[p.id] = row
-                before = before if p.waiting else p
+                if not p.waiting:
+                    earlier[whose] = p
+                    if whose is None and len(line) != len(kept) and made(db, p) is None:
+                        earlier[(p.bundle or "").partition(" ")[2]] = p
         return out
 
 
@@ -1469,8 +1509,9 @@ def move_out_info(home: Path, key: str) -> dict:
                              "held": pt.held, "serving": pt.id in served, "bundle": pt.bundle,
                              "unmatched": db.unmatched(pt), "unverified": db.get_meta(unverified_key(pt)),
                              "unchecked": db.get_meta(f"{UNCHECKED}{pt.track}:{pt.ident}"),
+                             "combined": db.get_meta(f"combined:{pt.track}:{pt.ident}"),
                              "files": [(rel, c, sizes.get(c, 0)) for rel, c in files.items()]})
-            tracks.append({"name": t.name, "suite": t.suite, "codename": t.codename, "points": rows,
+            tracks.append({"name": t.name, "suite": t.suite, "codename": t.codename, "points": rows, "recipe": t.recipe,
                            "pinned": byid.get(t.pinned), "previous": byid.get(t.previous),
                            "networks": db.track_networks(t.id), "gone": t.gone,
                            "listed": db.track_listed(t.id), "brought": db.newest_brought(t.id)})
@@ -1571,6 +1612,8 @@ def move_in(home: Path, key: str, info: dict) -> tuple[bool, list[str], bool]:
                     db.set_meta(f"{UNCHECKED}{moved.track}:{moved.ident}", pt["unchecked"])
                 if pt.get("serving"):
                     serving_points.append(pid)
+            from mmw.site.recipe import carried
+            carried(db, tid, {pt["ident"]: pt["combined"] for pt in t["points"] if pt.get("combined")}, t.get("recipe"))
             db.set_pin(tid, ids.get(t.get("pinned")))
             db.set_previous(tid, ids.get(t.get("previous")))
             if "networks" in t:
@@ -2029,6 +2072,11 @@ def bundle_plan(mset, when: str) -> list[BundleStep]:
                        key=lambda pm: (pm[0].date, pm[0].stamp, pm[0].id), default=None)
             if then is None:
                 continue
+            if not then[0].ident.startswith("combined:"):
+                # That day's combined point holds what this one brought, also when a later bundle made it anew.
+                day_of = [(p, mark) for p, *_x, mark in rows
+                          if p.ident.startswith("combined:") and p.date[:8] == then[0].date[:8] and mark != "stub"]
+                then = day_of[0] if day_of else then
             if then[1] == "stub":
                 # What it served then was deleted here; an older one would be a guess.
                 lost.append((suite, then[0].stamp))

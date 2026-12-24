@@ -76,6 +76,8 @@ class SiteHomePage(SiteSection):
             "W (Compare with…): the same, between any two points of a suite.\n"
             "D: serve the whole repository, every suite, as it was on a date (mmw site serve REPO DATE);\n"
             "F: every held or pinned repository to its newest (mmw site forward --all).\n"
+            "j (Combine…): what several networks send of a suite, of PyPI or of VS Code, served together\n"
+            "and kept so with every bundle; B: keep one package out of it (mmw site combine).\n"
             "l (Label…): name a point — Clean up keeps it, and serve can name it (mmw site label);\n"
             "names given on the connected side arrive with bundles and win.\n"
             "/ (Find package): the points where a package's version changed, each with the\n"
@@ -88,7 +90,8 @@ class SiteHomePage(SiteSection):
         Binding("d", "delete", "Delete"),
         Binding("C", "clean_up", "Clean up", show=False),
         Binding("k", "packages", "Packages", show=False),
-        Binding("j", "combine", "Combine", show=False),
+        Binding("j", "combine", "Combine…", show=False),
+        Binding("B", "block", "Block a package…", show=False),
         Binding("M", "merge_into", "Merge into…", show=False),
         Binding("e", "suite_settings", "Suite settings", show=False),
         Binding("w", "changes", "Changes", show=False),      # the pane's Changes button
@@ -100,8 +103,8 @@ class SiteHomePage(SiteSection):
         Binding("F", "forward_all", "Forward every held one", show=False),
         Binding("W", "compare", "Compare with…", show=False),
     ]
-    MORE = ("serve_date", "forward_all", "clean_up", "combine", "merge_into", "packages", "suite_settings", "label",
-            "compare", "find", "refresh", "pypi_from_folder")
+    MORE = ("serve_date", "forward_all", "clean_up", "combine", "block", "merge_into", "packages", "suite_settings",
+            "label", "compare", "find", "refresh", "pypi_from_folder")
 
     def __init__(self):
         super().__init__()
@@ -507,7 +510,9 @@ class SiteHomePage(SiteSection):
             *([f"[$mmw-warn]held by its local packages: {_esc(details['layer_hold'])}[/]"]
               if details.get("layer_hold") else []),
             "[dim]state[/]      " + held,
-            *(f"[$mmw-warn]{_esc(as_here(self.app, line))}[/]"
+            *(f"[dim]combined[/]   {_esc(line.replace('combined: ', '', 1))}" if ", but not up to date" not in line
+              and (line.startswith("combined: ") or ": combined: " in line) else
+              f"[$mmw-warn]{_esc(as_here(self.app, line))}[/]"
               for line in [*details.get("narrowing", []), *details.get("marks", [])]),
             f"[dim]kept[/]       {len(kept)} point{'s' if len(kept) != 1 else ''} · {fmt_size(total)}"
             + (f" · old ones free {fmt_size(frees)}" if frees else ""),
@@ -586,6 +591,8 @@ class SiteHomePage(SiteSection):
             if found is not None:
                 changes = f"{self._found_name} {found[p.id] or 'removed'}"
             tail = mark or f"frees {fmt_size(frees)}"
+            if p.ident.startswith("combined:"):
+                tail = f"combined · {tail}"
             t.add_row(Text(date), changes, fmt_size(total) if mark != "stub" else "—", tail,
                       *([row.get("covers", "")] if covers else []), key=f"p{p.id}")
             if mark == "serving" and keep is None:
@@ -614,7 +621,9 @@ class SiteHomePage(SiteSection):
         if row.get("covers"):
             head += f" · {_esc(row['covers'])}"
         lines = [head]
-        if p.bundle and self._several:
+        if row.get("combined"):
+            lines.append(f"[dim]made[/]   {_esc(row['combined'])}")
+        if p.bundle and self._several and not p.ident.startswith("combined:"):
             created, _, network = p.bundle.partition(" ")
             lines.append(f"[dim]from[/]   {_esc(network)}'s bundle of {day_time(created)}")
         if row.get("dated"):                     # a suite: the line that pins a client; else the URL
@@ -992,33 +1001,105 @@ class SiteHomePage(SiteSection):
         tell_lines(self.app, "New PyPI mirror", lines)
 
     def action_combine(self) -> None:
-        """Serve slices from different days of one suite together (re-signed)."""
+        """What the repository keeps combined: start, edit, reapply, stop
+        (mmw site combine)."""
+        from mmw.site.recipe import UNIONS
+        from mmw.site.versionref import day
         repo, picked = self.selected_repo(), self.selected_point()
-        if repo is None or picked is None:
+        if repo is None or (picked is None and repo not in UNIONS):
             self.set_status("Pick a point of the suite in the history first.", "error")
             return
-        track, point, _mark = picked
-        newest = next((p for t, p, *_x in self._history if t.id == track.id and p is not None), None)
-        from mmw.site.versionref import day
-        days = sorted({day(p.date) for p in (point, newest) if p is not None})
-        keys = []
         root = self._shown_root(repo)
         if root is None:
             return
-        if hasattr(root, "keyring_root"):              # an ssh root's keys are there: typed by name
+        suite, days = "", []
+        if repo not in UNIONS:
+            track, point, _mark = picked
+            if not track.name:
+                self.set_status("Those files belong to no suite: there is nothing to combine.", "error")
+                return
+            newest = next((p for t, p, *_x in self._history if t.id == track.id and p is not None), None)
+            suite = ops.suite_of(track)
+            days = sorted({day(p.date) for p in (point, newest) if p is not None})
+        self._read_recipe(root, repo, suite, days if len(days) > 1 else [])
+
+    @work(thread=True, exclusive=True, group="site-combine", exit_on_error=False)
+    def _read_recipe(self, root, repo: str, suite: str, days: list[str]) -> None:
+        """**Blocking.** Over ssh, a round trip."""
+        from mmw.site.db import error_words
+        from mmw.tui.site.combine_flow import CombinePage
+        keys = []
+        try:
+            recipe = next((r for r in root.recipes(repo) if r["suite"] == suite), None)
+        except Exception as e:  # noqa: BLE001 — a lock, a host gone: said on the page
+            self._post(self.set_status, error_words(e), "error")
+            return
+        if suite and hasattr(root, "keyring_root"):    # an ssh root's keys are there: typed by name
             from mmw.core.signing import Keyring, SigningError
             try:
                 keys = [k.name for k in Keyring(root.keyring_root()).list()]
             except (SigningError, OSError):
                 pass                                   # typed by name; combining says what is wrong
+        self._post(self.app.push_screen, CombinePage(repo, self._label_of(repo), suite, days, keys, recipe),
+                   lambda ask: ask and self._ask_combine(root, repo, ask))
+
+    def action_block(self) -> None:
+        """Keep one package out of merged PyPI or VS Code (mmw site combine
+        REPO --block NAME) — the one the find box names, when it does."""
+        from mmw.site.recipe import UNIONS
+        from mmw.tui.site.combine_flow import BlockPage
+        repo = self.selected_repo()
+        if repo not in UNIONS:
+            self.set_status("Blocking is for PyPI and VS Code: select one of them first.", "error")
+            return
+        root = self._shown_root(repo)
+        if root is not None:
+            self.app.push_screen(BlockPage(repo, self._label_of(repo), self._found_name if self._found else ""),
+                                 lambda ask: ask and self._ask_combine(root, repo, ask))
+
+    def _ask_combine(self, root, repo: str, ask: dict) -> None:
+        if ask.get("again"):                           # nothing it wasn't asked for already
+            self._do_combine(root, repo, ask)
+            return
+        self.set_status("working out what that changes…")
+        self._preview_combine(root, repo, ask)
+
+    @work(thread=True, exclusive=True, group="site-combine", exit_on_error=False)
+    def _preview_combine(self, root, repo: str, ask: dict) -> None:
+        from mmw.site.db import error_words
+        try:
+            lines = root.combine(repo, dry_run=True, **ask).lines
+        except Exception as e:  # noqa: BLE001
+            self._post(self.set_status, as_here(self.app, error_words(e)), "error")
+            return
+        self._post(self._confirm_combine, root, repo, ask, lines)
+
+    def _confirm_combine(self, root, repo: str, ask: dict, lines: list[str]) -> None:
+        from mmw.tui.ui.dialog import ConfirmDialog
+        self.set_status("")
         label = self._label_of(repo)
+        title, go = ((f"Stop combining {label}?", "Stop") if ask.get("stop") else
+                     (f"Block in {label}?", "Block") if ask.get("block") and not ask.get("unblock") else
+                     (f"Unblock in {label}?", "Unblock") if ask.get("unblock") and not ask.get("block") else
+                     (f"Combine {label}?", "Combine"))
         self.app.push_screen(
-            CombinePage(label, ops.suite_of(track), days, keys),
-            lambda c: c and self._run_action(
-                f"Combining {label} {c[0]}", [(repo, label)],
-                lambda progress: root.combine(repo, c[0], c[1], c[2], progress=progress),
-                lambda r: f"combined {label} {c[0]} from {', '.join(r.sources)} — re-signed with {c[2]}; "
-                          f"clients get its key at {r.key_url}"))
+            ConfirmDialog(title, "", confirm_label=go, confirm_variant="warning", cancel_variant="default",
+                          details=_esc("\n".join(lines))),
+            lambda ok: ok and self._do_combine(root, repo, ask))
+
+    def _do_combine(self, root, repo: str, ask: dict) -> None:
+        label = self._label_of(repo)
+
+        def said(r) -> str:
+            rest = "; ".join(line.strip() for line in r.lines)
+            if ask.get("stop"):
+                return rest
+            name = f"{label} {r.suite}".rstrip()
+            return (f"combined {name} from {', '.join(r.sources)}"
+                    + (f" — re-signed with {r.key}; clients get its key at {r.key_url}" if r.key_url else "")
+                    + (f"; {rest}" if rest else ""))
+        self._run_action(f"Combining {label}", [(repo, label)],
+                         lambda progress: root.combine(repo, progress=progress, **ask), said)
 
     def action_merge_into(self) -> None:
         """Fold the selected repository into another URL of the same archive."""
@@ -1310,54 +1391,6 @@ class PassphrasePage(Page):
             self.dismiss((name, value))
             return
         self.dismiss(value if self._optional else (value or None))
-
-
-class CombinePage(Page):
-    """Which days of one suite to serve together, and the site key that signs
-    the Release mmw writes for them — said before anything is done."""
-
-    TITLE = "Combine slices"
-    AUTO_FOCUS = "#combine-days"
-
-    def __init__(self, label: str, suite: str, days: list[str], keys: list[str]):
-        super().__init__()
-        self.subtitle = f"{label} · {suite}"
-        self._suite, self._days, self._keys = suite, days, keys
-
-    def compose_body(self) -> ComposeResult:
-        from mmw.tui.ui.form import Form, TextField
-        yield Static("Each architecture and component comes from the newest of these days that has it. "
-                     "The result is no longer signed by upstream: mmw writes its Release and signs it with "
-                     "the key below, served beside the repository — clients must trust that key.",
-                     id="combine-warning")
-        yield Form(
-            TextField("Days", " ".join(self._days), id="combine-days",
-                      hint="Two or more, by date: 2026-11-01 2026-11-02"),
-            TextField("Site key", self._keys[0] if self._keys else "", id="combine-key",
-                      hint="A signing key here (Signing keys, K)" if self._keys else
-                      "Its name: a signing key on the root that serves this repository"))
-
-    def compose_actions(self) -> ComposeResult:
-        yield Button("Cancel", id="btn-combine-cancel", compact=True)
-        yield Button("Combine and re-sign", id="btn-combine-go", variant="warning", compact=True)
-
-    @on(Button.Pressed, "#btn-combine-cancel")
-    def _cancel(self) -> None:
-        self.dismiss(None)
-
-    @on(Button.Pressed, "#btn-combine-go")
-    def _go(self) -> None:
-        from mmw.tui.ui.form import Form
-        values = self.query_one(Form).values()
-        days = values["combine-days"].replace(",", " ").split()
-        key = values["combine-key"].strip()
-        if len(days) < 2:
-            self.set_status("Name two or more days of the suite.", "error")
-            return
-        if not key:
-            self.set_status("Say which site key signs it.", "error")
-            return
-        self.dismiss((self._suite, days, key))
 
 
 class ServeBundlePage(Page):

@@ -810,7 +810,7 @@ def history(repo: str, root: Path | None = None) -> int:
             arrow = "▶" if mark == "serving" else " "
             label = f" {p.snap_label}" if p.snap_label else ""
             tail = mark if mark else f"frees {fmt_size(frees)}"
-            if several and p.bundle:                 # whose bundle brought it
+            if several and p.bundle and not p.ident.startswith("combined:"):                 # whose bundle brought it
                 tail += f" · {p.bundle.partition(' ')[2]}"
             row = extra.get(p.id) or {}
             changes = summary_counts(row["changes"]) if row.get("changes") is not None else ""
@@ -913,34 +913,69 @@ def merge(older: str, newer: str, dry_run: bool = False, yes: bool = False, root
     return 0
 
 
-def combine(repo: str, track: str, whens: list[str], key: str, yes: bool = False, root: Path | None = None) -> int:
-    """Combine slices of one suite from different days into one served point,
-    re-signed with a site key — said first, done on --yes."""
+def combine(repo: str | None, whens: list[str], track: str | None = None, key: str | None = None,
+            arches: list[str] = (), components: list[str] = (), block: list[str] = (), unblock: list[str] = (),
+            again: bool = False, stop: bool = False, list_them: bool = False, yes: bool = False,
+            root: Path | None = None) -> int:
+    """Keep slices of a suite, or what several networks send of PyPI and VS
+    Code, served together — what it changes for clients said first."""
     import sys
+    editing = [o for o, v in (("--arch", arches), ("--component", components), ("--key", key), ("--block", block),
+                              ("--unblock", unblock)) if v]
+    if list_them or (again or stop) and (whens or editing) or again and stop:
+        if whens or editing or again or stop:
+            eprint(f"{'--list' if list_them else '--again' if again else '--stop'} goes by itself: "
+                   "one thing at a time")
+            return 1
+        return _list_combined(repo, root)
+    if repo is None:
+        eprint("which repository? mmw site combine REPO …, or --list for what is kept combined")
+        return 1
+    if whens and (block or unblock):
+        eprint("days start a merge, --block and --unblock edit one: one thing at a time")
+        return 1
+    ask = {"track": track, "whens": list(whens), "key": key, "arches": list(arches), "components": list(components),
+           "block": list(block), "unblock": list(unblock), "again": again, "stop": stop}
     try:
         r_, k = _repo(root, repo)
+        if not again:                              # that changes nothing it wasn't asked for already
+            for line in r_.combine(k, dry_run=True, **ask).lines:
+                print(line)
+            if not yes:
+                if not sys.stdin.isatty():
+                    eprint("pass --yes to do it (no terminal to ask on)")
+                    return 1
+                if input("Go on? [y/N] ").strip().lower() not in ("y", "yes"):
+                    return 1
+        res = r_.combine(k, **ask)
     except _ERRORS as e:
         return _fail(e)
-    if not hasattr(r_, "combine"):
-        eprint(f"{r_.info.name} is over ssh — run it on that machine")
-        return 1
-    print(f"Combining {repo} {track} from {', '.join(whens)} writes a new Release: it is no longer signed by "
-          f"upstream. It is re-signed with the site key {key!r}; clients need that key, served beside the "
-          f"repository at mmw-keys/{key}.gpg, before they can use it.")
-    if not yes:
-        if not sys.stdin.isatty():
-            eprint("pass --yes to combine them (no terminal to ask on)")
-            return 1
-        if input("Combine them? [y/N] ").strip().lower() not in ("y", "yes"):
-            return 1
-    try:
-        res = r_.combine(k, track, whens, key)
-    except _ERRORS as e:
-        return _fail(e)
-    print(f"combined {track} from {', '.join(res.sources)} — now served, signed by {key}")
-    print(f"  clients trust it with: {res.key_url}")
+    name = " ".join(x for x in (repo, res.suite) if x)
+    if not stop:
+        print(f"combined {name} from {', '.join(res.sources)}" + (f", signed by {res.key}" if res.key_url else ""))
+        if res.key_url:
+            print(f"  clients trust it with: {res.key_url}")
     for line in res.lines:
         print(line)
+    return 0
+
+
+def _list_combined(repo: str | None, root: Path | None) -> int:
+    try:
+        if repo is not None:
+            r_, key = _repo(root, repo)
+            found = [(r_, r_.recipes(key))]
+        else:
+            mset = _set(root)
+            found = [(r, r.recipes()) for r in mset.roots]
+    except _ERRORS as e:
+        return _fail(e)
+    if not any(rows for _r, rows in found):
+        print("nothing is kept combined — mmw site combine REPO starts it")
+    for _r, rows in found:
+        for row in rows:
+            for line in row["lines"]:
+                print(f"{row['label']}  {line}")
     return 0
 
 

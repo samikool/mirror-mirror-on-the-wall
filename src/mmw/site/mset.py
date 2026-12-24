@@ -466,9 +466,15 @@ class LocalRoot:
         from mmw.site.adopt import remove_original
         return remove_original(self.home, path, other_roots)
 
-    def combine(self, repo: str, track: str, whens: list[str], key: str, progress=None):
-        from mmw.site.combine import combine
-        return combine(self.home, repo, track, whens, key, progress)
+    def combine(self, repo: str, track: str | None = None, whens=(), key: str | None = None, progress=None, **more):
+        """`mmw.site.combine.change`: start keeping it combined, edit that, again, stop."""
+        from mmw.site.combine import change
+        return change(self.home, repo, track=track, days=whens, key=key, progress=progress, **more)
+
+    def recipes(self, repo: str | None = None) -> list[dict]:
+        """What is kept combined here (`mmw.site.combine.recipes`)."""
+        from mmw.site.combine import recipes
+        return recipes(self.home, repo)
 
     def point_rows(self, repo: str) -> dict[int, dict]:
         from mmw.site import ops

@@ -470,7 +470,7 @@ def test_unknown_repositories_and_points_are_refused(hosts, tmp_path):
         (site.hold, ("unknown",)), (site.forward, ("unknown",)),
         (site.move, ("unknown", "root")), (site.merge, ("a", "unknown")),
         (site.keep_suite, ("unknown", "stable", "3")), (site.lag_suite, ("unknown", "stable", "1d")),
-        (site.combine, ("unknown", "stable", ["missing"], "key")),
+        (site.combine, ("unknown", ["missing"], "stable", "key")),
         (site.serve, ("a", "unknown")), (site.diff, ("a", "unknown")),
         (site.label, ("a", "unknown", "test")), (site.serve_bundle, ("unknown",)),
     ]:

@@ -452,6 +452,8 @@ class RootApply:
                 result.lines.append(f"  {plan['meta']['label']}  would take {len(plan['points'])} point(s)"
                                     if "points" in plan else f"  {plan['meta']['label']}  would go to v{plan['meta']['to']}")
                 result.lines.extend(f"  {plan['meta']['label']}  {line}" for line in changes_said(plan['meta']))
+                if any(t.recipe for t in db.tracks(repo)):
+                    result.lines.append(f"  {plan['meta']['label']}  is kept combined: what it brings joins what is served")
             if "runtime" in self.seen:
                 result.lines.append(f"  {RUNTIME_NOTE}")
         self._checked = (header, rows, result, planned, network, sizes)
@@ -464,6 +466,8 @@ class RootApply:
             if o.point is None or o.status not in ("new", "widened", "refilled"):
                 continue
             track = db.point(o.point).track
+            if db.track(track).recipe:
+                continue                          # what it has newer was combined in, and said
             serving = chosen.get(track)
             if serving is not None and serving != o.point and db.point(serving).date > o.date:
                 result.lines.append(f"  {label}  {o.suite or 'files'} {_day(o.date)} stored (older than the "
@@ -571,11 +575,14 @@ class RootApply:
         # left: no longer this network's — retired once no network brings it.
         for repo in self.left if header.selection else ():
             state = db.repo_state(repo)
-            if repo in planned or state is None or header.network not in db.repo_networks(repo) \
-                    or db.get_meta(f"moving_in:{repo}"):
+            if repo in planned or state is None or db.get_meta(f"moving_in:{repo}"):
                 continue
-            if not db.set_present(repo, set(), network=header.network, created=header.created,
-                                  follows=self.follows):
+            if header.network not in db.repo_networks(repo):
+                # Noted by a run that was cut off before it switched: what no network sends still goes.
+                if not any(t.gone and t.pinned is None for t, _d, _p in _served_by_track(db, state).values()):
+                    continue
+            elif not db.set_present(repo, set(), network=header.network, created=header.created,
+                                    follows=self.follows):
                 continue                           # an older bundle than the one that brought it
             still = any(not t.gone for t in db.tracks(repo))
             result.lines.append(f"  {state.label}  no longer in {header.network} — "
@@ -631,6 +638,11 @@ class RootApply:
                                  else ()):
             _install_tls(str(root), name, io.BytesIO(data))
 
+        # What is kept combined takes the new points in now, before anything switches.
+        from mmw.site.recipe import update
+        for repo in recorded:
+            result.lines.extend(f"  {planned[repo]['meta']['label']}  {line}" for line in update(
+                db, roots, repo, bundle=bundle_key(header.created, header.network) if self.record else None))
         forward, stopped = self.forward, False
         for group in self.switch_order({r: planned[r]["meta"] for r in recorded}):
             # A hostname switches whole: Stop is looked at before each one.
@@ -810,7 +822,8 @@ def _gone_with(db, store: Store, network: str, before: dict, now: dict, newest_b
             whose = " and ".join(theirs)
             some = ", ".join(gone[:3]) + (f" and {len(gone) - 3} more" if len(gone) > 3 else "")
             return (f"{len(gone)} package{'s' * (len(gone) != 1)} from {whose} no longer served: {some} — the newest "
-                    f"bundle's packages are served, not both networks' together")
+                    f"bundle's packages are served, not both networks' together: mmw site combine "
+                    f"'{db.repo_state(track.repo).label}' serves both from now on")
     return None
 
 

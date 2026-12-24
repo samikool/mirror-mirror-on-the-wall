@@ -1510,17 +1510,30 @@ def cmd_site_merge(older: str = typer.Argument(..., help="The repository to fold
 
 
 @site_app.command("combine")
-def cmd_site_combine(repo: str = _REPO,
-                     whens: list[str] = typer.Argument(..., help="The points to combine: their dates (two or more)"),
-                     track: str = typer.Option(..., "--track", help="The suite"),
-                     key: str = typer.Option(..., "--key", help="The site signing key to re-sign with "
-                                                                "(mmw site signing-key)"),
+def cmd_site_combine(repo: str = typer.Argument(None, help="Repository (URL or name)"),
+                     whens: list[str] = typer.Argument(None, help="The points to start from: their dates (an APT suite: "
+                                                                  "two or more; default: each network's newest)"),
+                     track: str = typer.Option(None, "--track", help="APT: the suite"),
+                     key: str = typer.Option(None, "--key", help="APT: the site signing key to re-sign with "
+                                                                 "(mmw site signing-key)"),
+                     arch: list[str] = typer.Option([], "--arch", help="APT: an architecture to keep (repeatable; "
+                                                                       "default: those the points have)"),
+                     component: list[str] = typer.Option([], "--component", help="APT: a component to keep (repeatable)"),
+                     block: list[str] = typer.Option([], "--block", help="PyPI, VS Code: leave this project or extension "
+                                                                         "out, also when a bundle brings it (repeatable)"),
+                     unblock: list[str] = typer.Option([], "--unblock", help="Let a blocked one in again (repeatable)"),
+                     again: bool = typer.Option(False, "--again", help="Bring it up to date now, as every apply does"),
+                     stop: bool = typer.Option(False, "--stop", help="No longer: the newest point is served again"),
+                     list_: bool = typer.Option(False, "--list", help="What is kept combined, from which days, and how "
+                                                                      "far each part is behind"),
                      yes: bool = _YES, root: Path = _ROOT):
-    """Serve one suite's slices from different days together (amd64 from one,
-    arm64 from another): a new Release, re-signed with a site key — said
-    first, since clients then need that key."""
+    """Serve what several networks send of one repository together, and keep
+    it so with every bundle. An APT suite: each architecture and component
+    from the newest day that has it, re-signed with a site key — said first,
+    since clients then need that key. PyPI and VS Code: every package any
+    network sent."""
     from mmw.commands.site import combine
-    raise typer.Exit(combine(repo, track, whens, key, yes, root))
+    raise typer.Exit(combine(repo, whens or [], track, key, arch, component, block, unblock, again, stop, list_, yes, root))
 
 
 @site_app.command("keep")

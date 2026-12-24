@@ -127,6 +127,10 @@ serves. Each network gets a `PYPI.md` with:
   - uv uses `UV_NATIVE_TLS=1` or `SSL_CERT_FILE`;
   - requests-based tools use `REQUESTS_CA_BUNDLE`.
 
+A far side that several networks send PyPI to serves the newest bundle's
+packages, or all of them together with `mmw site combine pypi`: see
+[PyPI and VS Code from several networks](far-side.md#pypi-and-vs-code-from-several-networks).
+
 ## Tested with
 
 Every change runs a real-client test (`tests/test_pypi_client_e2e.py`, see

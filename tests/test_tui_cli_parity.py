@@ -84,7 +84,9 @@ FAR = {
     "site certs": ("Serving › Sign certificates; More… › Sign certificates with…", "--days --force --out"),
     "site check-signatures": ("Mirror › More… › Check signatures", "--key"),
     "site clean": ("Repositories › More… › Clean up", "--dry-run"),
-    "site combine": ("Repositories › More… › Combine", "repo whens --track --key"),
+    "site combine": ("Repositories › More… › Combine… (and its Save, Reapply, Start again, Stop); Block a package…; the "
+                     "repository's details", "repo whens --track --key --arch --component --block --unblock --again --stop "
+                     "--list"),
     "site delete": ("Repositories › Delete", "repo version --track"),
     "site diff": ("Repositories › Changes; More… › Compare with…", "repo a b --track"),
     "site forward": ("Repositories › Forward; More… › Forward every held one", "repo --all"),
@@ -144,7 +146,7 @@ ACTIONS = {
     "SigningKeysPage": {"export_private": "signing-key export", "save_shown": "signing-key export"},
     "SiteHomePage": {
         "serve": "site serve", "forward": "site forward", "hold": "site hold", "delete": "site delete",
-        "clean_up": "site clean", "packages": "site packages signing", "combine": "site combine",
+        "clean_up": "site clean", "packages": "site packages signing", "combine": "site combine", "block": "site combine",
         "merge_into": "site merge", "suite_settings": "site keep", "changes": "site diff", "find": "site history",
         "label": "site label", "refresh": "-", "pypi_from_folder": "site packages add", "serve_date": "site serve",
         "forward_all": "site forward", "compare": "site diff"},

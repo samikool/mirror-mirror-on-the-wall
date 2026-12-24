@@ -502,3 +502,25 @@ def test_what_publish_writes_is_readable_whatever_the_umask(tmp_path, up, umask0
 def test_a_private_file_is_left_to_the_umask(tmp_path, umask077):
     dops.atomic_write(tmp_path / "private/site.toml", b"s")
     assert stat.S_IMODE((tmp_path / "private/site.toml").stat().st_mode) == 0o600
+
+
+def test_a_kill_after_a_repository_left_still_takes_it_out(far, tmp_path, monkeypatch):
+    """The first run noted that the network dropped it, and died before the
+    switch: the same bundle again found nothing left to do, and it stayed served."""
+    from mmw.site import apply as A
+    _apply(far, _bundle(tmp_path, "oak", 1, {U: ["noble"], V: ["noble"]}))
+    b = _bundle(tmp_path, "oak", 2, {U: ["noble"]}, left=[V])
+
+    class Killed(BaseException):
+        pass
+
+    def kill(*_a, **_k):
+        raise Killed
+    with monkeypatch.context() as m:
+        m.setattr(A, "choose", kill)
+        with pytest.raises(Killed):
+            _apply(far, b)
+    _apply(far, b)
+    with SiteDB(far / ".mmw/site") as db:
+        served = {s.label: A._served_by_track(db, s) for s in db.repo_states()}
+    assert served["U"] and not served["V"]

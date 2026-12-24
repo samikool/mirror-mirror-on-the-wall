@@ -199,14 +199,13 @@ def test_installer_indexes_go_with_their_architecture():
 
 
 def test_a_refused_combination_leaves_nothing_in_the_store(two_slices, monkeypatch):
-    from mmw.site import timeline
     home, root, repo, _keys = two_slices
     t, pts = _points(home, repo)
     before = {p.name for p in (root / ".mmw" / "store").rglob("*") if p.is_file()}
 
     def refuse(*a, **k):
         raise ValueError("the combined point was refused: a test")
-    monkeypatch.setattr(timeline, "import_points", refuse)
+    monkeypatch.setattr(SiteDB, "put_combined", refuse)
     with pytest.raises(ValueError, match="refused"):
         combine(home, repo, t.name, [pts[0].date[:8], pts[1].date[:8]], "site")
     assert {p.name for p in (root / ".mmw" / "store").rglob("*") if p.is_file()} == before
@@ -228,7 +227,8 @@ def test_combine_from_the_tui(two_slices):
     async def go():
         from mmw.site.mset import open_set
         from mmw.tui.site.app import SiteApp
-        from mmw.tui.site.home import CombinePage
+        from mmw.tui.site.combine_flow import CombinePage
+        from mmw.tui.ui.dialog import ConfirmDialog
         app = SiteApp(open_set())
         async with app.run_test(size=(120, 40)) as pilot:
             await until(pilot, lambda: type(app.screen).__name__ == "SiteHomePage")
@@ -244,6 +244,8 @@ def test_combine_from_the_tui(two_slices):
             assert app.screen.query_one("#combine-key").value == "site"
             assert "no longer signed by upstream" in str(app.screen.query_one("#combine-warning").render())
             app.screen.query_one("#btn-combine-go").press()
+            await until(pilot, lambda: isinstance(app.screen, ConfirmDialog))
+            app.screen.query_one("#confirm").press()
             await until(pilot, lambda: job_named(app, "ActionRun")
                         and "combined" in run_done(app))
             assert "mmw-keys/site.gpg" in run_done(app)

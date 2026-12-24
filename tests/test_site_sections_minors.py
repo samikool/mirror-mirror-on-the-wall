@@ -366,7 +366,8 @@ def _pages(root: str):
     from mmw.tui.check_points import VerifyPickPage
     from mmw.tui.site.adopt_flow import AdoptPage
     from mmw.tui.site.export_flow import ExportPage
-    from mmw.tui.site.home import CaSetupPage, CombinePage, MoveRootPage, PassphrasePage, ServeBundlePage
+    from mmw.tui.site.combine_flow import BlockPage, CombinePage
+    from mmw.tui.site.home import CaSetupPage, MoveRootPage, PassphrasePage, ServeBundlePage
     from mmw.tui.site.settings_flow import AdoptedPage, CheckSignaturesPage, SuiteSettingsPage
     return [
         (VerifyPickPage(), "btn-verify-served"),
@@ -376,7 +377,9 @@ def _pages(root: str):
         (ServeBundlePage([("20261201T000000Z", "l", 1, "oak")]), "bundle-pick"),
         (CheckSignaturesPage(), "sig-key"),
         (AdoptedPage([]), "btn-adopted-close"),
-        (CombinePage("l", "s", ["a", "b"], ["k"]), "combine-days"),
+        (CombinePage("r", "l", "s", ["a", "b"], ["k"], None), "combine-days"),
+        (CombinePage("pypi", "PyPI", "", [], [], {"lines": [], "blocked": []}), "combine-blocked"),
+        (BlockPage("pypi", "PyPI"), "block-name"),
         (AdoptPage(root), "adopt-path"),
         (ExportPage("oak", ["elm"], [("k", "a")]), "export-known"),
         (ExportPage("oak", [], [("k", "a")]), "export-target"),

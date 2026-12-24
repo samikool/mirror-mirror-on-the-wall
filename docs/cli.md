@@ -692,16 +692,25 @@ pinned or served before — saying what each frees. Their records stay.
 
 ### `mmw site combine`
 
-Serve one suite's slices from different days together (amd64 from one,
-arm64 from another): a new Release, re-signed with a site key — said
-first, since clients then need that key.
+Serve what several networks send of one repository together, and keep
+it so with every bundle. An APT suite: each architecture and component
+from the newest day that has it, re-signed with a site key — said first,
+since clients then need that key. PyPI and VS Code: every package any
+network sent.
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `REPO` |  | Repository (URL or name) *(required)* |
-| `WHENS` |  | The points to combine: their dates (two or more) *(required)* |
-| `--track` |  | The suite *(required)* |
-| `--key` |  | The site signing key to re-sign with (mmw site signing-key) *(required)* |
+| `REPO` |  | Repository (URL or name) |
+| `WHENS` |  | The points to start from: their dates (an APT suite: two or more; default: each network's newest) |
+| `--track` |  | APT: the suite |
+| `--key` |  | APT: the site signing key to re-sign with (mmw site signing-key) |
+| `--arch` | `[]` | APT: an architecture to keep (repeatable; default: those the points have) |
+| `--component` | `[]` | APT: a component to keep (repeatable) |
+| `--block` | `[]` | PyPI, VS Code: leave this project or extension out, also when a bundle brings it (repeatable) |
+| `--unblock` | `[]` | Let a blocked one in again (repeatable) |
+| `--again` |  | Bring it up to date now, as every apply does |
+| `--stop` |  | No longer: the newest point is served again |
+| `--list` |  | What is kept combined, from which days, and how far each part is behind |
 | `--yes` |  | Don't ask |
 | `--root` |  | Any root of the mirror — a folder or [user@]host:/path (default: the one this machine has opened) |
 

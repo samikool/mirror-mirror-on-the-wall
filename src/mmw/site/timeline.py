@@ -409,6 +409,7 @@ def choose(db, store, repo: str, *, lag: str | None = None,
     keeps what the suite serves, or (serving nothing) takes its oldest.
     A track with no complete point is left out. `lag`: the site's (read
     from its settings when not given; "none" for no lag)."""
+    from mmw.site.recipe import current, offered
     chosen: dict[int, int] = {}
     warnings: list[str] = []
     site = site_lag(db) if lag is None else (None if lag == "none" else lag)
@@ -421,13 +422,21 @@ def choose(db, store, repo: str, *, lag: str | None = None,
             if pinned is not None and pinned.held and not is_complete(db, store, pinned.id, cached=False):
                 chosen[t.id] = pinned.id
                 continue
+        combined = current(db, t)
+        if combined is not None and not is_complete(db, store, combined.id, cached=False):
+            chosen[t.id] = combined.id       # its recipe says (`recipe.update` has brought it up to date)
+            if t.pinned is not None:
+                warnings.append(f"{track_suite(t)}: the pinned point is not "
+                                f"complete here — serving {combined.date[:8]} instead")
+            continue
         behind = lag_of(site, t)
+        points = offered(db, t, db.points(t.id, waiting=False))
         if behind is None or t.pinned is not None:
             # Newest first: the first complete one is it — no need to look further.
-            pick = next((p for p in db.points(t.id, waiting=False) if not is_complete(db, store, p.id, cached=False)), None)
+            pick = next((p for p in points if not is_complete(db, store, p.id, cached=False)), None)
         else:
             cutoff = _cutoff(behind, now or _now())
-            complete = [p for p in db.points(t.id, waiting=False) if not is_complete(db, store, p.id, cached=False)]
+            complete = [p for p in points if not is_complete(db, store, p.id, cached=False)]
             pick = next((p for p in complete if p.date <= cutoff), None)
             if pick is None and complete:
                 if served is None:

@@ -54,7 +54,7 @@ def _shape(conn):
 
 # The tables' shape at each version. A test failing here means the shape
 # changed: raise SCHEMA_VERSION and put the new digest beside it.
-SHAPES = {2: "d29fb53cc49b187a", 3: "9ab99392515c6c77"}
+SHAPES = {2: "d29fb53cc49b187a", 3: "9ab99392515c6c77", 4: "a4e70831fe22c9f9"}
 
 
 def test_the_shape_only_changes_with_the_version(tmp_path):

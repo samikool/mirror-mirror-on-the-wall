@@ -22,7 +22,7 @@ DB_FILE = "site.db"
 # Raise it with every change to SCHEMA or to the columns `_initialize_schema`
 # adds: a database at an older version gets them on its next open, one at this
 # version is not looked at (tests/test_acceptance_findings.py holds the two together).
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS paths (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE);
@@ -113,6 +113,7 @@ class TrackInfo:
     label: str | None = None
     keep: str | None = None   # this suite's own history setting (else the site's)
     lag: str | None = None    # this suite's own lag: "Nd", "none" (else the site's)
+    recipe: str | None = None  # kept combined: `mmw.site.recipe.Recipe` as JSON
     networks: tuple[str, ...] = ()   # who sends it now (`ops.history` fills it in)
 
 
@@ -330,6 +331,8 @@ class SiteDB:
             self._conn.execute("ALTER TABLE tracks ADD COLUMN keep TEXT")
         if "lag" not in {r[1] for r in self._conn.execute("PRAGMA table_info(tracks)")}:
             self._conn.execute("ALTER TABLE tracks ADD COLUMN lag TEXT")   # "Nd", "none", NULL: the site's
+        if "recipe" not in {r[1] for r in self._conn.execute("PRAGMA table_info(tracks)")}:
+            self._conn.execute("ALTER TABLE tracks ADD COLUMN recipe TEXT")    # NULL: not kept combined
         # Completeness, once known: every file of the point is in the store
         # (NULL: not checked since its files or the store last changed).
         point_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(points)")}
@@ -496,7 +499,7 @@ class SiteDB:
         c.execute("DELETE FROM versions WHERE repo = ?", (repo,))
         c.execute("DELETE FROM repos WHERE repo = ?", (repo,))
         for (tid,) in c.execute("SELECT id FROM tracks WHERE repo = ?", (repo,)).fetchall():
-            for prefix in ("unmatched", "unverified", "release-unchecked", "brought"):     # its points' marks go with them
+            for prefix in ("unmatched", "unverified", "release-unchecked", "brought", "combined"):     # its points' marks go with them
                 c.execute("DELETE FROM meta WHERE key LIKE ?", (f"{prefix}:{tid}:%",))
         self._forget_changes(pid for (pid,) in c.execute(
             "SELECT p.id FROM points p JOIN tracks t ON t.id = p.track WHERE t.repo = ?", (repo,)).fetchall())
@@ -521,7 +524,7 @@ class SiteDB:
 
     # ── tracks and points ────────────────────────────────────────────────────
 
-    _T = "id, repo, name, suite, codename, pinned, previous, gone, origin, label, keep, lag"
+    _T = "id, repo, name, suite, codename, pinned, previous, gone, origin, label, keep, lag, recipe"
     _P = "id, track, ident, date, stamp, snap_label, held, bundle"
 
     def rename_repo(self, old: str, new: str, label: str, bases: list[str]) -> None:
@@ -610,12 +613,12 @@ class SiteDB:
         return tid
 
     def tracks(self, repo: str) -> list[TrackInfo]:
-        return [TrackInfo(*r[:7], bool(r[7]), r[8], r[9], r[10], r[11]) for r in self._conn.execute(
+        return [TrackInfo(*r[:7], bool(r[7]), *r[8:13]) for r in self._conn.execute(
             f"SELECT {self._T} FROM tracks WHERE repo = ? ORDER BY name", (repo,)).fetchall()]
 
     def track(self, track_id: int) -> TrackInfo | None:
         row = self._conn.execute(f"SELECT {self._T} FROM tracks WHERE id = ?", (track_id,)).fetchone()
-        return TrackInfo(*row[:7], bool(row[7]), row[8], row[9], row[10], row[11]) if row else None
+        return TrackInfo(*row[:7], bool(row[7]), *row[8:13]) if row else None
 
     def set_present(self, repo: str, names: set[str], *, network: str, created: str | None = None,
                     follows: bool = False, commit: bool = True) -> bool:
@@ -1045,6 +1048,43 @@ class SiteDB:
     def set_track_lag(self, track_id: int, lag: str | None) -> None:
         self._conn.execute("UPDATE tracks SET lag = ? WHERE id = ?", (lag, track_id))
         self._conn.commit()
+
+    def set_recipe(self, track_id: int, recipe: str | None, *, commit: bool = True) -> None:
+        self._conn.execute("UPDATE tracks SET recipe = ? WHERE id = ?", (recipe, track_id))
+        if commit:
+            self._conn.commit()
+
+    def put_combined(self, track_id: int, ident: str, date: str, stamp: str, files: dict[str, str],
+                     sizes: dict[str, int], made: str, bundle: str | None = None) -> int:
+        """A point combined here (`mmw.site.recipe`), with what it was made
+        of; one of that ident already here takes these files and this date.
+        Uncommitted: the recipe that made it goes in the same commit."""
+        c = self._conn
+        have = self.point_by_ident(track_id, ident)
+        if have is None:
+            pid = c.execute("INSERT INTO points (track, ident, date, stamp, bundle) VALUES (?, ?, ?, ?, ?)",
+                            (track_id, ident, date, stamp, bundle)).lastrowid
+        else:
+            pid = have.id
+            c.execute("DELETE FROM point_files WHERE point = ?", (pid,))
+            c.execute("UPDATE points SET date = ?, stamp = ?, bundle = ?, held = 1, complete = NULL, "
+                      "selection = NULL WHERE id = ?", (date, stamp, bundle, pid))
+        self._add_point_files(pid, files, sizes)
+        self._files_changed(pid)                # also when new: a forgotten point's id is used again
+        self.set_meta(f"combined:{track_id}:{ident}", made, commit=False)
+        return pid
+
+    def forget_point(self, point_id: int, *, commit: bool = True) -> None:
+        """A point made here, gone without a trace: no bundle would bring it
+        again, so nothing needs its file list (`stub_point` keeps one)."""
+        c, p = self._conn, self.point(point_id)
+        c.execute("DELETE FROM meta WHERE key = ?", (f"combined:{p.track}:{p.ident}",))
+        c.execute("DELETE FROM meta WHERE key = ?", (self.unmatched_key(p),))
+        c.execute("DELETE FROM point_files WHERE point = ?", (point_id,))
+        c.execute("DELETE FROM points WHERE id = ?", (point_id,))
+        self._forget_changes([point_id])
+        if commit:
+            c.commit()
 
     def set_pin(self, track_id: int, point_id: int | None, *, commit: bool = True) -> None:
         self._conn.execute("UPDATE tracks SET pinned = ? WHERE id = ?", (point_id, track_id))

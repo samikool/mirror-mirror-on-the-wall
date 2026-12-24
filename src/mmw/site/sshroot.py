@@ -41,7 +41,7 @@ def _call(host: str, verb: str, path: str, *args: str, input: bytes | None = Non
 
 # The verbs that change the root: a connection lost before their answer may have changed it.
 CHANGES = {"init", "set-identity", "merge", "merge-abandon", "serve", "forward", "hold", "delete", "label", "clean",
-           "set-track-keep", "set-track-lag", "set-options", "keep-policy", "combine", "tidy", "move-in",
+           "set-track-keep", "set-track-lag", "set-options", "keep-policy", "combine", "keep-combined", "tidy", "move-in",
            "move-out-finish", "set-moving-in", "break-lock", "cert", "remove-original", "check-signatures", "verify",
            "record-export", "forget-export"}
 
@@ -487,10 +487,24 @@ class SshRoot:
     def point_notes(self, repo: str) -> dict[int, str]:
         return {int(k): v for k, v in self._call("point-notes", repo).items()}
 
-    def combine(self, repo: str, track: str, whens: list[str], key: str, progress=None):
+    def combine(self, repo: str, track: str | None = None, whens=(), key: str | None = None, progress=None, **more):
+        """An older mmw there combines once ("combine") and keeps nothing up: said, not used."""
         from mmw.site.combine import CombineResult
-        body = {"repo": repo, "track": track, "whens": list(whens), "key": key}
-        return CombineResult(**self._call("combine", input=json.dumps(body).encode()))
+        body = {"repo": repo, "track": track, "whens": list(whens), "key": key, **more}
+        try:
+            return _made(CombineResult, self._call("keep-combined", input=json.dumps(body).encode()))
+        except ValueError as e:
+            if "unknown verb" in str(e):
+                raise older(self, "keep a repository combined") from None
+            raise
+
+    def recipes(self, repo: str | None = None) -> list[dict]:
+        try:
+            return self._call("recipes", *([repo] if repo else []))
+        except ValueError as e:
+            if "unknown verb" in str(e):    # an older mmw there: it keeps none
+                return []
+            raise
 
     def forget_export(self, target: str, stamp: str) -> None:
         self._call("forget-export", input=json.dumps({"target": target, "stamp": stamp}).encode())

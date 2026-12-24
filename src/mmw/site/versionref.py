@@ -156,6 +156,9 @@ def resolve_point(points, text: str, today: date | None = None):
                 hint = _other_years([VersionInfo(0, "", 0, "", "", p.date, None) for p in points], prefix)
         elif _HEX.fullmatch(text):
             found = [p for p in everything if p.ident.split(":", 1)[-1].lower().startswith(text.lower())]
+    if len({p.date[:8] for p in found}) == 1:        # a day kept combined: what was served of it, not what it is made of
+        combined = [p for p in found if p.ident.startswith("combined:")]
+        found = combined[:1] or found
     if len(found) == 1:
         return found[0]
     if not found:

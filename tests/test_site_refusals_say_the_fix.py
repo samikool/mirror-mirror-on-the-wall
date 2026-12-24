@@ -117,16 +117,23 @@ def test_a_suite_the_site_does_not_serve_says_which_to_pick(two_slices, monkeypa
     assert str(e.value).endswith(" — pick a suite it serves (mmw site history Debian)")
 
 
-def test_a_refused_combination_says_nothing_changed(two_slices, monkeypatch):  # noqa: F811
-    from mmw.site import timeline
-    from mmw.site.combine import combine
-    home, _root, repo, _k = two_slices
+def test_a_combination_that_lacks_a_file_says_how_to_bring_it(two_slices):  # noqa: F811
+    """A file of an older day went from the store since it was last looked at."""
+    from mmw.site.combine import change
+    from mmw.site.db import SiteDB
+    home, root, repo, _k = two_slices
     t, pts = _points(home, repo)
-    monkeypatch.setattr(timeline, "import_points", lambda *a, **k: [SimpleNamespace(
-        point=None, status="conflict", note="a test")])
-    with pytest.raises(ValueError, match="the combined point was refused: a test") as e:
-        combine(home, repo, t.name, [pts[0].date[:8], pts[1].date[:8]], "site")
-    assert str(e.value).endswith(" — nothing was changed; mmw site verify --points shows which slice differs")
+    with SiteDB(home) as db:
+        assert db.known_complete(pts[1].id)
+        lost = next(cs for p, cs in db.point_files(pts[1].id).items() if p.endswith(".deb"))
+        release = next(p for p in db.point_files(pts[0].id) if p.endswith("/Release"))
+    before = (root / release).read_bytes()
+    (root / ".mmw/store" / lost[:2] / lost).unlink()
+    with pytest.raises(ValueError, match=r"\.deb is not in the store — bring it with a full bundle$"):
+        change(home, repo, track=t.name, arches=["amd64", "arm64"], key="site")
+    assert (root / release).read_bytes() == before
+    with SiteDB(home) as db:
+        assert db.track(t.id).recipe is None and len(db.points(t.id)) == 2
 
 
 FREE_IT = " — free that much there, or put the tree on the root's filesystem first (then it is linked, not copied)"

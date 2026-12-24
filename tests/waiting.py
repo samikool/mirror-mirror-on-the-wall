@@ -13,11 +13,23 @@ import time
 
 
 async def until(pilot, cond, timeout: float = 30.0, step: float = 0.02) -> None:
+    """Wait until `cond()` holds, then until the page on top is drawn: a pushed
+    page is `app.screen` before it has any widgets, and on a slow machine a
+    test that asked for one right then found none."""
     deadline = time.monotonic() + timeout
     while not cond():
         if time.monotonic() > deadline:
             raise AssertionError("condition never became true")
         await pilot.pause(step)
+    while _undrawn(pilot.app) and time.monotonic() < deadline:
+        await pilot.pause(step)
+
+
+def _undrawn(app) -> bool:
+    try:
+        return app.is_running and not app.screen.is_mounted
+    except Exception:  # noqa: BLE001 — no screen: the app is starting or ending
+        return False
 
 
 async def shows(pilot, read, *expected: str, absent: tuple[str, ...] = (),

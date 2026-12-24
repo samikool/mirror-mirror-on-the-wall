@@ -3,6 +3,7 @@ import asyncio
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 from typer.testing import CliRunner
@@ -104,7 +105,7 @@ def test_real_entry_point_installs_on_a_terminal(home):
     import pty
     master, slave = pty.openpty()
     try:
-        executable = Path(__file__).resolve().parents[1] / '.venv/bin/mmw'
+        executable = Path(sys.executable).with_name('mmw')
         result = subprocess.run([str(executable), '--version'], stdin=slave, stdout=slave,
                                 stderr=slave, env=os.environ, timeout=20)
         assert result.returncode == 0

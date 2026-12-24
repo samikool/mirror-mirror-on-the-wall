@@ -334,8 +334,10 @@ def test_the_tui_asks_a_root_over_ssh_too(far, tmp_path, what):
             app.screen.action_check_signatures()
             await until(pilot, lambda: app.screen.query("#sig-key"))
             app.screen.query_one("#sig-key", Input).value = str(key)
+            # Read on the disk: over ssh one status starts mmw fourteen times.
+            assert "signature not checked" in _site("status", "--root", far).output
             app.screen.query_one("#btn-sig-go").press()
-            await until(pilot, lambda: "signature not checked" not in _site("status", "--root", at).output)
+            await until(pilot, lambda: "signature not checked" not in _site("status", "--root", far).output)
     asyncio.run(go())
 
 

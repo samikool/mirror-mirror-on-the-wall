@@ -2,6 +2,7 @@
 import json
 import shlex
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -183,7 +184,7 @@ def test_bash_transport_preserves_quoting_and_word_breaks(configured, tmp_path, 
     assert script.exit_code == 0, script.output
     source = tmp_path / 'completion.bash'
     source.write_text(script.stdout)
-    executable = Path(__file__).resolve().parents[1] / '.venv/bin/mmw'
+    executable = Path(sys.executable).with_name('mmw')
     def run(line, words, index):
         harness = '\n'.join([
             'source ' + shlex.quote(str(source)),
@@ -396,7 +397,7 @@ def test_readline_does_not_treat_a_network_as_a_directory(configured, tmp_path, 
     script = tmp_path / 'completion.bash'
     script.write_text(shown.stdout)
     master, slave = pty.openpty()
-    executable_dir = Path(__file__).resolve().parents[1] / '.venv/bin'
+    executable_dir = Path(sys.executable).parent
     process = subprocess.Popen(['bash', '--noprofile', '--norc', '-i'], stdin=slave, stdout=slave,
                                stderr=slave, cwd=tmp_path, env={**os.environ, 'PS1': 'PROMPT> ', 'HISTFILE': os.devnull,
                                'PATH': str(executable_dir) + os.pathsep + os.environ['PATH']})

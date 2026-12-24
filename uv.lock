@@ -595,7 +595,7 @@ wheels = [
 
 [[package]]
 name = "mirror-mirror-on-the-wall"
-version = "1.5.14"
+version = "1.5.15"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },

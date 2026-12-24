@@ -10,7 +10,7 @@ import concurrent.futures
 import functools
 import threading
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from mmw.core.release_snapshots import ReleaseSnapshots
@@ -67,6 +67,7 @@ class DryRunStats:
     sizes_known: bool = True     # every package states its size
     item_label: str = "packages"
     inventory: ItemInventory | None = None
+    warnings: list[str] = field(default_factory=list)
 
 
 class KeySyncCoordinator:
@@ -229,8 +230,13 @@ async def classify_mirror(
     downloads. InterruptedError when stopped."""
     provider = get_provider(mirror.provider)
     loop = asyncio.get_running_loop()
+    warnings: list[str] = []
+
+    def said(text: str) -> None:
+        if text.startswith("⚠"):
+            warnings.append(text.removeprefix("⚠").strip())
     packages = await loop.run_in_executor(executor, functools.partial(
-        fetch_packages_threaded, provider, mirror, stop_event=stop_event))
+        fetch_packages_threaded, provider, mirror, status_callback=said, stop_event=stop_event))
 
     def _classify() -> DryRunStats:
         # The one classification, shared by the sync TUI's dry run and
@@ -258,6 +264,7 @@ async def classify_mirror(
             sizes_known=all(p.size > 0 for p in packages),
             item_label=inventory.label,
             inventory=inventory,
+            warnings=warnings,
         )
 
     return await loop.run_in_executor(executor, _classify)

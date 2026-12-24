@@ -457,11 +457,12 @@ def notes(pool, repos) -> list[str]:
 
 
 def _say(pool, pid: int, _why: str = "") -> str:
+    from mmw.site.tracks import track_suite
     from mmw.site.versionref import day
     point = pool.points_of([pid])[pid]
     track = pool.track_of_point(pid)
     network = _networks(pool, pid)[0][0] if _networks(pool, pid) else "its network"
-    suite = track.suite or track.codename or (track.name.rsplit("/", 1)[-1] if track.name else "files")
+    suite = track_suite(track)
     return f"{track.repo} {suite} {day(point.date)}: kept as {network}'s only — its indexes can't be read"
 
 

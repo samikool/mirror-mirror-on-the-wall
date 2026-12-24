@@ -196,6 +196,7 @@ def verify_points(pool, repos=None):
     from mmw.core.point_check import PointProblem, check_suite
     from mmw.core.points import _reader
     from mmw.core.signatures import problem
+    from mmw.site.tracks import track_suite
     from mmw.site.versionref import day
     with pool._read() as conn:
         ids = [r[0] for r in conn.execute('SELECT id FROM points WHERE held = 1')]
@@ -211,7 +212,7 @@ def verify_points(pool, repos=None):
         if point.id in unsigned:
             found.append(problem(unsigned[point.id]))
         if found:
-            problems.append(PointProblem(track.repo, track.suite or track.name.rsplit('/', 1)[-1],
+            problems.append(PointProblem(track.repo, track_suite(track),
                                          day(point.date), found))
     return problems
 

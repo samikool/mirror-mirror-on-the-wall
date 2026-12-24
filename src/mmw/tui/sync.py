@@ -74,7 +74,8 @@ class MirrorError(Message):
 
 class MirrorDryRunResult(Message):
     def __init__(self, mirror_name: str, total: int, in_pool: int, to_fetch: int, fetch_size: int, has_unknown: bool,
-                 inventory: ItemInventory | None = None):
+                 inventory: ItemInventory | None = None, warnings: tuple[str, ...] = ()):
+        self.warnings = warnings
         self.mirror_name = mirror_name
         self.total = total
         self.in_pool = in_pool
@@ -389,7 +390,8 @@ class MirrorCard(Static, can_focus=True):
             self.finish_line = f"  ⚠ {escape(text)}"
             self.query_one("#pkg", Label).update(self.finish_line)
 
-    def show_dry_run(self, total: int, in_pool: int, to_fetch: int, fetch_size: int, has_unknown: bool):
+    def show_dry_run(self, total: int, in_pool: int, to_fetch: int, fetch_size: int, has_unknown: bool,
+                     warnings: tuple[str, ...] = ()):
         self._done = True
         try:
             self.query_one("#waiting-msg", Label).remove()
@@ -405,7 +407,7 @@ class MirrorCard(Static, can_focus=True):
                 f"  [$secondary]= {in_pool:,}[/] in pool ({pct_pool})"
                 f"  [$mmw-ok]↓ {to_fetch:,}[/] to fetch ({pct_fetch})"
                 f"  [bold]{size_str}[/]"
-                + unknown_note,
+                + unknown_note + "".join(f"\n  [$mmw-warn]⚠ {escape(w)}[/]" for w in warnings),
                 classes="card-stats",
             ))
         except Exception:
@@ -944,7 +946,7 @@ class SyncView(Vertical):
             self._dr_to_fetch = sum(c.downloaded for c in counts)
         if card := self._cards.get(msg.mirror_name):
             card._item_label = msg.inventory.label if msg.inventory else "packages"
-            card.show_dry_run(msg.total, msg.in_pool, msg.to_fetch, msg.fetch_size, msg.has_unknown)
+            card.show_dry_run(msg.total, msg.in_pool, msg.to_fetch, msg.fetch_size, msg.has_unknown, msg.warnings)
         self._check_all_done()
 
     def _check_all_done(self):
@@ -1123,6 +1125,7 @@ class SyncView(Vertical):
                 fetch_size=stats.fetch_size,
                 has_unknown=stats.has_unknown,
                 inventory=stats.inventory,
+                warnings=tuple(stats.warnings),
             ))
             return
 

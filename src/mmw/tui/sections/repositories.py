@@ -637,14 +637,21 @@ class RepositoriesPage(Page):
 
     async def _merge_into(self) -> None:
         from mmw.commands.merge import describe, merge_into, preview
-        from mmw.core.repo_merge import _merged_config
+        from mmw.core.repo_merge import _merged_config, mergeable
         from mmw.tui.pick import PickPage
         from mmw.tui.ui.dialog import ConfirmDialog
         src = self._highlighted_source()
         if src is None:
             self.notify("Highlight the repository to merge first.", severity="warning")
             return
-        others = [s for s in self.app.cfg.sources if s.identity != src.identity]
+        if not mergeable(src):
+            self.notify(f"{src.name}: only APT repositories can be merged — a merge joins one archive "
+                        "mirrored from two URLs.", severity="warning")
+            return
+        others = [s for s in self.app.cfg.sources if s.identity != src.identity and mergeable(s)]
+        if not others:
+            self.notify("There is no other APT repository to merge it into.", severity="warning")
+            return
         options = [f"{s.name} ({s.identity})" for s in others]
         choice = await self.app.push_screen_wait(PickPage(
             "Merge into…", f"{src.name}'s history joins the repository you pick, and {src.name} "

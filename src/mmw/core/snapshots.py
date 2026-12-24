@@ -394,6 +394,7 @@ def default_start(pool: Pool, network: str) -> SnapshotInfo | None:
 def _suite_points(pool: Pool, snap: SnapshotInfo) -> dict[tuple[str, str], tuple[int, str]]:
     """(repository, track) → (point id, date, suite name) of each suite a
     snapshot holds; the network's own files are left out."""
+    from mmw.site.tracks import track_suite
     from mmw.site.versionref import day
     ids = pool.snapshot_point_ids(snap.id)
     tracks: dict[int, object] = {}
@@ -402,7 +403,7 @@ def _suite_points(pool: Pool, snap: SnapshotInfo) -> dict[tuple[str, str], tuple
         t = tracks[p.track] if p.track in tracks else tracks.setdefault(p.track, pool.track_of_point(p.id))
         if t is None or t.repo.startswith("network:"):
             continue
-        suite = t.suite or t.codename or (t.name.rsplit("/", 1)[-1] if t.name else "files")
+        suite = track_suite(t)
         out[(t.repo, t.name)] = (p.id, day(p.date), suite)
     return out
 

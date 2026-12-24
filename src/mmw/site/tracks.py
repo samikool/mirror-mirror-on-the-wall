@@ -102,6 +102,16 @@ def suite_names(name: str, suite: str | None, codename: str | None) -> tuple[str
     return d, None
 
 
+def track_suite(track) -> str:
+    """What to call a track's suite wherever one is named: `suite_names`'
+    first. Takes a track, or one as another root describes it (a dict)."""
+    get = track.get if isinstance(track, dict) else lambda k: getattr(track, k)
+    name, suite, codename = get("name") or "", get("suite"), get("codename")
+    if "/dists/" not in "/" + name:
+        return suite or codename or name.rsplit("/", 1)[-1] or "files"
+    return suite_names(name, suite, codename)[0]
+
+
 def suite_heading(suite: str, alias: str | None) -> str:
     """'bookworm (oldstable)', or the bare name."""
     return f"{suite} ({alias})" if alias else suite

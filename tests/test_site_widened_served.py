@@ -56,7 +56,7 @@ def test_same_network_widening_is_served(widened):
     assert (root / ARM).is_file()
     assert (root / AMD).is_file()
     assert result.updated == [KEY]
-    assert any("stable 2026-11-01 widened" in line for line in result.lines)
+    assert any("bookworm 2026-11-01 widened" in line for line in result.lines)
 
 
 def test_foreign_widening_is_served_through_the_set(widened):
@@ -65,7 +65,7 @@ def test_foreign_widening_is_served_through_the_set(widened):
     assert (root / ARM).is_file()
     assert (root / AMD).is_file()
     assert result.merged().updated == [KEY]
-    assert any("stable 2026-11-01 widened" in line for line in result.lines)
+    assert any("bookworm 2026-11-01 widened" in line for line in result.lines)
 
 
 def test_widening_a_pinned_point_refreshes_it(widened):

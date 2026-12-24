@@ -499,6 +499,7 @@ def select_range(pool, network, settings, current, *, until=None, history=False,
                  since=None, since_by_repo=None, explicit_since=False, sent_points=(), repos=None, warnings=None,
                  full=False):
     """(targets, listed history, points): never silently omit a selected track."""
+    from mmw.site.tracks import track_suite
     from mmw.core.points import resolve_when
     cutoff = resolve_when(until) if until else None
     selected = {r: list(ids) for r, ids in current.items()
@@ -519,11 +520,11 @@ def select_range(pool, network, settings, current, *, until=None, history=False,
                 eligible = [item for item in dated if item[0] <= cutoff]
                 track = pool.track_of_point(next(pid for pid in ids if known[pid].track == tid))
                 if not eligible:
-                    raise ValueError(f"no point for {repo} / {track.suite or track.name or 'files'} "
+                    raise ValueError(f"no point for {repo} / {track_suite(track)} "
                                      f"at or before {until} — choose a later date or exclude this repository")
                 point = max(eligible, key=lambda item: item[:3])[3]
                 if not point.held:
-                    raise ValueError(f"{repo} / {track.suite or track.name}: point at or before {until} "
+                    raise ValueError(f"{repo} / {track_suite(track)}: point at or before {until} "
                                      "is no longer kept (retention dropped its files)")
                 targets.append(point.id)
                 known[point.id] = point
@@ -612,6 +613,7 @@ def available_transfer_dates(net, mirror_dir, *, cfg=None):
 def preview_transfer(net, mirror_dir, *, cfg=None, since=None, until=None, full=False,
                      history=None, repos=None, kept_dirs=None, whole=None):
     """Resolve the same retained point range and checksum baseline as a transfer."""
+    from mmw.site.tracks import track_suite
     from mmw.core import points
     from mmw.core.pool import Pool
     from mmw.core.publisher.bundle import _far_nginx, resolve_since
@@ -668,7 +670,7 @@ def preview_transfer(net, mirror_dir, *, cfg=None, since=None, until=None, full=
             if track.name and track.name != 'network':
                 marked = [signatures.problem(unverified[pid])] if pid in unverified else []
                 for problem in [*marked, *check_suite(mine, track.name, _reader(pool, mine))]:
-                    warnings.append(f'{track.repo}: {track.suite or track.name} {day(known[pid].date)}: {problem}')
+                    warnings.append(f'{track.repo}: {track_suite(track)} {day(known[pid].date)}: {problem}')
         checksums = {cs for f in files.values() for cs in f.values()}
         checksums.update(extras.values())
         info = pool.blob_info(checksums)
@@ -709,7 +711,7 @@ def preview_transfer(net, mirror_dir, *, cfg=None, since=None, until=None, full=
                     from_date = max(eligible, default=since_stamp)
                 from mmw.core.point_diff import brings
                 changed = sent_changes(pool, net.name, tid, point, known, settings, from_date)
-                rows.append(RangeRow(repo, track.suite or track.name.rsplit('/', 1)[-1] or 'files',
+                rows.append(RangeRow(repo, track_suite(track),
                                      from_date, to_date,
                                      sum(known[p].track == tid for p in ids), available,
                                      brings(changed) if changed is not None else ''))

@@ -471,6 +471,18 @@ def _segment_arch(seg: str) -> str | None:
     return best
 
 
+def _suite_lacks(paths, arch: str | None) -> bool:
+    """Is `arch` one this suite doesn't have: its Release names indexes, for
+    other architectures and none for this one? (riscv64 is in trixie, not in
+    bookworm.) An `arch` nobody knows is a typing error, never that."""
+    named = {_segment_arch(seg) for path in paths for seg in path.split("/") if seg.startswith("binary-")} - {None}
+    return arch in KNOWN_ARCHES and bool(named - {"all"}) and arch not in named
+
+
+def _lacks_said(suite: str | None, arch: str | None) -> str:
+    return f"⚠ {suite} has no {arch} — left out of that suite"
+
+
 class StaleReleaseIndex(ValueError):
     """Enumeration could not read an index named by its Release."""
     def __init__(self, message, seen):
@@ -607,6 +619,8 @@ class AptProvider(_AptCommon):
                 entries = _parse_release_files(disk_io.ops.read_text(release))
                 if entries and not any(path.startswith(component + "/") for _, path, _ in entries):
                     return result  # successfully synced metadata-only skeleton
+                if _suite_lacks((path for _, path, _ in entries), unit.arch):
+                    return result  # an architecture this suite doesn't have
             result.error = "Packages index not in pool — has this mirror been synced?"
             return result
         try:
@@ -718,6 +732,10 @@ class AptProvider(_AptCommon):
                         if status_callback:
                             status_callback(f"{component}: empty skeleton (metadata only)")
                         return [], files
+                if _suite_lacks((path for _, path, _ in entries), arch):
+                    if status_callback:
+                        status_callback(_lacks_said(mirror_config.suite, arch))
+                    return [], files
                 raise ValueError(
                     f"{base}: the Release file for suite '{mirror_config.suite}' "
                     f"lists no {suffix} — is component '{component}' or arch "
@@ -747,7 +765,16 @@ class AptProvider(_AptCommon):
         arch = mirror_config.arch
 
         packages_base = f"{base}/dists/{suite}/{component}/binary-{arch}/Packages"
-        packages = _fetch_packages_file(packages_base, base, client)
+        try:
+            packages = _fetch_packages_file(packages_base, base, client)
+        except ValueError:
+            from mmw.core.release_snapshots import fetch_release_files, release_content
+            release = release_content(fetch_release_files(client, f"{base}/dists/{suite}"))
+            if not _suite_lacks((path for _, path, _ in _parse_release_files(release.decode("utf-8", "replace"))), arch):
+                raise
+            if status_callback:
+                status_callback(_lacks_said(suite, arch))
+            return []
 
         if getattr(mirror_config, "include_sources", False):
             sources_base = f"{base}/dists/{suite}/{component}/source/Sources"

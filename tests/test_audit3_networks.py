@@ -33,16 +33,17 @@ def _at(n):
     return f"202611{n:02d}T060000Z"
 
 
-def _repo(key, n, suites):
+def _repo(key, n, suites, until=None):
     """Day `n` of a repository: each suite with one package of that day."""
     r = Repo(key.split("//")[1].replace(":", "_"))      # on disk a port is HOST_PORT
     for s in suites:
-        r.suite(s, f"{n:02d} Nov 2026 00:00:00 UTC", [r.deb(f"pool/{s}_{n}.deb")])
+        r.suite(s, f"{n:02d} Nov 2026 00:00:00 UTC" + (f"\nValid-Until: {until}" if until else ""), [
+            r.deb(f"pool/{s}_{n}.deb")])
     return r
 
 
 def _bundle(tmp_path, network, n, repos, *, label=None, keys=True, created=None, left=(), selection=True, lost=(),
-            fields=None, name=None):
+            fields=None, name=None, until=None):
     """`network`'s bundle of day `n`. `repos`: key → its suites. Its label
     (what keys/ is named by) is `label(key)`, its name U or V."""
     named = {U: "U", V: "V"}
@@ -50,7 +51,7 @@ def _bundle(tmp_path, network, n, repos, *, label=None, keys=True, created=None,
     created = created or _at(n)
     out, blobs, mirrors, files = {}, {}, [], {"nginx/mirror.conf": f"# {network} {sorted(repos)}\n".encode()}
     for key, suites in repos.items():
-        r = _repo(key, n, suites)
+        r = _repo(key, n, suites, until)
         pts = [(PointDraft(d.track, d.ident, d.date, {**d.fields, **(fields or {}).get(key, {})}, d.files), created, None)
                for d in split_tracks(r.rows, [r.base], r.read, created)]
         out[key] = (named.get(key, "Alt"), [r.base], pts)

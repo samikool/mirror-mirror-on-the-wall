@@ -14,7 +14,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from mmw.core import disk_io
@@ -32,8 +32,16 @@ class SigningKey:
     name: str
     fingerprint: str
     created: str          # ISO date
+    expires: datetime | None = None         # from then on nothing it signs is good; None: never
+
+    @property
+    def expired(self) -> bool:
+        return self.expires is not None and self.expires <= datetime.now(timezone.utc)
 
 
+_SOON = timedelta(days=60)
+_RENEW = ("Renew it where it was made (gpg --quick-set-expire {} 2y), then import it again under the same name and "
+          "give clients the renewed key")
 _REFUSED = "clients on Debian 13 and newer refuse what this key signs"
 _WEAK_HASHES = {"1": "MD5", "2": "SHA1", "3": "RIPEMD160", "11": "SHA224"}       # OpenPGP's numbers
 _CURVES = ("ed25519", "ed448", "nistp256", "nistp384", "nistp521")
@@ -116,18 +124,43 @@ class Keyring:
             raise SigningError(f"gpg failed: {lines[-1] if lines else f'exit {run.returncode}'}")
         return run.stdout
 
-    def _secret_keys(self) -> dict[str, str]:
-        """fingerprint → created ISO date, for every secret key held."""
-        out, fpr_next, created = {}, False, ""
-        for line in self._gpg("--with-colons", "--list-secret-keys").decode().splitlines():
+    def _secret_keys(self) -> dict[str, tuple[str, datetime | None]]:
+        """fingerprint → (created ISO date, when what it signs stops being
+        good), for every secret key held. A key ends with its own end date, or
+        with that of the last subkey it signs with."""
+        out: dict[str, tuple[str, datetime | None]] = {}
+        fpr, created, own, signers = "", "", None, []
+
+        def close():
+            if fpr:
+                last = None if not signers or None in signers else max(signers)
+                out[fpr] = (created, min((d for d in (own, last) if d is not None), default=None))
+        for line in self._gpg("--with-colons", "--fixed-list-mode", "--list-secret-keys").decode().splitlines():
             f = line.split(":")
-            if f[0] == "sec":
-                created = datetime.fromtimestamp(int(f[5] or 0), timezone.utc).date().isoformat()
-                fpr_next = True
-            elif f[0] == "fpr" and fpr_next:
-                out[f[9]] = created
-                fpr_next = False
+            if f[0] in ("sec", "ssb"):
+                ends = datetime.fromtimestamp(int(f[6]), timezone.utc) if f[6] else None
+                if f[0] == "sec":
+                    close()
+                    created = datetime.fromtimestamp(int(f[5] or 0), timezone.utc).date().isoformat()
+                    fpr, own, signers = "", ends, []
+                if "s" in f[11] and f[1] != "r":
+                    signers.append(ends)
+            elif f[0] == "fpr" and not fpr:
+                fpr = f[9]
+        close()
         return out
+
+    def _key(self, name: str, fpr: str, held: dict) -> SigningKey:
+        created, ends = held.get(fpr, ("", None))
+        return SigningKey(name, fpr, created, ends)
+
+    def _ended(self, name: str) -> str | None:
+        """What to say of a key past its end date, else None."""
+        key = next((k for k in self.list() if k.name == name), None)
+        if key is None or not key.expired:
+            return None
+        return (f"it expired on {key.expires:%Y-%m-%d}: it can't sign any more, and clients refuse what it signed. "
+                f"{_RENEW.format(key.fingerprint)}, or change to another key")
 
     # ── names ────────────────────────────────────────────────────────────────
 
@@ -158,13 +191,21 @@ class Keyring:
 
     def list(self) -> list[SigningKey]:
         held = self._secret_keys()
-        return [SigningKey(name, fpr, held[fpr])
+        return [self._key(name, fpr, held)
                 for name, fpr in sorted(self._read_names().items()) if fpr in held]
 
     def weaknesses(self) -> "dict[str, list[str]]":
-        """Key name → why newer clients refuse, or soon will, what it signs."""
+        """Key name → why clients refuse, or soon will, what it signs."""
         found = key_weaknesses(self._gpg("--with-colons", "--fixed-list-mode", "--check-sigs").decode(errors="replace"))
-        return {name: found[fpr] for name, fpr in sorted(self._read_names().items()) if found.get(fpr)}
+        ending = {}
+        for k in self.list():
+            if k.expired:
+                ending[k.name] = [self._ended(k.name)]
+            elif k.expires is not None and k.expires - datetime.now(timezone.utc) < _SOON:
+                ending[k.name] = [f"it expires on {k.expires:%Y-%m-%d}: from then on it can't sign, and clients refuse "
+                                  f"what it signed. {_RENEW.format(k.fingerprint)}"]
+        said = {name: ending.get(name, []) + found.get(fpr, []) for name, fpr in sorted(self._read_names().items())}
+        return {name: why for name, why in said.items() if why}
 
     def generate(self, name: str) -> SigningKey:
         self._check_new_name(name)
@@ -178,16 +219,20 @@ class Keyring:
         had = self._read_names().get(name)
         if had is not None and "PRIVATE KEY BLOCK" in text and self.fingerprint_of(text) == had:
             self._gpg("--import", data=text.encode())
-            return SigningKey(name, had, self._secret_keys().get(had, ""))
+            return self._key(name, had, self._secret_keys())
         self._check_new_name(name)
         if "PRIVATE KEY BLOCK" not in text:
-            raise SigningError("that is a public key — a private key is needed to sign")
+            raise SigningError("that is a public key — a private key is needed to sign" if "PUBLIC KEY BLOCK" in text
+                               else "that isn't an armoured private key (no PRIVATE KEY BLOCK in it)")
         before = set(self._secret_keys())
         self._gpg("--import", data=text.encode())
         key = self._register(name, before, imported=True)
         try:
             self.detach_sign(name, b"mmw import check\n")
         except SigningError:
+            if (ended := self._ended(name)) is not None:
+                self.remove(name)
+                raise SigningError(f"not imported: {ended}") from None
             # mmw signs unattended (cron, CI): a key that asks for a
             # passphrase would make every sync fail later, so refuse it now.
             self.remove(name)
@@ -205,7 +250,7 @@ class Keyring:
         names = self._read_names()
         names[name] = new[0]
         self._write_names(names)
-        return SigningKey(name, new[0], held[new[0]])
+        return self._key(name, new[0], held)
 
     def public_armor(self, name: str) -> str:
         return self._gpg("--armor", "--export", self._fingerprint(name)).decode()
@@ -254,9 +299,16 @@ class Keyring:
         self._write_names(names)
 
     def clearsign(self, name: str, data: bytes) -> bytes:
-        return self._gpg("--local-user", self._fingerprint(name), "--digest-algo", "SHA512",
-                         "--clearsign", data=data)
+        return self._sign(name, "--clearsign", data=data)
 
     def detach_sign(self, name: str, data: bytes) -> bytes:
-        return self._gpg("--local-user", self._fingerprint(name), "--digest-algo", "SHA512",
-                         "--armor", "--detach-sign", data=data)
+        return self._sign(name, "--armor", "--detach-sign", data=data)
+
+    def _sign(self, name: str, *args: str, data: bytes) -> bytes:
+        fpr = self._fingerprint(name)
+        try:
+            return self._gpg("--local-user", fpr, "--digest-algo", "SHA512", *args, data=data)
+        except SigningError:
+            if (ended := self._ended(name)) is not None:            # gpg says only "Unusable secret key"
+                raise SigningError(f"signing key {name!r}: {ended}") from None
+            raise

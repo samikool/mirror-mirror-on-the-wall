@@ -8,6 +8,7 @@ from textual.binding import Binding
 from mmw.tui.ui.markup import escape
 from textual.widgets import Input, Label, ListItem, ListView, TextArea
 
+from mmw.commands.signing_key import ending
 from mmw.core import disk_io
 from mmw.core.signing import Keyring, SigningError
 from mmw.core.words import words
@@ -70,7 +71,7 @@ class SigningKeysPage(Page):
         for k in self._key_rows:
             users = self._users(k.name)
             await listing.append(ListItem(Label(
-                f"{escape(k.name)}  [dim]{k.fingerprint}  {k.created}[/]"
+                f"{escape(k.name)}  [dim]{k.fingerprint}  {k.created}{ending(k)}[/]"
                 + (f"  signs {escape(', '.join(users))}" if users else "")
                 + "".join(f"\n  [$mmw-warn]⚠ {escape(why)}[/]" for why in weak.get(k.name, ())))))
         if not self._key_rows:

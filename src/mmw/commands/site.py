@@ -427,6 +427,8 @@ def serve(repo: str, version: str, root: Path | None = None, yes: bool = False,
         print(f"{p.label}: now serving {', '.join(p.current) or 'nothing'}")
         print(f"  would serve {', '.join(p.target)} · relinks {p.relinks} file(s) · nothing to copy · "
               "indexes switch last · pinned until mmw site forward")
+        for line in p.warnings:
+            eprint(f"  ⚠ {line}")
         if not yes:
             if not sys.stdin.isatty():
                 eprint("pass --yes to serve it (no terminal to ask on)")
@@ -440,7 +442,8 @@ def serve(repo: str, version: str, root: Path | None = None, yes: bool = False,
         eprint(f"{p.label}: not switched — held: {r.held}")
         return 1
     for w in getattr(r, "warnings", ()):
-        eprint(w)
+        if w not in p.warnings:
+            eprint(w)
     print(f"{p.label} serves {', '.join(p.target)} ({r.placed} placed, {r.removed} removed)")
     return 0
 
@@ -463,7 +466,7 @@ def serve_bundle(when: str, root: Path | None = None, yes: bool = False, break_l
                 return 1
             if input("Serve these? [y/N] ").strip().lower() not in ("y", "yes"):
                 return 1
-        done = ops.serve_bundle(steps)
+        done = ops.serve_bundle(steps, warn=lambda line: eprint(f"  ⚠ {line}"))
     except (LockHeld, *_ERRORS) as e:
         return _fail(e)
     print(f"served: {len(done)} repositor{'y' if len(done) == 1 else 'ies'} — each held where not its newest; "
@@ -588,6 +591,9 @@ def settings(root: Path | None = None, keep: str | None = None, keep_all: bool =
     from mmw.site import ops
     from mmw.site.home import lag_words, parse_lag
     from mmw.site.lock import LockHeld
+    if keep_all and keep is not None:
+        eprint("--keep and --keep-all are one choice — pass one")
+        return 2
     try:
         if lag is not None:
             parse_lag(lag)                            # said before any root changes
@@ -787,7 +793,7 @@ def history(repo: str, root: Path | None = None) -> int:
     from mmw.core.point_diff import summary_counts
     from mmw.site.dated import sources_line
     from mmw.site.versionref import day_time
-    from mmw.site.ops import dist_of, heading_of
+    from mmw.site.ops import heading_of, suite_of
     try:
         said = r_.point_notes(key) if hasattr(r_, "point_notes") else {}
     except _ERRORS:                                    # notes are extra: the history shows without them
@@ -813,7 +819,7 @@ def history(repo: str, root: Path | None = None) -> int:
             if said.get(p.id):
                 print(f"    {said[p.id]}")
             if row.get("dated"):                     # a suite: the line that pins a client; else the URL
-                print("    " + (sources_line(row["dated"], dist_of(t), row.get("components") or []) if t.name
+                print("    " + (sources_line(row["dated"], suite_of(t), row.get("components") or []) if t.name
                                 else row["dated"] + "/"))
     return 0
 

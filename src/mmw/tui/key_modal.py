@@ -138,7 +138,7 @@ class KeyPage(Page):
     async def _browse(self) -> None:
         picked = await self.app.push_screen_wait(PathPickPage(
             "Where are the keyrings?",
-            "searched recursively for .gpg / .asc / .key / .pub",
+            "searched recursively for .gpg / .pgp / .asc / .key / .pub",
             self.query_one("#key-dir", Input).value.strip(),
         ))
         if picked is None:

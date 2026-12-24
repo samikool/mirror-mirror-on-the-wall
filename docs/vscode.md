@@ -74,7 +74,7 @@ kind × platform (× quality), e.g. `vscode-extensions-linux-x64`,
 Interactive sync shows source resolution and Marketplace retry messages in
 the Sync section before the unit cards appear. Resolution failures stay visible
 and mark a partial sync incomplete. Stop discards a pending
-resolution result; an upstream request already in progress finishes first.
+resolution result, and the request in progress with it.
 
 A sync is recorded as a point only when every part of the source synced,
 extensions and builds alike. Until then sync says so and exits 1, and publish
@@ -134,7 +134,7 @@ Under the network `root`:
 | `vscode.download.prss.microsoft.com/…` | Desktop and server builds |
 | `main.vscode-cdn.net/…` | The Marketplace's extension-control file, and (with the stable desktop build) the files the workbench fetches at startup: alerts, chat registry, profile templates, MCP server list |
 | `vscode-gallery/catalog.json`, `updates.json` | What the gallery answers from — the published point's, so an earlier date answers as it did then |
-| `vscode-gallery/gallery.py`, `compose.yaml` | The gallery service and how to run it |
+| `vscode-gallery/gallery.py` | The gallery service, run by `nginx/compose.yaml` |
 | `vscode-gallery/python-3.13-slim-linux-amd64.tar` | The container image, for a far side with no registry |
 | `vscode-gallery/VSCODE.md` | This network's far-side steps, with its own port |
 | `nginx/mirror.conf` | Server blocks for every hostname, VS Code's seven included |
@@ -276,7 +276,7 @@ mirrored update first.
 
 | Symptom | Likely cause |
 |---------|--------------|
-| Extensions view search is empty or errors | The gallery container is not running (`docker compose ps` in `vscode-gallery/`), or nginx was not reloaded after the first publish |
+| Extensions view search is empty or errors | The gallery container is not running (`docker compose -f /path/to/lab-compose.yaml ps`), or nginx was not reloaded after the first publish |
 | `502 Bad Gateway` on the update check | Check the gallery service health and that nginx and gallery belong to the same Compose stack |
 | Certificate errors in VS Code | The CA is not trusted on the client, or the certificate predates the network's VS Code source — re-sign so it covers the wildcards |
 | A name resolves to Microsoft | DNS lacks a record — usually one of the wildcards |

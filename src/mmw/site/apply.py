@@ -1156,7 +1156,8 @@ def _day_time(stamp: str) -> str:
 
 
 def _suite_of(track) -> str:
-    return track.suite or track.codename or (track.name.rsplit("/", 1)[-1] if track.name else "files")
+    from mmw.site.tracks import track_suite
+    return track_suite(track)
 
 
 def _served_by_repos(db, paths: set[str]) -> set[str]:
@@ -1332,14 +1333,39 @@ def nginx_steps(result: "SetApplyResult") -> list[tuple[str, str, list[str]]]:
         path = result.paths.get(name)
         if path is None:
             continue
-        nginx = Path(path) / "nginx"
         if name in result.made:
-            images = sorted(p.name for p in disk_io.ops.glob(nginx, "*.tar"))
-            cmds = [f"docker load -i {nginx}/{images[0]}"] if images else []
-            out.append((name, "start", cmds + [f"cd {nginx} && docker compose up -d"]))
+            out.append((name, "start", start_nginx(Path(path))))
         elif r.network_changed:
-            out.append((name, "recreate", [f"cd {nginx} && docker compose up -d --force-recreate"]))
+            out.append((name, "recreate", [f"docker compose -f {_compose_copy(Path(path))} up -d --force-recreate",
+                                           "(or whatever file you started it with)"]))
     return out
+
+
+def _compose_copy(root: Path) -> str:
+    """Where the commands mmw prints keep the Compose file: outside the served
+    folder, whose own copy every apply writes again."""
+    import re
+    return f"~/mmw-{re.sub(r'[^A-Za-z0-9_-]+', '-', root.name).strip('-') or 'mirror'}.yaml"
+
+
+def start_nginx(root: Path) -> list[str]:
+    """The commands that start nginx for a root the first time. Its
+    compose.yaml names a placeholder for the served folder (nginx/README.md):
+    the copy made here has this root's path."""
+    import re
+    from shlex import quote
+    compose, copy = root / "nginx" / "compose.yaml", _compose_copy(root)
+    cmds = [f"docker load -i {quote(str(tar))}"
+            for folder in ("nginx", "vscode-gallery") for tar in sorted(disk_io.ops.glob(root / folder, "*.tar"))]
+    try:
+        text = disk_io.ops.read_text(compose)
+    except OSError:                     # over ssh, or not laid out: what it says is known all the same
+        text = ""
+    found = re.search(r"/path/to/[^/:\"]+(?=:/srv/mmw)", text)
+    plain = re.sub(r"[][\\.*^$#]", r"\\\g<0>", found[0]) if found else "/path/to/[^/:]*"
+    path = re.sub(r"[\\&#]", r"\\\g<0>", str(root))
+    fill = quote(f"s#{plain}#{path}#")
+    return [*cmds, f"sed {fill} {quote(str(compose))} > {copy}", f"docker compose -f {copy} up -d"]
 
 
 class _Member:

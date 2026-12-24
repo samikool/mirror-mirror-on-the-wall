@@ -979,7 +979,7 @@ def cmd_certs(
         help="The CA's private key (PEM). Prompted for its passphrase if encrypted, "
              "or set MMW_CA_PASSPHRASE.",
     ),
-    days: int = typer.Option(730, "--days", min=1, help="Validity of the signed certificate."),
+    days: int = typer.Option(730, "--days", min=1, max=36500, help="Validity of the signed certificate."),
 ):
     """Generate (or refresh) TLS key/CSR material for `certs = true` networks,
     and sign it with your CA.
@@ -1642,7 +1642,7 @@ def cmd_site_ca_show():
 
 @site_app.command("certs")
 def cmd_site_certs(root: Path = _ROOT,
-                   days: int = typer.Option(730, "--days", help="Validity of each certificate"),
+                   days: int = typer.Option(730, "--days", min=1, max=36500, help="Validity of each certificate"),
                    force: bool = typer.Option(False, "--force", help="Re-sign even a certificate that is fine"),
                    out: Path = typer.Option(None, "--out", help="Also collect each root's NETWORK-ROOT.crt and "
                                                                 ".key, and ca.crt, here — for Nginx Proxy Manager")):

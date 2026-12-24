@@ -17,7 +17,7 @@ from mmw.core.snapshots import repo_digests
 from mmw.core.apt_index import release_body
 from mmw.site.db import CLASHES
 from mmw.site.tracks import (
-    _fields, placeholder_blob, release_date, release_ident, split_tracks, untied_sources,
+    _fields, placeholder_blob, release_date, release_ident, split_tracks, track_suite, untied_sources,
 )
 
 
@@ -61,7 +61,8 @@ def is_complete(db, store, point_id: int, arrived: set[str] = frozenset(), *, ca
 
 
 def _suite(fields: dict[str, str], track: str) -> str | None:
-    return fields.get("Suite") or fields.get("Codename") or (track.rsplit("/", 1)[-1] if track else None)
+    named = {"name": track, "suite": fields.get("Suite"), "codename": fields.get("Codename")}
+    return track_suite(named) if any(named.values()) else None
 
 
 def import_rows(db, store, repo: str, label: str, bases: list[str], rows: dict[str, str],
@@ -173,16 +174,6 @@ def point_phrase(label: str, suite: str, date: str) -> str:
     """How a line names a point: "Debian bookworm 2026-11-01"."""
     from mmw.site.versionref import day
     return f"{label} {suite} {day(date)}"
-
-
-def track_suite(track) -> str:
-    """What a track is called when a point of it is said — a track, or a
-    track as another root describes it ({name, suite, codename})."""
-    if isinstance(track, dict):
-        suite, codename, name = track.get("suite"), track.get("codename"), track["name"]
-    else:
-        suite, codename, name = track.suite, track.codename, track.name
-    return suite or codename or name.rsplit("/", 1)[-1]
 
 
 def _point_said(db, repo: str, track, date: str) -> str:
@@ -448,7 +439,7 @@ def choose(db, store, repo: str, *, lag: str | None = None,
                 pick = next((p for p in complete if p.id == here), None) or complete[-1]
         if pick is not None:
             if t.pinned is not None:
-                warnings.append(f"{_suite({'Suite': t.suite or ''}, t.name) or 'files'}: the pinned point is not "
+                warnings.append(f"{track_suite(t)}: the pinned point is not "
                                 f"complete here — serving {pick.date[:8]} instead")
             chosen[t.id] = pick.id
     return chosen, warnings

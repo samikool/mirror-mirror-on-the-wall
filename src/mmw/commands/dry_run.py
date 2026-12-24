@@ -85,6 +85,9 @@ async def _check_all_inner(cfg: config.Config, executor, stop, selection=None) -
                 continue
             typer.echo(f"  {stats.total:,} {stats.item_label}  ({time.monotonic() - t0:.1f}s)")
 
+            for warning in stats.warnings:
+                typer.echo(f"  ⚠  {warning}")
+
             grand_pkgs       += stats.total
             grand_size       += stats.total_size
             grand_fetch_n    += stats.to_fetch

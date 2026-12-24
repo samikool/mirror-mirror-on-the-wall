@@ -18,8 +18,8 @@ from mmw.tui.site.home import SiteHomePage
 
 KEY = "https://ex.org/debian"
 WARNING = (
-    "stable now serves amd64 — 2026-11-03 also had arm64: "
-    "mmw site combine 'Debian' 2026-11-05 2026-11-03 --track stable --key KEY serves both "
+    "bookworm now serves amd64 — 2026-11-03 also had arm64: "
+    "mmw site combine 'Debian' 2026-11-05 2026-11-03 --track bookworm --key KEY serves both "
     "(re-signed with this site's key)"
 )
 

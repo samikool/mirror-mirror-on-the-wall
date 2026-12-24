@@ -397,7 +397,7 @@ def test_save_replaces_the_file_whole_and_keeps_a_symlink(tmp_path, monkeypatch)
 
     def boom(*a, **k):
         raise OSError(28, "No space left on device")
-    monkeypatch.setattr(config.tomli_w, "dump", boom)
+    monkeypatch.setattr(config.disk_io.ops, "replace", boom)
     with pytest.raises(OSError):
         config.save(cfg, real.parent)
     assert config.load(real.parent).settings.max_connections == 3     # untouched

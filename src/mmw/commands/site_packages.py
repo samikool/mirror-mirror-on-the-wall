@@ -97,6 +97,7 @@ def make_pypi_mirror(at: Path, paths, *, anyway: bool = False) -> list[str]:
     from mmw.site import recents
     from mmw.site.apply import MaybeUnmounted
     from mmw.site.home import could_become_root
+    from mmw.site.apply import start_nginx
     from mmw.site.pypi_layer import add_pypi_packages, collect_dists
     from mmw.site.space import full_at
     at = Path(at).expanduser().resolve()
@@ -116,8 +117,8 @@ def make_pypi_mirror(at: Path, paths, *, anyway: bool = False) -> list[str]:
     return [*lines,
             "clients see only these packages: one they depend on that isn't here is not found",
             "pip and uv want HTTPS: mmw site ca make --out DIR (or ca load), then mmw site certs",
-            f"then start nginx: cd {at}/nginx && docker compose up -d — it needs the nginx:latest image on that "
-            "machine; with no network there, docker save it elsewhere and docker load it"]
+            "then start nginx — it needs the nginx:latest image on that machine; with no network there, "
+            "docker save it elsewhere and docker load it:", *(f"  {cmd}" for cmd in start_nginx(at))]
 
 
 def _new_pypi_at(root: Path | None) -> Path | None:

@@ -618,7 +618,7 @@ class SiteHomePage(SiteSection):
             created, _, network = p.bundle.partition(" ")
             lines.append(f"[dim]from[/]   {_esc(network)}'s bundle of {day_time(created)}")
         if row.get("dated"):                     # a suite: the line that pins a client; else the URL
-            pin = (sources_line(row["dated"], ops.dist_of(track), row.get("components") or []) if track.name
+            pin = (sources_line(row["dated"], ops.suite_of(track), row.get("components") or []) if track.name
                    else row["dated"] + "/")
             lines.append("[dim]pin[/]    " + _esc(pin))
         out.update("\n".join(lines))
@@ -674,7 +674,8 @@ class SiteHomePage(SiteSection):
         suite, when = ops.suite_of(track), _date(point.date)
         details = _esc(f"now serving {', '.join(p.current) or 'nothing'}\n"
                        f"relinks {p.relinks:,} file(s) · nothing to copy · indexes switch last\n"
-                       f"{p.label} {suite} stays pinned at {when} until you forward it")
+                       f"{p.label} {suite} stays pinned at {when} until you forward it"
+                       + "".join(f"\n⚠ {line}" for line in p.warnings))
         current = {}
         for t, rows in _rows_of(self._history):
             for q, _total, _frees, mark in rows:
@@ -807,7 +808,7 @@ class SiteHomePage(SiteSection):
                           cancel_variant="default",
                           details=_esc(f"now serving {', '.join(p.current) or 'nothing'}\nwould serve "
                                        f"{', '.join(p.target)}\nrelinks {p.relinks:,} file(s) · nothing to copy · "
-                                       "pinned until you forward it")),
+                                       "pinned until you forward it" + "".join(f"\n⚠ {line}" for line in p.warnings))),
             lambda ok: ok and self._run_action(f"Serving {p.label} as of {when}", [(repo, p.label)],
                                                lambda progress: root.serve(repo, when, None, progress=progress), said,
                                                wrong=lambda r: bool(getattr(r, "held", None))))
@@ -1487,6 +1488,7 @@ class SwitchRun(RunView):
         super().__init__(total, [(s.key, s.label) for s in steps])
         self.TITLE = title
         self._steps = steps
+        self._warned: list[str] = []
         self.subtitle = and_list([s.label for s in steps])
 
     def updated_note(self) -> str:
@@ -1497,7 +1499,7 @@ class SwitchRun(RunView):
             self.query_one("#btn-run-stop", Button).disabled = True
 
     def job(self, progress, stop):
-        return ops.serve_bundle(self._steps, progress=progress, stop_event=stop)
+        return ops.serve_bundle(self._steps, progress=progress, stop_event=stop, warn=self._warned.append)
 
     def _done(self, served) -> None:
         steps = {s.label: s for s in self._steps}
@@ -1507,6 +1509,7 @@ class SwitchRun(RunView):
             what = ("each suite's newest" if s.forward else
                     ", ".join(f"{suite} {_date(date)}" for suite, (date, _i) in sorted(s.target.items())))
             lines.append(f"[b $success]✓ {_esc(label)} serves {_esc(what)}[/]")
+        lines += [f"[$mmw-warn]⚠ {_esc(line)}[/]" for line in self._warned]
         pinned = [label for label in served if not steps[label].forward]
         if pinned:
             lines.append(f"{_esc(and_list(pinned))}: pinned there — Forward (f) moves "

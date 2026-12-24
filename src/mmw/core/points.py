@@ -71,9 +71,10 @@ def split_rows(pool: Pool, rows: dict[str, str], settings: str, network: str, st
 
 def _say(repo: str, draft, cfg: Config) -> str:
     from mmw.core.repos import repository_label
+    from mmw.site.tracks import track_suite
     from mmw.site.versionref import day
     label = repo.split(":", 1)[1] + " (network)" if repo.startswith("network:") else repository_label(repo, cfg)
-    suite = draft.fields.get("Suite") or (draft.track.rsplit("/", 1)[-1] if draft.track else "files")
+    suite = track_suite({"name": draft.track, "suite": draft.fields.get("Suite"), "codename": draft.fields.get("Codename")})
     return f"{label} {suite} {day(draft.date)}"
 
 
@@ -134,6 +135,7 @@ def _check_signatures(pool, cfg, repo, units, recorded, mirror_dir, say) -> None
     from mmw.core import signatures
     from mmw.core.config import normalize_url
     from mmw.core.repos import repository_label
+    from mmw.site.tracks import track_suite
     from mmw.site.versionref import day
     if not units or units[0].provider not in ("apt", "apt-flat"):
         return
@@ -157,7 +159,7 @@ def _check_signatures(pool, cfg, repo, units, recorded, mirror_dir, say) -> None
             pool.set_point_signature(pid, verdict if bad else None)
         elif pid in new or marked.get(pid, "").startswith("not checked"):   # never over an earlier answer
             pool.set_point_signature(pid, verdict if signatures.is_missed(verdict) else None)
-        what = f"{repository_label(repo, cfg)} {track.suite or track.name.rsplit('/', 1)[-1]} {day(point.date)}"
+        what = f"{repository_label(repo, cfg)} {track_suite(track)} {day(point.date)}"
         if bad and pid not in again:
             say(f"  ⚠ {what}: signature doesn't verify — {verdict.removeprefix('bad: ')}. Mirrored and marked; "
                 "check it before you publish or bundle it. If upstream changed its key, set the new one "
@@ -183,6 +185,7 @@ def signature_notes(pool, cfg, point_ids) -> list[SignatureNote]:
     one note per point marked (`Pool.point_signatures`), in `point_ids`' order."""
     from mmw.core.repos import repository_label
     from mmw.core.signatures import problem
+    from mmw.site.tracks import track_suite
     from mmw.site.versionref import day
     marked, out = pool.point_signatures(), []
     ids = [pid for pid in dict.fromkeys(point_ids) if pid in marked]
@@ -191,7 +194,7 @@ def signature_notes(pool, cfg, point_ids) -> list[SignatureNote]:
         point, track = points.get(pid), pool.track_of_point(pid)
         if point is None or track is None:
             continue
-        suite = track.suite or track.name.rsplit("/", 1)[-1]
+        suite = track_suite(track)
         out.append(SignatureNote(track.repo, track.name,
                                  f"{repository_label(track.repo, cfg)} {suite} {day(point.date)}: "
                                  f"{problem(marked[pid])}"))

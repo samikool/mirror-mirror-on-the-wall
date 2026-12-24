@@ -228,10 +228,24 @@ def detect_install() -> InstallKind:
     return InstallKind("system", [sys.executable, "-m", "pip", "install", "-U", DIST], "installed with pip")
 
 
+def _installed_version() -> str | None:
+    """The version on disk now, which an upgrade changes under this process;
+    None where it can't be read (a venv made anew for another Python)."""
+    import importlib
+    from importlib.metadata import PackageNotFoundError
+    importlib.invalidate_caches()
+    try:
+        return current_version()
+    except PackageNotFoundError:
+        return None
+
+
 def run_update(kind: InstallKind, progress=print) -> tuple[bool, str]:
-    """Run the upgrade, its output lines to `progress`; (ok, last error line)."""
+    """Run the upgrade, its output lines to `progress`; (ok, why not). An
+    installer that found nothing to do ends well too: that is no update."""
     if kind.argv is None:
         return False, kind.note
+    before = _installed_version()
     try:
         proc = subprocess.Popen(kind.argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     except OSError as e:
@@ -242,6 +256,12 @@ def run_update(kind: InstallKind, progress=print) -> tuple[bool, str]:
             progress(line)
     last = next((x for x in reversed(err.splitlines()) if x.strip()), "") or \
         next((x for x in reversed(out.splitlines()) if x.strip()), "")
+    if proc.returncode == 0 and before is not None and _installed_version() == before:
+        hint = next((x.strip().removeprefix("hint:").strip() for x in (err + out).splitlines()
+                     if x.strip().startswith("hint:")), "")
+        return False, (f"{Path(kind.argv[0]).name} found nothing to upgrade" +
+                       (f" ({hint})" if hint else " — a new release can take a while to reach a package index; "
+                                                  "try again later"))
     return proc.returncode == 0, ("" if proc.returncode == 0 else last.strip())
 
 

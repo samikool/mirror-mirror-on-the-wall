@@ -77,8 +77,9 @@ format, to check the copy later:
 
 ```bash
 echo "<digest>  lab.tar" > /media/drive/lab.tar.sha256
-``` The
-bundle counts as sent only once the last byte is written: if the pipe
+```
+
+The bundle counts as sent only once the last byte is written: if the pipe
 breaks, nothing is recorded and the same command starts it again.
 Streaming runs at the disk's speed, about the same as `tar cf -` over the
 same files.
@@ -155,7 +156,7 @@ usual, then review the Sources step. **Review sources and networks…** opens
 an editable TOML preview with validation. Nothing is written until the
 wizard's final **Write config** step. Setup can finish with no sources,
 including when only network settings could be recovered; add the missing
-sources afterwards from Repositories or with `mmw add`.
+ones afterwards in Sources or with `mmw add`.
 
 ### A past state from Debian's or Ubuntu's archive
 
@@ -248,10 +249,9 @@ mmw keep default --repo Debian                # inherit Settings again
 mmw prune --costs                            # repository and network costs
 ```
 
-Existing history is kept as legacy slices during upgrade. VS Code and PyPI
-still use their existing network-owned history because their provider-wide
-publish layouts generate files across units; repository-owned recording for
-those layouts is deferred. The far side and bundle format are unchanged.
+VS Code and PyPI keep their history by repository in the same way. History an
+older mmw kept per network stays that network's own
+([upgrading](upgrading.md#the-connected-side)).
 
 ### Choose a transfer range
 
@@ -376,7 +376,7 @@ be combined with `--full`.
 network files. With `--history`, retained points first seen after the cutoff
 travel even if previously marked sent. After success, the baseline and
 carried files count as sent, so the next plain bundle is a delta again.
-`--since` cannot be combined with `--from` or `--full`.
+`--since` cannot be combined with `--full`.
 
 This also works after rebuilding a lost connected-side pool: keep the last
 arrived bundle somewhere on the connected side, sync again, and use its date
@@ -437,7 +437,8 @@ Every nginx-enabled network includes `nginx:latest` for Linux amd64, a Compose
 file, the generated `mirror.conf`, and a guide in `nginx/README.md`. The config
 always uses `/srv/mmw` inside the container, regardless of the host folder.
 
-After applying the bundle, run from its `nginx/` directory:
+The first `mmw site apply` ends with the commands that start nginx, with your
+folder filled in. By hand, from its `nginx/` directory:
 
 ```bash
 docker load -i nginx-latest-linux-amd64.tar
@@ -459,7 +460,7 @@ Change the left side to use other host ports, for example `8080:80` and
 `8443:443`. Clients must use the selected ports. VS Code networks include
 the gallery in this same stack; nginx reaches it at `gallery:8080` without
 publishing the gallery port. Load the gallery image too, as shown in the
-generated guide. Do not also start its separate Compose file. Point client
+generated guide. Point client
 DNS at this host and trust the network CA for HTTPS.
 
 After applying another bundle, load any changed image and recreate the

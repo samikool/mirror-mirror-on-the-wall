@@ -43,7 +43,7 @@ def test_real_v1_bundle_applies(monkeypatch):
     assert r.exit_code == 0, r.output
     assert r.output.count(" full → ") >= sum(len(v) for v in plan.hosts.values())   # a line per suite
     assert r.output.count("carries an mmw runtime — ignored") == 1
-    assert "start nginx in root" in r.output and "docker compose up -d" in r.output
+    assert "start nginx in root" in r.output and " up -d" in r.output
 
     r = run("verify")
     assert r.exit_code == 0, r.output

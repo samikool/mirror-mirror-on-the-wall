@@ -66,6 +66,11 @@ def export(cfg_dir: Path, name: str, private: bool, keyring=None) -> int:
     return _run(cfg_dir, act, keyring)
 
 
+def ending(key) -> str:
+    """'  expires 2027-01-01', after a key with an end date (the TUI's list too)."""
+    return f"  {'expired' if key.expired else 'expires'} {key.expires:%Y-%m-%d}" if key.expires else ""
+
+
 def list_(cfg_dir: Path, keyring=None) -> int:
     def act(cfg, kr):
         keys = kr.list()
@@ -74,7 +79,7 @@ def list_(cfg_dir: Path, keyring=None) -> int:
         weak = kr.weaknesses() if keys else {}
         for k in keys:
             users = [s.name for s in cfg.sources if getattr(s, "key", None) == k.name] if cfg else []
-            typer.echo(f"{k.name}  {k.fingerprint}  {k.created}"
+            typer.echo(f"{k.name}  {k.fingerprint}  {k.created}" + ending(k)
                        + (f"  signs {', '.join(users)}" if users else ""))
             for why in weak.get(k.name, ()):
                 typer.echo(f"  ⚠ {why}")

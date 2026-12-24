@@ -271,12 +271,16 @@ def set_site_signing(home: Path, db, repo: str, *, signing=None, key=None, conte
     signing = signing or (layer.signing if layer else "upstream")
     key = key if signing == "resign" and key else (layer.key if layer and signing == "resign" else None)
     contents = layer.contents if contents is None and layer else bool(contents)
-    dvu = layer.drop_valid_until if drop_valid_until is None and layer else bool(drop_valid_until)
+    dvu = bool(layer and signing == "resign" and layer.drop_valid_until) if drop_valid_until is None \
+        else bool(drop_valid_until)
     if signing == "resign" and not key:
         raise core.PackagesError("re-signing needs a key — --resign KEY", usage=True)
     if dvu and signing != "resign":
-        raise core.PackagesError("dropping Valid-Until needs re-signing (anything else serves it unsigned)",
+        raise core.PackagesError("dropping Valid-Until needs re-signing — choose a key to re-sign with, or keep Valid-Until",
                                  usage=True)
+    if signing == "upstream" and repo != "pypi" and any(disk_io.ops.rglob(site_layer_dir(Path(home), repo), "*.deb")):
+        raise core.PackagesError("local packages are in it, so its upstream signature cannot stay — remove them first, "
+                                 "or choose resign or unsigned")
     if signing == "resign":
         core._check_key(Path(home), key)
     db.set_layer(repo, signing=signing, key=key, contents=contents, drop_valid_until=dvu)

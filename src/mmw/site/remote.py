@@ -345,7 +345,7 @@ def _keys_left_behind(root, names: list[str]) -> list[str]:
         keyring.stop_agent()
     host = socket.gethostname()
     return [f"  signing key {n!r} came with this bundle; a private key is never sent over ssh — to sign with it "
-            f"there, on {host}: mmw site signing-key import {n} FILE" for n in names if n not in here]
+            f"there, on {host}: mmw site signing-key import {n} --file FILE" for n in names if n not in here]
 
 
 def _export(root, args, stdin, stdout) -> int:

@@ -21,11 +21,13 @@ DATE = "Thu, 21 Apr 2022 17:16:08 UTC"
 
 
 class UpstreamRepo:
-    def __init__(self, tmp_path: Path, debs: dict, arches=("amd64",), *, valid_until: str | None = None):
+    def __init__(self, tmp_path: Path, debs: dict, arches=("amd64",), *, valid_until: str | None = None,
+                 suite_arches: dict | None = None):
         self.root = tmp_path / "upstream-www"
         self.keyring = Keyring(tmp_path / "upstream-keys")
         self.keyring.generate("ubuntu")
         self.arches, self.valid_until = tuple(arches), valid_until
+        self.suite_arches = suite_arches or {}           # for a suite that has others than `arches`
         handler = functools.partial(_Quiet, directory=str(self.root))
         self.root.mkdir(parents=True, exist_ok=True)
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -55,7 +57,7 @@ class UpstreamRepo:
                     data = p.read_bytes()
                     entries.append(Entry(read_control(p), f"pool/{comp}/{p.name}", len(data),
                                          hashlib.sha256(data).hexdigest(), hashlib.md5(data).hexdigest()))
-                for arch in self.arches:
+                for arch in self.suite_arches.get(suite, self.arches):
                     mine = [e for e in entries if e.control["Architecture"] in (arch, "all")]
                     for name, body in compressed("Packages", packages_text(mine)).items():
                         files[f"{comp}/binary-{arch}/{name}"] = body
@@ -71,7 +73,7 @@ class UpstreamRepo:
                       "Date": date}
             if self.valid_until:
                 fields["Valid-Until"] = self.valid_until
-            fields.update({"Architectures": " ".join(self.arches), "Components": " ".join(comps),
+            fields.update({"Architectures": " ".join(self.suite_arches.get(suite, self.arches)), "Components": " ".join(comps),
                            "Acquire-By-Hash": "yes"})
             release = release_text(fields, files)
             (dists / "Release").write_bytes(release)

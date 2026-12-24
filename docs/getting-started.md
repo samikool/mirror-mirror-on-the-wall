@@ -15,8 +15,9 @@ filling a disk.
 ## 0. Install and choose a working directory
 
 ```bash
-uv tool install git+https://github.com/samikool/mirror-mirror-on-the-wall.git
-mkdir -p /srv/mirrors && cd /srv/mirrors
+uv tool install mirror-mirror-on-the-wall               # or: pipx install mirror-mirror-on-the-wall
+sudo install -d -o "$USER" /srv/mirrors /srv/lab        # the mirror, and what is served from it
+cd /srv/mirrors
 ```
 
 `mmw` reads **`mmw.toml` from the current working directory**. There is no
@@ -26,14 +27,26 @@ should every cron entry.
 
 ---
 
-## 1. Add your first repository
+## 1. Add your first repositories
+
+Mirror what your clients ask for. A client's sources stay as they are, so
+`apt update` succeeds only when the mirror has **every** suite and component
+they name. A stock Ubuntu 24.04 names two repositories:
+
+| Repository | Suites | Components |
+|---|---|---|
+| `http://archive.ubuntu.com/ubuntu` | `noble`, `noble-updates`, `noble-backports` | `main`, `universe`, `restricted`, `multiverse` |
+| `http://security.ubuntu.com/ubuntu` | `noble-security` | the same |
+
+That is over a terabyte for one architecture. To mirror less, `main` alone say,
+shorten the clients' own sources to match ([step 7](#7-point-a-client-at-it)).
 
 Two doors. Both produce the same `mmw.toml`.
 
 ### The wizard
 
 ```bash
-uv run mmw init
+mmw init
 ```
 
 It asks for a mirror directory and a connection limit, then asks what you are
@@ -49,8 +62,9 @@ apt repository with a `dists/` hierarchy, and lists what it actually publishes.
   repository serves them and the config is a filter you narrow rather than one
   you widen.
 
-Pick `noble`, `noble-updates`, `noble-security`; components `main` and
-`universe`; architecture `amd64`. Confirm.
+Pick `noble`, `noble-updates` and `noble-backports`, leave the components
+ticked, and pick architecture `amd64`. Then add the second repository,
+`http://security.ubuntu.com/ubuntu`, with `noble-security`. Confirm.
 
 If the URL you paste is not itself a repository — `http://archive.ubuntu.com/`
 — mmw offers its subdirectories instead and you descend one level at a time. It
@@ -58,15 +72,17 @@ never crawls.
 
 ### Or import an apt config you already have
 
-If you have the machine's own apt configuration, no discovery is needed at all
-— a `sources.list` or deb822 `.sources` file already states the URL, suites,
-components and architecture:
+If you have the client's own apt configuration, no discovery is needed at all
+— a `sources.list` or deb822 `.sources` file already states the URL, suites
+and components, for both repositories. Without the wizard, make the
+`mmw.toml` first:
 
 ```bash
-uv run mmw add -f /etc/apt/sources.list.d/ubuntu.sources
-uv run mmw add -f /etc/apt/sources.list.d --keys-dir ~/keyrings   # a whole directory
-cat ubuntu.sources | uv run mmw add                              # or stdin
-uv run mmw add -f ubuntu.sources --dry-run                       # print the TOML, write nothing
+mmw init --quiet                                          # an mmw.toml without repositories
+mmw add -f /etc/apt/sources.list.d/ubuntu.sources
+mmw add -f /etc/apt/sources.list.d --keys-dir ~/keyrings   # a whole directory
+cat ubuntu.sources | mmw add                              # or stdin
+mmw add -f ubuntu.sources --dry-run                       # print the TOML, write nothing
 ```
 
 Pass a **directory** rather than `cat`-ing files together: mmw joins them with
@@ -77,7 +93,7 @@ measured parsing ten repositories as one.
 `--keys-dir` solves the problem the config itself cannot: a deb822 stanza's
 `Signed-By:` often names a *path* to a keyring on the machine the config came
 from. mmw remembers the basename and matches it against the directory you
-point at, recursively, accepting `.gpg`, `.asc`, `.key` and `.pub`. Copy the
+point at, recursively, accepting `.gpg`, `.pgp`, `.asc`, `.key` and `.pub`. Copy the
 keyrings off that machine alongside its `.sources` files and both halves
 arrive.
 
@@ -85,23 +101,31 @@ Re-running `mmw add` on the same file is a no-op (`0 added, 0 updated`) —
 sources are keyed on the repository URI, so importing twice merges rather than
 duplicating.
 
+Such a file seldom names an architecture, and none means every one the
+repository has. Say which you want:
+
+```bash
+mmw source edit ubuntu-archive --arch amd64
+mmw source edit ubuntu-security --arch amd64
+```
+
 ### Check what you got
 
 ```bash
-uv run mmw manage --quiet
+mmw manage --quiet
 ```
 
 ```
 Mirror dir : /srv/mirrors/mirror
 Connections: 16
-Mirrors    : 6
+Mirrors    : 16
 
   ubuntu-archive-noble-main-amd64  (apt)
   ubuntu-archive-noble-universe-amd64  (apt)
   ...
 ```
 
-Six sync units from one source: three suites × two components × one
+Sixteen sync units from two sources: four suites × four components × one
 architecture. That multiplication is the thing to watch.
 
 Sync checks each Release signature with the source's key. If none is set, it
@@ -122,10 +146,10 @@ To change a repository, use Edit in the TUI's **Sources**, or name what changes 
 the rest stays as it is, and a list replaces the list that was there:
 
 ```bash
-uv run mmw source list                                             # what is configured
-uv run mmw source edit ubuntu-archive --suite noble --arch amd64   # narrow it
-uv run mmw source check ubuntu-archive                             # what upstream has
-uv run mmw source remove ubuntu-archive
+mmw source list                                             # what is configured
+mmw source edit ubuntu-archive --suite noble --arch amd64   # narrow it
+mmw source check ubuntu-archive                             # what upstream has
+mmw source remove ubuntu-archive
 ```
 
 `mmw settings` shows and changes the rest of `mmw.toml`, such as `--max-connections`.
@@ -136,7 +160,7 @@ Full key reference: [configuration.md](configuration.md).
 ## 2. Look before you download
 
 ```bash
-uv run mmw dry-run
+mmw dry-run
 ```
 
 This fetches and parses every index — no packages — and reports what it would
@@ -147,7 +171,8 @@ download. It also prints what any blank dimension expanded to:
   ubuntu-archive: all arches → amd64, i386
 ```
 
-If that line surprises you, fix the config now. A repository that cannot be
+If that line surprises you, fix the config now. An architecture that one suite
+doesn't have is left out of that suite and named (⚠). A repository that cannot be
 listed prints a `⚠` and makes `dry-run` exit 1 — a sync that silently did
 nothing is worse than one that fails. In the TUI: Sources → More… → **Dry run of a
 sync**, of the ticked repositories or all.
@@ -157,8 +182,8 @@ sync**, of the ticked repositories or all.
 ## 3. Sync
 
 ```bash
-uv run mmw sync            # TUI with a card per mirror, live speed and progress
-uv run mmw sync --quiet    # headless, for cron
+mmw sync            # TUI with a card per mirror, live speed and progress
+mmw sync --quiet    # headless, for cron
 ```
 
 The TUI shows one focusable card per mirror; Enter expands it into a live
@@ -213,7 +238,7 @@ is in-process, so it needs no ptrace or root.
 ## 4. Verify
 
 ```bash
-uv run mmw verify
+mmw verify
 ```
 
 On an older pool, verify converts history first, even without `--repair`.
@@ -232,14 +257,15 @@ exits 1 if any mirror is incomplete; the fix is another `mmw sync`.
 A **network** is a named downselect of the mirror — what one site gets.
 `publish` and `bundle` are verbs over it.
 
-Add one on the command line:
+Add one on the command line. This one publishes everything mirrored:
 
 ```bash
-uv run mmw network add lab --root /srv/lab \
-  --select ubuntu-archive:suites=noble,noble-updates,noble-security:arches=amd64
+mmw network add lab --root /srv/lab --select all
 ```
 
-…or by hand in `mmw.toml`:
+A smaller one names what it wants, on the command line
+(`--select ubuntu-archive:arches=amd64 --select ubuntu-security`, repeatable) or
+by hand in `mmw.toml`:
 
 ```toml
 [[networks]]
@@ -249,8 +275,10 @@ prune = true
 
   [[networks.select]]
   source = "http://archive.ubuntu.com/ubuntu"
-  suites = ["noble", "noble-updates", "noble-security"]
   arches = ["amd64"]
+
+  [[networks.select]]
+  source = "http://security.ubuntu.com/ubuntu"
 ```
 
 …or from `mmw manage`'s **Networks** tab, which walks Path & Name →
@@ -258,15 +286,15 @@ Repositories → Dimensions → Confirm.
 
 `mmw network edit` changes one, `mmw network list` shows them and
 `mmw network remove` takes one away. Omitting `select` entirely
-(`--select all`) publishes every mirrored repository. Selection is by
+(what `--select all` writes) publishes every mirrored repository, ones added later too. Selection is by
 **dimension, never by mirror name**: a frozen list of names silently stops
 publishing a new architecture the moment one appears upstream.
 
 Then:
 
 ```bash
-uv run mmw publish --dry-run     # estimate what would be linked, and how much
-uv run mmw publish --quiet       # do it
+mmw publish --dry-run     # estimate what would be linked, and how much
+mmw publish --quiet       # do it
 ```
 
 Without `-n`, both go over every network that has a publish root, as `mmw bundle` does
@@ -279,8 +307,9 @@ You now have a tree:
 /srv/lab/
   archive.ubuntu.com/ubuntu/dists/noble/...
   archive.ubuntu.com/ubuntu/pool/main/...
-  keys/ubuntu/ubuntu-archive-keyring.asc   (+ .gpg, + IMPORT.md)
-  nginx/mirror.conf                         (one file, a server block per host)
+  security.ubuntu.com/ubuntu/...
+  keys/ubuntu/ubuntu-archive-keyring.asc   (+ .gpg, + IMPORT.md; when a source has a key)
+  nginx/                                   (mirror.conf, compose.yaml, the nginx image, README.md)
 ```
 
 Every package file there is a **hardlink** into the pool, so this cost
@@ -296,10 +325,27 @@ package version ever published.
 
 ## 6. Serve it
 
-`publish` already wrote the nginx configuration. Hook it up:
+`publish` already wrote the nginx setup. With Docker on this machine, start it
+from the folder it is in. The Compose file names a placeholder for the served
+folder, so make a copy that has yours, outside that folder:
+
+```bash
+cd /srv/lab/nginx
+docker load -i nginx-latest-linux-amd64.tar
+sed 's#/path/to/lab#/srv/lab#' compose.yaml > /srv/mirrors/lab-compose.yaml
+docker compose -f /srv/mirrors/lab-compose.yaml up -d
+cd /srv/mirrors
+```
+
+When a later publish changes `mirror.conf` (a new hostname, say), run the last
+command again with `--force-recreate`.
+
+Or use the machine's own nginx. The configuration calls the served folder
+`/srv/mmw`, its place inside the container, so give it that name here too:
 
 ```bash
 sudo apt install nginx
+sudo ln -s /srv/lab /srv/mmw
 echo 'include /srv/lab/nginx/mirror.conf;' | sudo tee /etc/nginx/conf.d/mmw.conf
 sudo nginx -t && sudo systemctl reload nginx
 ```
@@ -313,7 +359,7 @@ Check it locally before involving DNS:
 
 ```bash
 curl -s -H 'Host: archive.ubuntu.com' \
-  http://localhost/ubuntu/dists/noble/InRelease | head -5
+  http://127.0.0.1/ubuntu/dists/noble/InRelease | head -5
 ```
 
 Prefer your own configuration? Set `nginx = false` on the network. If you do,
@@ -342,6 +388,28 @@ paths that exist, and the upstream signature still verifies.
 ```bash
 sudo apt update
 ```
+
+### If `apt update` can't find a suite or component
+
+The client asks for everything its sources name. Either mirror that too, or name
+less there. For a mirror of `noble`, `noble-updates` and `noble-security` with
+`main` alone, `/etc/apt/sources.list.d/ubuntu.sources` becomes:
+
+```
+Types: deb
+URIs: http://archive.ubuntu.com/ubuntu
+Suites: noble noble-updates
+Components: main
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: http://security.ubuntu.com/ubuntu
+Suites: noble-security
+Components: main
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+```
+
+### Keys
 
 The keys are already trusted on a normal Ubuntu or Debian install. On a machine
 that does not have a vendor's key, take it from `{root}/keys/{label}/` — each
@@ -378,10 +446,14 @@ them, and the next sync downloads them again.
 ## 8. Keep it fresh
 
 ```cron
-  15 2  * * *   cd /srv/mirrors && uv run mmw sync --quiet
-  30 5  * * *   cd /srv/mirrors && uv run mmw verify && uv run mmw publish --quiet
-   0 4  1 * *   cd /srv/mirrors && uv run mmw prune
+PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
+  15 2  * * *   cd /srv/mirrors && mmw sync --quiet
+  30 5  * * *   cd /srv/mirrors && mmw verify && mmw publish --quiet
+   0 4  1 * *   cd /srv/mirrors && mmw prune
 ```
+
+Cron's own `PATH` is only `/usr/bin:/bin`, so the first line has the folder `mmw`
+is in; `command -v mmw` says which.
 
 `sync → verify → publish` is the order that matters. Every command exits
 non-zero on failure and writes failures to stderr, so a cron job mailing only

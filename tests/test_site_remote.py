@@ -165,7 +165,7 @@ def test_marks_verb_returns_what_ops_marks_does(tmp_path):
     (tree,) = find_trees(make_tree(tmp_path / "t"))
     r = adopt_tree(home, tree, check_tree(tree, None), repo=None, label="Debian", base="deb.debian.org/debian")
     expect = ops.marks(home, r.repo)
-    assert expect and expect[0].startswith("signature not checked: stable ")
+    assert expect and expect[0].startswith("signature not checked: bookworm ")
     code, out = _call(["marks", str(r1), r.repo])
     assert code == 0 and _lines(out)[-1] == {"lines": expect}
 

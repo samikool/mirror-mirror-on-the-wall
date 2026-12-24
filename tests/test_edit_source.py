@@ -46,6 +46,7 @@ def _host_app(screen):
             self.result = value
 
     app = _App()
+    app.cfg = config.Config(settings=config.Settings(mirror_dir="/nonexistent"))
     app.result = None
     return app
 

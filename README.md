@@ -70,26 +70,27 @@ uv sync
 uv run mmw --help
 ```
 
-Everything below uses `uv run mmw`; drop the `uv run` if you installed it as a
-tool.
+Everything below is typed as `mmw`. From a checkout, put `uv run` before it, or
+`uv run --project /path/to/checkout` in another folder.
 
 ## Quickstart
 
 ```bash
 mkdir -p ~/mirrors && cd ~/mirrors          # mmw.toml is read from the CWD
-uv run mmw init                             # wizard: probe a URL, pick suites/components/arches
-uv run mmw manage --quiet                   # check what that expanded to
-uv run mmw dry-run                          # what would download, without downloading
-uv run mmw sync                             # TUI, live progress (--quiet for cron)
-uv run mmw verify                           # does the pool hold everything the indexes want?
-uv run mmw publish --dry-run                # estimate without publishing
-uv run mmw publish --quiet                  # hardlink into the network root
+mmw init                             # wizard: probe a URL, pick suites/components/arches
+mmw manage --quiet                   # check what that expanded to
+mmw dry-run                          # what would download, without downloading
+mmw sync                             # TUI, live progress (--quiet for cron)
+mmw verify                           # does the pool hold everything the indexes want?
+mmw publish --dry-run                # estimate without publishing
+mmw publish --quiet                  # hardlink into the network root
 ```
 
 Already have the repositories written down? Skip the wizard:
 
 ```bash
-uv run mmw add -f /etc/apt/sources.list.d --keys-dir ./keyrings-from-that-box
+mmw init --quiet                     # an mmw.toml without repositories
+mmw add -f /etc/apt/sources.list.d --keys-dir ./keyrings-from-that-box
 ```
 
 Next: **[Getting started](https://github.com/samikool/mirror-mirror-on-the-wall/blob/master/docs/getting-started.md)** walks the same path end to
@@ -127,11 +128,13 @@ Existing Bash completion installations are refreshed automatically.
 |----------|----------------|
 | [Getting started](https://github.com/samikool/mirror-mirror-on-the-wall/blob/master/docs/getting-started.md) | Zero → first sync → first published tree → served → verified from a real client |
 | [Airgapped operation](https://github.com/samikool/mirror-mirror-on-the-wall/blob/master/docs/airgap.md) | Bundle, transfer, `mmw site`, nginx, DNS, GPG import on the far side, troubleshooting |
+| [mmw on the far side](https://github.com/samikool/mirror-mirror-on-the-wall/blob/master/docs/far-side.md) | Everything `mmw site` does: install, apply, serve any day, adopt a mirror you have, several roots, roots over ssh, HTTPS, your own packages |
 | [Upgrading to timelines](https://github.com/samikool/mirror-mirror-on-the-wall/blob/master/docs/upgrading.md) | From snapshots, an older far side, an `apply.py` tree, or a tree mmw didn't make: what happens on its own, and what to do |
 | [Configuration](https://github.com/samikool/mirror-mirror-on-the-wall/blob/master/docs/configuration.md) | Every `mmw.toml` key and default, generated from the models |
 | [CLI reference](https://github.com/samikool/mirror-mirror-on-the-wall/blob/master/docs/cli.md) | Every command and flag, generated from the CLI |
 | [VS Code](https://github.com/samikool/mirror-mirror-on-the-wall/blob/master/docs/vscode.md) | Mirror the VS Code Marketplace, installers and Remote-SSH server builds |
 | [PyPI](https://github.com/samikool/mirror-mirror-on-the-wall/blob/master/docs/pypi.md) | Mirror pypi.org: latest + dependencies per target, or a requirements list resolved together |
+| [Themes](https://github.com/samikool/mirror-mirror-on-the-wall/blob/master/docs/themes.md) | The TUI's colours, and how to add your own |
 
 ## How clients find the mirror
 
@@ -277,7 +280,7 @@ network has TLS on by default (`certs = false` turns it off), so publish
 already wrote its key and signing request:
 
 ```bash
-uv run mmw certs -n lab --ca site-ca.crt --ca-key site-ca.key
+mmw certs -n lab --ca site-ca.crt --ca-key site-ca.key
 ```
 
 signs a certificate for every hostname the network serves. Run `mmw publish -n lab`
@@ -307,21 +310,21 @@ every pool file and `--hash` re-hashes it — slow, so never implicit — and
 again. Both cover the files only older points hold too. A bundle refuses to
 write while the pool holds a damaged file.
 
-For a VS Code mirror with a few missing assets, use
+For a PyPI or VS Code mirror with a few missing files, use
 `mmw retry-failed --network lab` to retry its persisted list of failed
 downloads. Sync saves only failures, and recovery deletes each entry when
 its file is recovered and referenced successfully. Subsequent retries read
 only that small list, without scanning every file reference or metadata JSON.
 An older mirror without a failure list needs one local discovery scan to
 initialize it; a dry run reports gaps but does not save the initial list.
-Recovery skips marketplace discovery and leaves existing metadata and other
-files intact. Omit `--network` to repair all
-previously synced VS Code units; add `--dry-run` to count gaps without fetching.
+Recovery doesn't read PyPI's or the Marketplace's lists again, and leaves
+existing metadata and other files intact. Omit `--network` to repair all
+previously synced PyPI and VS Code units, or name one with `--repo`; add `--dry-run` to count gaps without fetching.
 It uses the normal download retries and server backoffs. A first sync must
 have saved usable metadata; an interrupted sync that saved none still needs
 a normal sync. Persistent upstream failures return a nonzero exit code.
-In the TUI, tick the VS Code sources in Sources and choose **Retry missing**
-(or press **r**). With nothing ticked, it retries all saved VS Code units.
+In the TUI, tick the PyPI and VS Code sources in Sources and choose **Retry
+missing** (or press **r**). With nothing ticked, it retries all of them.
 The Sync page also has **Retry missing** for the previous session's selection.
 
 To publish or bundle despite missing files, the existing headless
@@ -337,12 +340,16 @@ Every headless command exits non-zero on failure, so cron is the intended
 frontend:
 
 ```cron
+PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
 # m  h  dom mon dow   command
-  15 2   *   *   *    cd /srv/mirrors && uv run mmw sync --quiet
-  30 5   *   *   *    cd /srv/mirrors && uv run mmw verify && uv run mmw publish --quiet
-   0 6   *   *   0    cd /srv/mirrors && uv run mmw bundle -n lab
-   0 4   1   *   *    cd /srv/mirrors && uv run mmw prune
+  15 2   *   *   *    cd /srv/mirrors && mmw sync --quiet
+  30 5   *   *   *    cd /srv/mirrors && mmw verify && mmw publish --quiet
+   0 6   *   *   0    cd /srv/mirrors && mmw bundle -n lab
+   0 4   1   *   *    cd /srv/mirrors && mmw prune
 ```
+
+Cron's own `PATH` is only `/usr/bin:/bin`, so the first line matters: it has the
+folder `mmw` is in (`command -v mmw` says which).
 
 Failures go to stderr and successes to stdout, so a cron job that mails only
 stderr tells you what broke and nothing else. See
@@ -402,8 +409,8 @@ apply the bundle with `mmw site apply`, in any order, keeping every
 point so any day can be served again.
 
 ```bash
-uv run mmw bundle -n lab --installer        # write the offline installer beside the bundle
-uv run mmw bundle -n lab --full             # send everything
+mmw bundle -n lab --installer        # write the offline installer beside the bundle
+mmw bundle -n lab --full             # send everything
 ssh mirrorhost mmw bundle -n lab --out - > /media/drive/lab.tar   # straight onto a drive, no disk spent
 # ...carry lab-20260906T143000Z.tar across...
 mmw site apply lab-20260906T143000Z.tar --root '*'=/srv/www
@@ -477,13 +484,14 @@ Both ship a *byte-identical* `InRelease` advertising all seven, which is why
 mmw lists `binary-*` directories rather than trusting that field. Add both
 hosts as sources to mirror everything; each is its own repository, identified
 by its own URI. Debian serves every architecture from one host and stays a
-single source.
+single source. An architecture that one of its suites doesn't have (riscv64 is new
+in trixie) is left out of that suite, and every sync says so.
 
 ## Development
 
 ```bash
 uv sync
-uv run pytest -n auto            # offline suite, no network, ~30s parallel (~6 min serial)
+uv run pytest -n 8               # offline suite, no network, about 10 minutes
 uv run ruff check src tests
 ```
 

@@ -322,12 +322,16 @@ class EditSourcePage(Page):
                 self.query_one(f"#{focus}").focus()
             return
         try:
-            from mmw.commands.retention import configure
+            from mmw.commands.retention import configure, unknown_suites
             cfg = config.Config(settings=config.Settings(mirror_dir="."), sources=[source])
             changed = configure(cfg, repo=source.identity,
                                 keep=q("#edit-source-keep-points", Input).value.strip() or None,
                                 suites=parse_keep_suites(q("#edit-source-keep-suites", Input).value))
             source = changed.sources[0]
+            before = getattr(self._source, "keep_suites", None) or {}
+            named = [n for n in source.keep_suites if n not in before]
+            for line in unknown_suites(self.app.cfg, source, named) if named else ():
+                self.notify(f"{line}; saved all the same.", severity="warning", timeout=10)
         except (ValueError, LookupError) as e:
             self.set_status(str(e), "error")
             return

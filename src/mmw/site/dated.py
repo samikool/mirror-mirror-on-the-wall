@@ -212,21 +212,52 @@ def expected(db, roots, r) -> dict[str, str]:
 
 
 def valid_until(directory: Path):
-    from email.utils import parsedate_to_datetime
+    """The Valid-Until of the Release in `directory`, or None."""
     for name in ("Release", "InRelease"):
         try:
             text = disk_io.ops.read_text(directory / name, errors="replace")
         except OSError:
             continue
-        for line in text.splitlines():
-            if line.startswith("Valid-Until:"):
-                try:
-                    until = parsedate_to_datetime(line.split(":", 1)[1].strip())
-                    return until if until.tzinfo else None
-                except (TypeError, ValueError, OverflowError):
-                    return None
-            if line[:1].isspace() or line.endswith(":"):
-                break
+        found, until = _until_in(text)
+        if found:
+            return until
+    return None
+
+
+def _until_in(text: str):
+    """(whether a Release or InRelease states a Valid-Until, when)."""
+    from email.utils import parsedate_to_datetime
+    for line in text.splitlines():
+        if line.startswith("Valid-Until:"):
+            try:
+                until = parsedate_to_datetime(line.split(":", 1)[1].strip())
+                return True, until if until.tzinfo else None
+            except (TypeError, ValueError, OverflowError):
+                return True, None
+        if line[:1].isspace() or line.endswith(":"):
+            break
+    return False, None
+
+
+REFUSED = "past its Valid-Until ({:%Y-%m-%d}): apt refuses it unless its sources line says [check-valid-until=no]"
+
+
+def expired_point(db, store, point_id: int, now=None) -> str | None:
+    """What to say when serving a point whose Release is past its Valid-Until;
+    None: it isn't, or the site layer it is served through drops it."""
+    from datetime import datetime, timezone
+    track = db.track(db.point(point_id).track)
+    layer = db.layer(track.repo)
+    if layer is not None and layer.drop_valid_until:
+        return None
+    files = db.point_files(point_id)
+    for name in ("Release", "InRelease"):
+        cs = files.get(f"{track.name}/{name}")
+        if cs is None or not store.has(cs):
+            continue
+        found, until = _until_in(disk_io.ops.read_text(store.path(cs), errors="replace"))
+        if found:
+            return REFUSED.format(until) if until and until < (now or datetime.now(timezone.utc)) else None
     return None
 
 

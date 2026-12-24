@@ -252,7 +252,8 @@ def _site_values(ctx, kind):
             with _database(root.home / 'site.db') as conn:
                 repos = _site_repos(conn)
                 if kind == 'repos':
-                    yield from _repo_choices(repos, _values(ctx.params.get('repo')) + _values(ctx.params.get('forward')))
+                    yield from _repo_choices(repos, [v for name in ('repo', 'forward', 'older')
+                                                     for v in _values(ctx.params.get(name))])
                     continue
                 if kind == 'targets':
                     yield from (r[0] for r in conn.execute('SELECT DISTINCT target FROM exports'))
@@ -352,6 +353,9 @@ def _candidates(ctx, kind, incomplete):
         yield from (n.name for n in cfg.networks)
     elif kind == 'repos':
         yield from _repo_choices(_connected_repos(cfg, ctx), _values(ctx.params.get('repo')))
+    elif kind == 'merge_repos':
+        from mmw.core.repo_merge import mergeable
+        yield from _repo_choices({s.identity: s.name for s in cfg.sources if mergeable(s)}, _values(ctx.params.get('older')))
     elif kind == 'themes':
         from mmw.commands.settings import theme_names
         yield from theme_names(Path(ctx.find_root().params.get('config_dir') or '.'))
@@ -441,8 +445,10 @@ def _kind(path, parameter):
         return 'site:points'
     if command == 'diff' and parameter in ('a', 'b'):
         return 'site:points' if site else 'dates'
-    if site and parameter == 'when':
-        return 'site:bundles'
+    if parameter == 'when':
+        return 'site:bundles' if site else 'dates'
+    if command == 'merge' and parameter in ('older', 'newer'):
+        return 'site:repos' if site else 'merge_repos'
     if site and parameter == 'to_root':
         return 'site:members'
     if site and parameter == 'to':
@@ -498,8 +504,9 @@ def configure(app, path=()):
     in every shell without suggesting filenames for repository arguments.
     """
     if not path:
-        from mmw.completion_bash import configure_bash
+        from mmw.completion_bash import configure_bash, configure_zsh
         configure_bash()
+        configure_zsh()
     commands = list(app.registered_commands)
     if app.registered_callback:
         commands.append(app.registered_callback)

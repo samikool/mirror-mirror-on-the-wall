@@ -87,3 +87,26 @@ def configure_bash():
     classes.BashComplete.source_template = _SCRIPT
     classes.BashComplete._mmw_transport = True
     shared._completion_scripts['bash'] = _SCRIPT
+
+
+def _zsh_word(text):
+    """`text` as one word of the list Typer hands zsh's `_arguments`: in double
+    quotes, inside a string in single quotes. Typer drops apostrophes there,
+    and a name offered without its own isn't that name."""
+    for char, said in (('\\', '\\' * 4), ('"', '\\"'), ('$', '\\$'), ('`', '\\`'), (':', '\\\\:'), ("'", "'\\''")):
+        text = text.replace(char, said)
+    return text
+
+
+def configure_zsh():
+    from typer import _completion_classes as classes
+    if getattr(classes.ZshComplete, '_mmw_words', False):
+        return
+
+    def format_item(self, item):
+        if item.help:
+            return f'"{_zsh_word(item.value)}":"{_zsh_word(classes._sanitize_help_text(item.help))}"'
+        return f'"{_zsh_word(item.value)}"'
+
+    classes.ZshComplete.format_completion = format_item
+    classes.ZshComplete._mmw_words = True

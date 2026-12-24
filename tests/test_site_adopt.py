@@ -246,9 +246,9 @@ def test_a_key_added_later_clears_the_mark(site, tmp_path, upstream):
     from mmw.site.ops import marks
     home, _root = site
     r = _adopt(home, make_tree(tmp_path / "t", sign_with=(upstream, "up")))          # no key yet
-    assert marks(home, r.repo) == [f"signature not checked: stable {_day(home, r.repo)}"]
+    assert marks(home, r.repo) == [f"signature not checked: bookworm {_day(home, r.repo)}"]
     verdicts = recheck_signatures(home, _ring(upstream, tmp_path))
-    assert [(v[1].split()[0], v[2]) for v in verdicts] == [("stable", "verified")]
+    assert [(v[1].split()[0], v[2]) for v in verdicts] == [("bookworm", "verified")]
     assert marks(home, r.repo) == []
 
 

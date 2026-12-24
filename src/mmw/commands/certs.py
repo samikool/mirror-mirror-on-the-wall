@@ -26,12 +26,14 @@ from mmw.core.certs import CAKeyEncrypted, cert_dir, check_cert, generate_certs,
 PASSPHRASE_ENV = "MMW_CA_PASSPHRASE"
 
 
-def report_cert(out_dir: Path, hostnames: list[str]) -> list[str]:
+def report_cert(out_dir: Path, hostnames: list[str], *, signing: bool = False) -> list[str]:
     """Say whether the signed certificate is fit to serve. Unsigned is a
     normal state (stdout); anything else — stale names, wrong key, expiry —
     goes to stderr, so a cron job that mails only stderr hears about it."""
     problems = check_cert(out_dir, hostnames)
-    if problems == ["not signed yet (no mirror.crt)"]:
+    if signing and problems:
+        pass                                    # about to be signed: said after that
+    elif problems == ["not signed yet (no mirror.crt)"]:
         print("    TLS: not signed yet — `mmw certs --ca CA.crt --ca-key CA.key`")
     elif problems:
         for p in problems:
@@ -41,7 +43,7 @@ def report_cert(out_dir: Path, hostnames: list[str]) -> list[str]:
     return problems
 
 
-def generate_for(net: NetworkConfig, cfg: Config) -> list[str]:
+def generate_for(net: NetworkConfig, cfg: Config, *, signing: bool = False) -> list[str]:
     """Generate (or refresh) TLS key/CSR material for one network.
 
     Returns the hostnames the certificate covers, or `[]` on failure. Never
@@ -59,7 +61,7 @@ def generate_for(net: NetworkConfig, cfg: Config) -> list[str]:
     for p in (key_path, cnf_path, csr_path, md_path):
         print(f"    {p}")
     try:
-        report_cert(csr_path.parent, hostnames)
+        report_cert(csr_path.parent, hostnames, signing=signing)
     except Exception as e:
         eprint(f"    TLS: could not read the signed certificate: {e}")
     return hostnames
@@ -144,7 +146,7 @@ def run(cfg_dir: Path = Path("."), network: str | None = None,
     ok = True
     password: bytes | None = None
     for net in networks:
-        hostnames = generate_for(net, cfg)
+        hostnames = generate_for(net, cfg, signing=ca is not None)
         if not hostnames:
             ok = False
             continue

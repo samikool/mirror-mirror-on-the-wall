@@ -70,9 +70,11 @@ def after_command(checker: "U.Checker | None", mirror_dir: Path | None, exc=None
 
 
 def run(cfg_dir: Path, yes: bool = False) -> int:
-    from mmw.commands.common import load_config_or_none
-    cfg = load_config_or_none(cfg_dir)
-    mirror_dir = cfg.settings.mirror_dir if cfg is not None else None
+    from mmw.core import config
+    try:
+        mirror_dir = config.load(cfg_dir).settings.mirror_dir
+    except Exception:  # noqa: BLE001 — mmw is updated from any folder; a config that doesn't load may need it
+        mirror_dir = None
     newest = U.newest_release()
     offer = U.offer(newest)
     if offer is None:

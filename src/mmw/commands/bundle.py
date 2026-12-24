@@ -64,7 +64,7 @@ def run(cfg_dir: Path = Path("."), network: str | None = None,
 
     networks = cfg.networks
     if not networks:
-        eprint("No networks configured. Use `mmw manage` to add one.")
+        eprint("No networks configured. Add one: mmw network add NAME --select all --bundle-dir DIR, or Networks in mmw manage.")
         return 1
 
     if network:

@@ -314,6 +314,9 @@ def _load_ca(ca_cert_path: Path, ca_key_path: Path, password: bytes | None):
     return ca_cert, ca_key
 
 
+MAX_DAYS = 36500          # as the TUI's form
+
+
 def sign_csr(csr_path: Path, ca_cert_path: Path, ca_key_path: Path, *,
              days: int = 730, password: bytes | None = None) -> Path:
     """Sign a network's `mirror.csr` with the site CA → `mirror.crt` beside it.
@@ -326,6 +329,8 @@ def sign_csr(csr_path: Path, ca_cert_path: Path, ca_key_path: Path, *,
     Written via a temp file and rename, so nginx never reads a half-written
     certificate.
     """
+    if not 1 <= days <= MAX_DAYS:
+        raise ValueError(f"a certificate is valid for 1 to {MAX_DAYS} days, not {days}")
     csr_path = Path(csr_path)
     csr = x509.load_pem_x509_csr(disk_io.ops.read_bytes(csr_path))
     if not csr.is_signature_valid:

@@ -367,6 +367,7 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
     from mmw.core.publisher.sinks import PointsSink
     from mmw.core.repos import repository_label
     from mmw.core.snapshots import find_snapshot, recorded_repos
+    from mmw.site.tracks import track_suite
     from mmw.site.versionref import day
 
     from mmw.core.transfer_ranges import validate_dates
@@ -549,7 +550,7 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
                 if pid in unverified:
                     entries[-1]["signature"] = unverified[pid]       # the far side marks its point with it
                     problems = [*problems, problem(unverified[pid])]
-                    result.warnings.append(f"{label} {t.suite or t.name.rsplit('/', 1)[-1]} {day(wire.date)}: "
+                    result.warnings.append(f"{label} {track_suite(t)} {day(wire.date)}: "
                                            f"{problem(unverified[pid])}")
                 if problems:
                     entries[-1]['problems'] = problems
@@ -569,7 +570,7 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
                 changed = sent_changes(pool, network.name, tid, newest, known, settings, sent_dates.get(tid))
                 if changed is not None:
                     t = tracks.get(tid) or pool.track_of_point(newest.id)
-                    changes[t.suite or (t.name.rsplit("/", 1)[-1] if t.name else "files")] = list(changed.counts)
+                    changes[track_suite(t)] = list(changed.counts)
             if changes:
                 header_points[repo]["changes"] = changes
             suites = []
@@ -577,7 +578,7 @@ def _bundle_points(network: NetworkConfig, cfg: Config, mirror_dir: Path, out_pa
                 track = tracks.get(t) or pool.track_of_point(next(p for p in current[repo] if known[p].track == t))
                 now_pt = max(point_date(pool, known[pid], settings) for pid in current[repo] if known[pid].track == t)
                 before = sent_dates.get(t)
-                suites.append((track.suite or (track.name.rsplit("/", 1)[-1] if track.name else "files"),
+                suites.append((track_suite(track),
                                day(before) if before else None, day(now_pt)))
             summaries.append(RepoSummary(label, suites, repo))
     result.repos = summaries

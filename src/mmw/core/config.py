@@ -1527,7 +1527,8 @@ def scheme_twins(urls) -> list[str]:
 def load(directory: Path = Path(".")) -> Config:
     path = config_path(directory)
     if not disk_io.ops.exists(path):
-        raise FileNotFoundError(f"No config found at {path}. Run `mmw init` first.")
+        raise FileNotFoundError(f"No config found at {path}. Run `mmw init` first "
+                                "(`mmw init --quiet` skips the wizard).")
     with disk_io.ops.open_file(path, "rb") as f:
         data = tomllib.load(f)
     for net in data.get("networks", []) if isinstance(data, dict) else []:
@@ -1766,9 +1767,39 @@ def dumps(cfg: Config) -> str:
     return tomli_w.dumps(_config_data(cfg))
 
 
+def _entry_key(kind: str, entry: dict):
+    """What names an entry of the file: a source's address or folder, a network's name."""
+    if kind != "sources":
+        return entry.get("name")
+    at = entry.get("url") or entry.get("folder")
+    return entry.get("provider", "apt"), normalize_url(at) if entry.get("url") else at or entry.get("name")
+
+
+def _keeping_comments(path: Path, data: dict) -> str | None:
+    """The file as it is, changed to say `data`: a person's comments, order
+    and spelling stay. None: there is none, or it can't be done surely."""
+    from mmw.core.toml_keep import rewrite
+
+    try:
+        old = disk_io.ops.read_bytes(path).decode()
+        raw, was = tomllib.loads(old), Config.model_validate(tomllib.loads(old))
+
+        def retired(kind: str, i: int) -> set[str]:
+            entry, model = (raw[kind], was.settings) if kind == "settings" else (raw[kind][i], getattr(was, kind)[i])
+            return set(entry) - set(type(model).model_fields)
+        then = _config_data(was)
+        if "database" not in raw["settings"]:
+            del then["settings"]["database"]            # always written: its default moves with mirror_dir
+        new = rewrite(old, then, data, _entry_key, retired)
+        return new if new is not None and _config_data(Config.model_validate(tomllib.loads(new))) == data else None
+    except Exception:  # noqa: BLE001 — no file yet, or one that doesn't load: written whole
+        return None
+
+
 def save(cfg: Config, directory: Path = Path("."), *, overwrite: bool = True) -> Path:
     path = config_path(directory)
     data = _config_data(cfg)
+    text = _keeping_comments(path, data) or tomli_w.dumps(data)
 
     # Staged and renamed: written in place, a full disk or a kill mid-write
     # left a truncated mmw.toml — every command then refuses to start, and the
@@ -1779,7 +1810,7 @@ def save(cfg: Config, directory: Path = Path("."), *, overwrite: bool = True) ->
     tmp = target.with_name(target.name + ".tmp")
     try:
         with disk_io.ops.open_file(tmp, "wb") as f:
-            tomli_w.dump(data, f)
+            f.write(text.encode())
         if disk_io.ops.exists(target):
             disk_io.ops.chmod(tmp, disk_io.ops.stat(target).st_mode & 0o7777)
         if overwrite:

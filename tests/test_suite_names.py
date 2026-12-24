@@ -30,8 +30,8 @@ def test_suite_heading():
 def test_far_side_names_the_same():
     """The far side's history heading and its pin line follow the directory too."""
     from mmw.site.db import TrackInfo
-    from mmw.site.ops import dist_of, heading_of
+    from mmw.site.ops import heading_of, suite_of
     t = TrackInfo(1, 'r', 'deb.debian.org/debian/dists/bookworm', 'oldstable', 'bookworm', None, None)
-    assert heading_of(t) == 'bookworm (oldstable)' and dist_of(t) == 'bookworm'
+    assert heading_of(t) == 'bookworm (oldstable)' and suite_of(t) == 'bookworm'
     flat = TrackInfo(2, 'r', '', None, None, None, None)
-    assert heading_of(flat) == dist_of(flat) == 'files'
+    assert heading_of(flat) == suite_of(flat) == 'files'

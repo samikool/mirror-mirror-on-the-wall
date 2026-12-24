@@ -35,9 +35,12 @@ extra that pulls in something unmirrored.
 ## Add it
 
 ```bash
-mmw add pypi --python 3.12 --platform linux-glibc --arch amd64 --all
-mmw add pypi --python 3.12 --req "django>=5" --req numpy --requirements-file reqs.txt
+mmw add pypi --python 3.12 --platform linux-glibc --arch amd64 --all           # all of PyPI
+mmw add pypi --python 3.12 --req "django>=5" --req numpy --requirements-file reqs.txt    # or a list
 ```
+
+There is one PyPI source: adding it again replaces what it selects. For both, give
+`--all` and `--req` in one command. `mmw source edit pypi` changes only what you name.
 
 or in `mmw.toml`:
 

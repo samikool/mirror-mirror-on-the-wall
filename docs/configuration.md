@@ -16,6 +16,12 @@ undiscoverable, which is why this file is generated from the models rather than
 written by hand. The pre-1.0 `[[mirrors]]` format is explicitly rejected; use
 `[[sources]]`.
 
+**What you write in it stays.** `mmw` changes this file too (`mmw add`, the TUI).
+It then writes only the entries that changed, and in those only the keys that
+changed: your comments, order and layout stay. A list that changed is written
+anew, without the comments inside it, and a source's or network's own comments
+go with it when it is removed.
+
 **Empty means all.** An empty or omitted `suites` / `components` / `arches` list
 means "everything upstream serves", resolved by listing the repository at sync
 time. It never means "nothing". Read
@@ -135,10 +141,10 @@ One table per upstream repository. The only required key is `url`.
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
 | `url` | string | **required** | **The identity of the repository** — host plus path, the thing you would put after `deb ` in a sources.list. Everything else about a source is optional. Normalized before comparison (host lowercased, trailing slash and a default port folded), so `HTTPS://Deb.Debian.org/debian/` and `https://deb.debian.org/debian` are one repository, not two. The *path* is compared as written — a webserver may serve `/Ubuntu` and `/ubuntu` differently. Two entries with the same identity are merged, never duplicated. |
-| `provider` | `apt` \| `apt-flat` | `'apt'` | `apt` for a normal repository with a `dists/` hierarchy; `apt-flat` for one that serves `Packages` at its root (suite `/`). Nothing else exists. A flat repository is never arch-expanded — its architecture is baked into the URL. |
+| `provider` | `apt` \| `apt-flat` | `'apt'` | `apt` for a normal repository with a `dists/` hierarchy; `apt-flat` for one that serves `Packages` at its root (suite `/`). VS Code, PyPI and folders of your own packages are `[[sources]]` too, with keys of their own (below). A flat repository is never arch-expanded — its architecture is baked into the URL. |
 | `name` | string | derived from the URL | Cosmetic handle used in the TUI, in log lines and as the `refs` key. Derived from the URL when absent (`archive.ubuntu.com/ubuntu` → `ubuntu-archive`) and omitted from a saved file when it equals what would be derived. Changing it renames the mirror's rows; it is **not** identity. |
 | `label` | string | derived from the URL | Grouping for GPG keys only: keys land in `{mirror_dir}/keys/{label}/`. Derived from the host's domain, so `us.archive.ubuntu.com` and `archive.ubuntu.com` both give `ubuntu` and a country mirror's keys sit beside the primary's. Never identity. |
-| `arches` | list of string | `[]` — *all* | One sync unit per architecture, with the arch in the mirror name. **Empty means every architecture this host actually serves**, discovered by listing `binary-*` directories at sync time (not by trusting the `Architectures:` field in `Release`, which Ubuntu ships identically on archive and ports while each host serves only some of them). Each architecture multiplies the download. |
+| `arches` | list of string | `[]` — *all* | One sync unit per architecture, with the arch in the mirror name. **Empty means every architecture this host actually serves**, discovered by listing `binary-*` directories at sync time (not by trusting the `Architectures:` field in `Release`, which Ubuntu ships identically on archive and ports while each host serves only some of them). Each architecture multiplies the download. One that a suite doesn't have (riscv64 in Debian bookworm) is left out of that suite, and every sync says so. |
 | `suites` | list of string | `[]` — *all* | Which releases to mirror (`noble`, `noble-updates`, `bookworm-security`, …). **Empty means every suite the repository publishes** — `archive.ubuntu.com` publishes 55 of them, so leaving this blank there is a multi-terabyte instruction. See [Sizing](../README.md#sizing). |
 | `components` | list of string | `[]` — *all* | `main`, `universe`, `contrib`, … **Empty means every component the repository publishes.** Overridable per suite with `suite_overrides`. |
 | `suite_overrides` | table array | *(unset)* | A list of `{suite, components}` tables replacing `components` for one suite — for `main` only on `-updates` while taking everything on the base suite. Mirroring adds to these, never narrows them. |
@@ -259,7 +265,9 @@ Debian 13's apt refuses some keys older ones take: RSA below 2048 bits, DSA,
 brainpool and secp256k1 curves, and any key whose own signature uses SHA-1. RSA
 below 3072 bits it takes until 2030-02-01. `mmw signing-key import`, `list` and
 the Signing keys page say so of a key you bring; the ones mmw generates
-(ed25519) are fine. A key renewed elsewhere imports again under its name.
+(ed25519) are fine. They also say when a key ends, or has ended: from then on it
+can't sign, and clients refuse what it signed. A key renewed elsewhere imports
+again under its name.
 
 ```toml
 [[sources]]
@@ -301,7 +309,7 @@ destination is unset says so rather than inventing one.
 | `certs` | bool | `true` | Generate a 4096-bit TLS key and CSR for the network in `{mirror_dir}/certs/{name}/`. A published tree carries the key, request, OpenSSL config and the signed certificate when there is one under private `{root}/.mmw/tls/` (key 0600; directory 0700; outside the generated web roots); sign it with `mmw certs --ca CA.crt --ca-key CA.key`, then publish again. A bundle never carries a private key: the far side makes its own and signs it with `mmw site certs`. On by default — PyPI and VS Code clients speak only HTTPS, and an unsigned network still serves plain HTTP. The retired `bundle_tls` field is ignored. |
 | `nginx` | bool | `true` | Include the official `nginx:latest` Linux amd64 image tar, `nginx/compose.yaml`, setup instructions, and `nginx/mirror.conf` with a server block per mirrored hostname. Config roots always use `/srv/mmw` inside the container; replace the host-side `/path/to/<network>` placeholders in its simple bind mounts. Mounts are read-only; bridge networking maps editable host ports to container ports 80/443. VS Code networks include an internal gallery service. Compose never pulls on the serving host. Signed networks can serve HTTPS. Set `false` to omit nginx artifacts; a VS Code network then has nothing that starts its gallery. The retired `gallery_port` field is ignored. See [Serving it](../README.md#serving-it). |
 | `retention` | string | `'90d'` | How long a release that left a provider's keep set stays published (PyPI): `current`, `forever` or a number of days like `30d`. The widest window of the networks selecting a source decides what the pool keeps; widening is not retroactive. |
-| `runtime_arches` | list of `x86_64` \| `aarch64` | `['x86_64']` | the far-side machine architectures mmw's shipped runtime is built for — `x86_64`, `aarch64` or both. Each adds an interpreter and a set of wheels (~100 MB) to the bundles that carry it. See [far-side.md](far-side.md#first-contact-installing-mmw). |
+| `runtime_arches` | list of `x86_64` \| `aarch64` | `['x86_64']` | the far-side machine architectures mmw's shipped runtime is built for — `x86_64`, `aarch64` or both. Each adds an interpreter and a set of wheels (~100 MB) to the bundles that carry it. See [far-side.md](far-side.md#installing-mmw). |
 | `runtime_python` | string | `'3.12'` | the Python version shipped in that runtime (a python-build-standalone build). |
 | `layers` | table array | `[]` | The `[[networks.layers]]` tables — custom packages this network adds to an upstream repository (below). |
 | `carry_keys` | list of string | `[]` | mmw signing keys whose **private** parts ride every bundle, so the far side can re-sign with them (`mmw site packages`). Anyone holding a bundle can then sign as you — opt-in per key. |

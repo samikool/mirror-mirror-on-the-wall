@@ -231,7 +231,7 @@ def test_fetch_all_accepts_listed_skeleton_without_release_indexes(include_sourc
     assert "empty skeleton" in messages[-1]
 
 
-@pytest.mark.parametrize("component,arch", [("typo", "amd64"), ("main", "arm64")])
+@pytest.mark.parametrize("component,arch", [("typo", "amd64"), ("main", "amd46")])
 def test_fetch_all_missing_component_or_arch_still_fails(component, arch):
     with pytest.raises(ValueError, match="lists no"):
         AptProvider().fetch_all(_mirror(component=component, arch=arch), _Repo())

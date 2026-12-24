@@ -136,9 +136,9 @@ def test_repos_lists_the_marks_under_the_repository(site, tmp_path, upstream):  
             "--key", str(key), "--yes")
     assert r.exit_code == 0, r.output
     out = run("status", "--root", str(site)).output
-    assert "signature not checked: stable 2026-11-01" in out
-    assert "signature bad: stable 2026-11-02" in out
-    assert "differs from its Release: stable 2026-11-02 (1 file) — a clean copy of the same Release replaces them" in out
+    assert "signature not checked: bookworm 2026-11-01" in out
+    assert "signature bad: bookworm 2026-11-02" in out
+    assert "differs from its Release: bookworm 2026-11-02 (1 file) — a clean copy of the same Release replaces them" in out
 
 
 def test_cli_md5_only_entries_are_adopted_as_they_are(site, tmp_path):

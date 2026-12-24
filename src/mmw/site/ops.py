@@ -1,7 +1,7 @@
 """What an operator does to a site between bundles: serve any kept version
 of a repository, hold it where it is, move it forward."""
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 from pathlib import Path
 
@@ -18,7 +18,8 @@ from mmw.site.lock import SiteLock
 from mmw.site.store import Store
 from mmw.site.roots import Roots
 from mmw.site.switch import SwitchResult, resume_switches, switch_in
-from mmw.site.timeline import UNCHECKED, migrate, point_phrase, tie_sources, track_suite
+from mmw.site.timeline import UNCHECKED, migrate, point_phrase, tie_sources
+from mmw.site.tracks import track_suite
 
 
 KEYS_TRACK = "keys"        # a repository's keys/LABEL/ files, when they travel with it: not a suite
@@ -32,15 +33,9 @@ def resolve_repo(db: SiteDB, ref: str) -> str:
 # ── timelines: naming points, choosing, serving ──────────────────────────────
 
 def suite_of(track: TrackInfo) -> str:
-    return track.suite or track.codename or (track.name.rsplit("/", 1)[-1] if track.name else "files")
-
-
-def dist_of(track: TrackInfo) -> str:
-    """The suite's dists/ directory — what a sources.list line names (its
-    Suite: is an alias that moves: `oldstable` for bookworm); else suite_of."""
-    from mmw.site.tracks import suite_names
-    return suite_names(track.name, track.suite, track.codename)[0] if "/dists/" in "/" + track.name \
-        else suite_of(track)
+    """The suite's name: its dists/ directory, which a sources.list line
+    names, not its Release's Suite:, an alias that moves (`stable`)."""
+    return track_suite(track)
 
 
 def heading_of(track: TrackInfo) -> str:
@@ -53,9 +48,9 @@ def heading_of(track: TrackInfo) -> str:
 def _track_named(db: SiteDB, repo: str, name: str) -> TrackInfo:
     tracks = db.tracks(repo)
     want = name.strip().lower()
-    for t in tracks:
-        if want in {x.lower() for x in (t.suite, t.codename, t.name, suite_of(t)) if x}:
-            return t
+    named = [t for t in tracks if want in (suite_of(t).lower(), t.name.lower())]        # before an alias another may have
+    for t in named or [t for t in tracks if want in {x.lower() for x in (t.suite, t.codename) if x}]:
+        return t
     raise LookupError(f"{db.repo_state(repo).label} has no suite {name!r} — it has "
                       f"{', '.join(suite_of(t) for t in tracks) or 'none'}")
 
@@ -137,6 +132,13 @@ class ServePreview:
     current: list[str]          # "suite date · digest" of what each suite serves
     target: list[str]           # the same, for what it would serve
     relinks: int
+    warnings: list[str] = field(default_factory=list)
+
+
+def _expired(db: SiteDB, store, points) -> list[str]:
+    """One line per point that apt refuses for its age."""
+    from mmw.site.dated import expired_point
+    return [f"{_point_line(db, t, p)} is {why}" for t, p in points if (why := expired_point(db, store, p))]
 
 
 def _point_line(db: SiteDB, track_id: int, point_id: int) -> str:
@@ -160,7 +162,9 @@ def serve_preview(home: Path, ref: str, when: str, track: str | None = None) -> 
         after, _w = state_files(db, then.values())
         changed = sum(1 for p, c in after.items() if before.get(p) != c) + len(set(before) - set(after))
         return ServePreview(state.label, [_point_line(db, t, p) for t, p in sorted(now.items())],
-                            [_point_line(db, t, p) for t, p in sorted(then.items())], changed)
+                            [_point_line(db, t, p) for t, p in sorted(then.items())], changed,
+                            _expired(db, _roots(home).store(_roots(home).of(state)),
+                                     [(t, p) for t, p in sorted(then.items()) if now.get(t) != p]))
 
 
 def _roots(home: Path) -> Roots:
@@ -229,7 +233,7 @@ def serve(home: Path, ref: str, when: str, track: str | None = None, progress=No
             db.set_pin(t.id, p.id)
         result = _reserve(db, roots, repo, progress, again=True)
         _render(roots, db)
-        return result
+        return replace(result, warnings=(*result.warnings, *_expired(db, store, [(t.id, p.id) for t, p in targets])))
 
 
 def _pinned(db: SiteDB, repo: str) -> bool:
@@ -802,7 +806,6 @@ def conversion_backups(home: Path) -> list[str]:
 def status(home: Path):
     """Every repository's state, by label — a suite serving with a lag moved
     on first, if time has made a newer point old enough."""
-    from dataclasses import replace
     _ensure_migrated(home, look_anyway=True)
     catch_up(home)
     _settle_merge(home)
@@ -911,7 +914,6 @@ def history(home: Path, ref: str) -> list[tuple[TrackInfo, list[tuple[PointInfo,
     total bytes, bytes deleting it frees, mark) — mark is serving, pinned,
     previous, incomplete, newest (another network's, which its next bundle
     builds on), stub, or ""."""
-    from dataclasses import replace
 
     from mmw.site.timeline import is_complete
     _ensure_migrated(home, look_anyway=True)
@@ -2046,10 +2048,11 @@ def bundle_plan(mset, when: str) -> list[BundleStep]:
     return steps
 
 
-def serve_bundle(steps: list[BundleStep], progress=None, stop_event=None) -> list[str]:
+def serve_bundle(steps: list[BundleStep], progress=None, stop_event=None, warn=None) -> list[str]:
     """Serve each step that changes something; the labels served.
     `progress("repo", repo=)`, `("receive", bytes=1, name=)` per file placed
-    (where a root can say), `("finished", repo=)`, then `("done")`. A stop is
+    (where a root can say), `("finished", repo=)`, then `("done")`. `warn(line)`
+    hears what a switch warns of. A stop is
     taken between repositories; it, or a failure part-way, says which were
     served and which weren't."""
     say = progress or (lambda *a, **k: None)
@@ -2073,6 +2076,8 @@ def serve_bundle(steps: list[BundleStep], progress=None, stop_event=None) -> lis
                                  progress=lambda rel: say("receive", bytes=1, name=rel))
                 if getattr(r, "held", None):          # its site layer could not be built
                     break
+                for line in getattr(r, "warnings", ()) if warn else ():
+                    warn(f"{s.label}: {line}")
             if getattr(r, "held", None):
                 held.append(f"{s.label} ({r.held})")
                 continue

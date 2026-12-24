@@ -60,7 +60,8 @@ def load_config(cfg_dir: Path = Path(".")) -> config.Config:
     try:
         return config.load(cfg_dir)
     except FileNotFoundError:
-        raise ConfigError("No config found. Run `mmw init` first.") from None
+        raise ConfigError("No config found. Run `mmw init` first "
+                                "(`mmw init --quiet` skips the wizard).") from None
     except Exception as e:
         raise ConfigError(f"Invalid config at {config.config_path(cfg_dir)}:\n{e}") from None
 

@@ -86,7 +86,7 @@ def test_first_apply_places_hosts_from_the_tui(hosts, tmp_path):  # noqa: F811
         page.query_one("#btn-place-go").press()
         await until(pilot, lambda: job_named(app, "ApplyRun") and job_view(app).finished, timeout=30)
         done = str(job_view(app).query_one("#run-done").render())
-        assert "start nginx in r1" in done and "docker compose up -d" in done
+        assert "start nginx in r1" in done and "docker compose -f ~/mmw-r1.yaml up -d" in done
     _run(None, check)
     assert read_root(str(r1)) is not None and str(r1) in recents.known()
     from mmw.site.db import SiteDB
@@ -292,7 +292,7 @@ def test_a_root_left_by_a_stopped_first_apply_still_starts(hosts, tmp_path):  # 
                      progress=lambda event, **kw: event == "receive" and stop.set())
     r = apply_to_set(None, b, place={"*": str(r1)}, say=quiet)          # not remembered: placed again
     ((name, _verb, cmds),) = nginx_steps(r)
-    assert cmds[-1].endswith("docker compose up -d")               # a first start, never "recreate"
+    assert cmds[-1].endswith(" up -d")               # a first start, never "recreate"
 
 
 def test_needs_check_each_store_once(hosts, tmp_path, monkeypatch):  # noqa: F811

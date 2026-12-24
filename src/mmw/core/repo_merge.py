@@ -82,8 +82,16 @@ def resolve(cfg, ref: str) -> str:
                       + ", ".join(sorted(s.name for s in cfg.sources)))
 
 
+def mergeable(source) -> bool:
+    """Only an upstream archive has a second URL to merge with."""
+    return source.provider in ("apt", "apt-flat")
+
+
 def plan_merge(pool, cfg, older: str, newer: str) -> MergePlan:
     from mmw.core.repos import rebase_files, repository_identity
+    if other := [s.name for key in (older, newer) for s in cfg.sources if s.identity == key and not mergeable(s)]:
+        raise ValueError(f"{' and '.join(dict.fromkeys(other))}: only APT repositories can be merged — a merge joins "
+                         "one archive mirrored from two URLs")
     if older == newer:
         raise ValueError("that is one repository already")
     o_tracks = _tracks(pool, older)

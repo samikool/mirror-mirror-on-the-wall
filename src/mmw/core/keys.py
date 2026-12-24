@@ -234,7 +234,7 @@ def find_keys(directory: Path) -> dict[str, Path]:
     found: dict[str, Path] = {}
     try:
         for path in sorted(disk_io.ops.rglob(directory, "*")):
-            if disk_io.ops.is_file(path) and path.suffix.lower() in (".gpg", ".asc", ".key", ".pub"):
+            if disk_io.ops.is_file(path) and path.suffix.lower() in (".gpg", ".pgp", ".asc", ".key", ".pub"):
                 found.setdefault(path.name, path)
     except OSError:
         pass

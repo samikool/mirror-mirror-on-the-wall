@@ -912,10 +912,18 @@ def set_signing(cfg, network: str, into: str, *, signing: str | None = None, key
     data = layer.model_dump() if layer else {"source": source.url}
     if signing is not None:
         data.update(signing=signing, key=key if signing == "resign" else None)
+        if signing != "resign" and drop_valid_until is None:
+            data["drop_valid_until"] = False            # only a re-signed Release can go without it
     if contents is not None:
         data["contents"] = contents
     if drop_valid_until is not None:
         data["drop_valid_until"] = drop_valid_until
+    if data.get("drop_valid_until") and data.get("signing", "upstream") != "resign":
+        raise PackagesError("dropping Valid-Until needs re-signing — add --resign KEY, or --keep-valid-until",
+                            usage=True)
+    if data.get("signing", "upstream") == "upstream" and layer_debs(cfg.settings.mirror_dir, net.name, source.name):
+        raise PackagesError(f"{net.name}: {into} has custom packages, so its upstream signature cannot stay — remove "
+                            "them first, or choose resign or unsigned")
     new = NetworkLayer(**data)
     if new.signing == "resign":
         _check_key(cfg.settings.mirror_dir, new.key)

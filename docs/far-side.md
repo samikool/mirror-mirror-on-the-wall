@@ -60,6 +60,9 @@ mmw 1.3.0 installed — /home/sam/.local/bin/mmw
   interpreter and a virtualenv go in
   `~/.local/share/mmw/VERSION-pyPYTHON-BUILD-ARCH/`, the launcher in
   `~/.local/bin/mmw` (it says so when that isn't on your `PATH`).
+- Signing needs `gpg` as well (the `gnupg` package): `mmw site signing-key`,
+  `combine`, and local `.deb` packages that are re-signed. Checking upstream's
+  signatures needs `gpgv` or, on Debian 13, `sqv`. A bare Debian may have no `gpg`.
 - Installing a newer one installs beside the old and switches the
   launcher; the old stays until you remove it.
 - One file per architecture: `runtime_arches = ["x86_64", "aarch64"]` on
@@ -90,11 +93,16 @@ cat /media/drive/oak.tar | ssh server mmw site apply -    # a tar on stdin
 ```
 applied 20261031T101500Z
   [big]
-  deb.debian.org/debian  v14 → v15
+  Debian  bookworm 2026-10-24 → 2026-10-31
   [oak]
-  VS Code  v11 → v12
-! nginx config changed — recreate nginx on the serving host (docker compose … up -d --force-recreate)
+  VS Code  files 2026-10-24 → 2026-10-31
+! recreate nginx in big:
+    docker compose -f ~/mmw-big.yaml up -d --force-recreate
+    (or whatever file you started it with)
 ```
+
+After the first apply it prints the commands that start nginx: they load the
+images, and make a copy of the root's `compose.yaml` with that root's path in it.
 
 - Where the bundle would go onto a mirror mmw didn't make, it stops before
   writing anything and says to adopt that first (`mmw site adopt PATH`), so
@@ -307,6 +315,9 @@ jammy
 The TUI shows the selected point's line under the table, and a **Covers**
 column when a suite's points don't all cover the same architectures and
 components.
+
+When the point is past its Release's `Valid-Until`, serving it says that apt will
+refuse it unless its `sources.list` line says `[check-valid-until=no]`.
 
 Serving a point **pins** its suite there: later bundles store newer points
 without serving them. Other suites of the same repository keep moving.
@@ -614,7 +625,7 @@ mmw site apply oak.tar --root pypi.org=lnxp005:/data/mirror
   run on the host ends itself after five minutes and lets go of the lock.
 - **Carried signing keys** (`carry_keys`) are never sent over ssh. The
   apply names each one the host lacks; import it there with `mmw site
-  signing-key import NAME FILE`.
+  signing-key import NAME --file KEY`.
 
 ## HTTPS
 
